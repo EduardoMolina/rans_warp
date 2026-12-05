@@ -27,7 +27,7 @@ KINDS = ("tet", "hex", "prism", "pyramid", "mixed")
 REGIMES = {"advective": 1e-3, "diffusive": 1.0}
 VELOCITY = (1.0, 0.6, 0.3)
 PERTURB = 0.15
-FIELDS = ("regime", "diffusivity", "kind", "n", "n_nodes", "h", "error", "order", "iterations", "seconds")
+FIELDS = ("regime", "diffusivity", "kind", "n", "n_nodes", "h", "error", "order", "iterations")
 
 # Reference palette (dataviz skill), categorical slots 1-5 in their fixed order;
 # chrome inks for each mode. Marker shapes give a second, colour-free encoding.
@@ -65,7 +65,7 @@ def run_study(ns, kinds=KINDS, regimes=REGIMES, device=None, verbose=True) -> li
                 rows.append({
                     "regime": regime, "diffusivity": kappa, "kind": kind, "n": n,
                     "n_nodes": box_mesh(kind, n).n_nodes, "h": r.h[k], "error": r.errors[k],
-                    "order": orders[k], "iterations": r.iterations[k], "seconds": seconds / len(r.n),
+                    "order": orders[k], "iterations": r.iterations[k],
                 })
             if verbose:
                 print(f"{regime:9s} {kind:8s} errors={['%.3e' % e for e in r.errors]} "
@@ -77,13 +77,13 @@ def write_csv(rows: list[dict], path: Path) -> None:
     """Write the study rows to a CSV file (numbers with 4 significant digits)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=FIELDS)
+        w = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
         w.writeheader()
         for r in rows:
             w.writerow({
                 **r,
                 "diffusivity": f"{r['diffusivity']:g}", "h": f"{r['h']:.4g}", "error": f"{r['error']:.4e}",
-                "order": "" if np.isnan(r["order"]) else f"{r['order']:.3f}", "seconds": f"{r['seconds']:.1f}",
+                "order": "" if np.isnan(r["order"]) else f"{r['order']:.3f}",
             })
 
 
@@ -106,6 +106,7 @@ def plot(rows: list[dict], path: Path, mode: str = "light") -> None:
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
 
     th = THEMES[mode]
     regimes = [g for g in REGIME_TITLES if any(r["regime"] == g for r in rows)]
@@ -131,6 +132,11 @@ def plot(rows: list[dict], path: Path, mode: str = "light") -> None:
         ax.plot([h1, h0, h0, h1], [e1, e1, e0, e1], color=th["ink2"], lw=1.0, zorder=2)
         ax.text(h0 * 1.06, np.sqrt(e0 * e1), "2", color=th["ink2"], va="center", ha="left")
         ax.text(np.sqrt(h0 * h1), e1 * 0.82, "1", color=th["ink2"], va="top", ha="center")
+        ax.set_ylim(bottom=e1 * 0.35)
+        ax.xaxis.set_major_locator(FixedLocator([0.02, 0.03, 0.05, 0.1, 0.2, 0.3]))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+        ax.set_xlim(h_all.min() / 1.25, h_all.max() * 1.25)
         ax.set_title(REGIME_TITLES[regime], color=th["ink"], loc="left")
         ax.set_xlabel("mesh size h", color=th["ink2"])
         ax.grid(True, which="major", color=th["grid"], lw=0.6)
