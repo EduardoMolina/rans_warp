@@ -30,12 +30,12 @@ repository root; this page tracks status.
      - Scalar SUPG prototype
      - Advection-diffusion SUPG on mixed meshes with raw kernels, mapped BSR
        assembly, GMRES; cross-check with ``warp.fem``; MMS order 2
-     - Next
+     - **Done**
    * - M3
      - Euler + PTC Newton
      - Inviscid fluxes, :math:`\tau`, weak BCs, shock capturing, hand Jacobian,
        PTC/SER, JFNK option
-     - Planned
+     - Next
    * - M4
      - Preconditioners
      - Block ILU(0), line-implicit

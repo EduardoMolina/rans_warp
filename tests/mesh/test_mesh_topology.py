@@ -250,3 +250,15 @@ def test_make_matrix_6x6(device):
     A = sp.make_matrix(mat66d)
     assert A.block_shape == (6, 6) and A.nnz == sp.nnz
     assert np.all(A.values.numpy()[: sp.nnz] == 0)
+
+
+def test_boundary_nodes():
+    m = box_mesh("hex", 2)
+    assert len(m.boundary_nodes()) == 27 - 1
+    xmin = m.boundary_nodes(["xmin"])
+    assert len(xmin) == 9 and np.all(m.coords[xmin, 0] == 0.0)
+    both = m.boundary_nodes(["xmin", "xmax"])
+    assert len(both) == 18 and both.dtype == np.int32
+    assert np.all(np.diff(both) > 0)
+    with pytest.raises(KeyError):
+        m.boundary_nodes(["nope"])

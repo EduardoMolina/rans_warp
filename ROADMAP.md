@@ -148,6 +148,7 @@ rans_warp/
 ## Change log
 - 2026-12-05: M0 done. SU2 native mesh format added to M1 scope (user request).
 - 2026-12-05: M1 done (mesh, CGNS/SU2/VTK I/O, geometry, sparsity, CLI). Element-to-block map via binary search instead of warp's BsrTripletMap (memory).
+- 2026-12-05: M2 done (scalar SUPG on mixed meshes, Dirichlet row replacement, GMRES wrapper, MMS tools, `scripts/verify_scalar_supg.py`). Matrix equals warp.fem's on tet/hex to 1e-13; MMS order 2 on all cell types in the advective and diffusive regimes. Warp's GMRES is slow on CPU (tile kernels, ~30-60 ms/iteration): GPU is the target; on CPU tests keep meshes small.
 
 ## Open decisions to confirm at M0 (defaults in parentheses)
 - Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).

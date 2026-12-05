@@ -18,6 +18,7 @@ The formulation follows the stabilized finite-element approach of
    elements
    turbulence_model
    spatial_discretization
+   scalar_supg
    temporal_nonlinear
    linear_algebra
    parallelization

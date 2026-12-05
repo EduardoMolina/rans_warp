@@ -177,6 +177,28 @@ class UnstructuredMesh:
         idx = self.marker_index(name)
         return {ft: self.faces[ft][self.face_markers[ft] == idx] for ft in FaceType}
 
+    def boundary_nodes(self, markers: list[str] | None = None) -> np.ndarray:
+        """Sorted unique nodes of the boundary faces of some markers.
+
+        Parameters
+        ----------
+        markers : list of str, optional
+            Marker names (default: all markers).
+
+        Returns
+        -------
+        numpy.ndarray
+            ``int32`` node indices.
+        """
+        ids = None if markers is None else [self.marker_index(m) for m in markers]
+        parts = []
+        for ft in FaceType:
+            f = self.faces[ft]
+            if ids is not None:
+                f = f[np.isin(self.face_markers[ft], ids)]
+            parts.append(f.ravel())
+        return np.unique(np.concatenate(parts)).astype(np.int32)
+
     def marker_face_counts(self) -> dict[str, int]:
         """Number of boundary faces in each marker.
 

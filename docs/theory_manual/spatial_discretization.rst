@@ -3,10 +3,10 @@ Spatial discretization
 
 .. admonition:: Status
 
-   Design. Implementation planned for milestones M1 (elements and
-   quadrature), M2 (scalar SUPG prototype) and M3 (compressible SUPG and
-   shock capturing). Details such as the exact form of :math:`\tau` will be
-   finalized and verified in those milestones.
+   Elements and quadrature (M1) and the scalar SUPG prototype (M2,
+   :doc:`scalar_supg`) are implemented; the compressible SUPG and shock
+   capturing follow in M3. Details such as the exact form of :math:`\tau`
+   will be finalized and verified there.
 
 Mesh and unknowns
 -----------------

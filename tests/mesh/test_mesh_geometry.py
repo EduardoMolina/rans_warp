@@ -8,10 +8,12 @@ from rans_warp.mesh.elements import CELL_INFO, CellType, FaceType
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.geometry import (
     boundary_face_area_vectors, cell_volumes, cell_volumes_numpy, device_reference, fix_orientation,
-    nodal_volumes, quadrature_gradients,
+    nodal_volumes, quadrature_gradients, quadrature_points,
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
-from rans_warp.mesh.reference import REFERENCE_NODES, REFERENCE_VOLUME
+from rans_warp.mesh.reference import (
+    REFERENCE_CENTROID, REFERENCE_NODES, REFERENCE_VOLUME, reference_element, shape_gradients,
+)
 
 KINDS = ["hex", "tet", "prism", "pyramid", "mixed"]
 
@@ -112,3 +114,22 @@ def test_boundary_area_vectors_unit_cube():
     assert total_area == pytest.approx(6.0)
     for ft in FaceType:
         np.testing.assert_allclose(np.abs(av[ft]).sum(axis=1), np.linalg.norm(av[ft], axis=1))  # axis-aligned
+
+
+@pytest.mark.parametrize("ct", list(CellType))
+def test_quadrature_points_affine_map(ct, device):
+    A = np.array([[1.2, 0.3, -0.1], [0.0, 0.9, 0.2], [0.1, -0.2, 1.1]])
+    b = np.array([0.5, -1.0, 2.0])
+    m = _single_cell(ct, A, b)
+    xq = quadrature_points(m.to_device(device), ct, degree=2).numpy()
+    expected = reference_element(ct, 2).points @ A.T + b
+    assert xq.shape == (1, len(expected), 3)
+    np.testing.assert_allclose(xq[0], expected, atol=1e-14)
+
+
+@pytest.mark.parametrize("ct", list(CellType))
+def test_device_reference_center_gradients(ct, device):
+    ref = device_reference(ct, 2, device)
+    expected = shape_gradients(ct, REFERENCE_CENTROID[ct][None, :])
+    assert ref.dN_center.shape == (1, CELL_INFO[ct].n_nodes, 3)
+    np.testing.assert_allclose(ref.dN_center.numpy(), expected, atol=1e-15)

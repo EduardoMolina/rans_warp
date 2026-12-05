@@ -51,6 +51,21 @@ Kinds of tests
 * **Documentation completeness**: ``tests/test_docstrings.py`` fails when a
   public module, class, function or method has no docstring.
 
+Verification scripts
+--------------------
+
+Studies too long for the test suite live in ``scripts/`` and write their
+results into ``docs/verification`` (data and figures), from which the
+documentation is built. The tests check each study on two small meshes
+(and, under the ``slow`` marker, on three).
+
+.. code-block:: bash
+
+   python scripts/verify_scalar_supg.py              # M2 MMS study, writes CSV and figures
+   python scripts/verify_scalar_supg.py --plot-only  # redraw figures from the CSV
+
+Plotting needs ``matplotlib`` (``pip install -e ".[docs]"``).
+
 GPU machines
 ------------
 

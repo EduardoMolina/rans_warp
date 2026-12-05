@@ -28,10 +28,13 @@ yet; the milestone that adds them is given in brackets.
      mesh/generators.py    analytic test meshes (all cell types, mixed)
      mesh/                 partitioning, wall distance, lines            (planned, M4/M6/M7)
      physics/              gas model, inviscid/viscous fluxes, SA-neg   (planned, M3/M5/M6)
-     discretization/       residual and Jacobian kernels, SUPG tau,
-                           shock capturing, boundary conditions         (planned, M2/M3)
-     linalg/               BSR tools, Krylov solvers, preconditioners,
-                           distributed vectors/operators                (planned, M2/M4/M7)
+     discretization/scalar_supg.py  scalar advection-diffusion SUPG (M2 prototype)
+     discretization/       flow residual and Jacobian kernels, SUPG tau,
+                           shock capturing, boundary conditions         (planned, M3)
+     linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
+     linalg/krylov.py      GMRES on one device (wraps warp.optim.linear)
+     linalg/               preconditioners, distributed vectors/operators (planned, M4/M7)
+     verification/mms.py   manufactured solutions, error norms, convergence studies
      solver/               PTC, Newton, BDF2, driver                    (planned, M3/M8)
      post/                 forces, sections, monitors                   (planned, M9)
 

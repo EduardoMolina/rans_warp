@@ -130,6 +130,39 @@ Mesh geometry and sparsity (M1)
   ``array_scan``) can move this to the device later if host time becomes a
   bottleneck (currently about 1 s per million cells).
 
+Scalar SUPG prototype (M2)
+--------------------------
+
+* **Element matrices with raw kernels**: one thread per (cell, test node,
+  trial node) entry adds its value with ``wp.atomic_add`` into
+  ``matrix.values[blocks[e, a*nv + b]]`` of a matrix created by
+  :meth:`~rans_warp.mesh.connectivity.SparsityPattern.make_matrix`. No
+  symbolic work happens after setup.
+* **warp.fem as an independent reference**: the same bilinear form written as
+  a ``@fem.integrand`` with ``fem.grad``, a per-cell ``tau`` array indexed by
+  ``s.element_index``, ``fem.make_polynomial_space(geo, degree=1,
+  dtype=wp.float64)``, ``fem.RegularQuadrature(fem.Cells(geo), order=2)`` and
+  ``fem.integrate(..., output_dtype=wp.float64)`` gives a matrix equal to ours
+  to :math:`10^{-13}` (relative) on distorted tetrahedral **and** hexahedral
+  meshes. This confirms that ``fem.Hexmesh`` uses the VTK vertex order and the
+  same 2x2x2 Gauss rule. ``fem.position(domain, s)`` needs the
+  ``domain: fem.Domain`` integrand argument.
+* **Dirichlet conditions**: ``fem.project_linear_system`` rebuilds the matrix
+  structure, so a small kernel replaces the constrained rows on the fixed
+  pattern instead (:func:`~rans_warp.linalg.bsr_tools.apply_dirichlet_rows`).
+* **GMRES** (``warp.optim.linear.gmres``) returns ``(iterations, residual,
+  absolute_tolerance)``. It always performs whole restart cycles, and
+  ``check_every`` is raised to at least ``restart``, so the iteration count is
+  a multiple of ``restart``. ``preconditioner(A, "diag")`` is enough for the
+  scalar problem.
+* **CPU performance of GMRES**: the Arnoldi update and the least-squares
+  solve are tile kernels (``block_dim`` = restart rounded up to a power of
+  two). On the CPU device they cost about 30 ms (restart 10) to 65 ms
+  (restart 30) per iteration on 5,000 unknowns, while a matrix-vector product
+  takes 0.13 ms. GPUs are the target; on CPU, tests use small meshes and a
+  restart of 30. If CPU speed matters later, our own GMRES (planned for the
+  distributed solver, M7) avoids the tile kernels.
+
 Wall distance (to survey in M6)
 -------------------------------
 

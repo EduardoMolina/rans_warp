@@ -21,7 +21,7 @@ import warp as wp
 
 from rans_warp.mesh.elements import CELL_INFO, FaceType, CellType
 from rans_warp.mesh.mesh import DeviceMesh, UnstructuredMesh
-from rans_warp.mesh.reference import reference_element
+from rans_warp.mesh.reference import REFERENCE_CENTROID, reference_element, shape_gradients
 
 __all__ = [
     "DeviceReference",
@@ -34,6 +34,7 @@ __all__ = [
     "fix_orientation",
     "nodal_volumes",
     "quadrature_gradients",
+    "quadrature_points",
 ]
 
 
@@ -56,6 +57,9 @@ class DeviceReference:
         Shape functions at quadrature points, float64, ``(n_q, n_nodes)``.
     dN : warp.array
         Reference gradients at quadrature points, float64, ``(n_q, n_nodes, 3)``.
+    dN_center : warp.array
+        Reference gradients at the reference-cell centroid, float64,
+        ``(1, n_nodes, 3)`` (use with quadrature index 0).
     """
 
     cell_type: CellType
@@ -63,6 +67,7 @@ class DeviceReference:
     weights: wp.array
     N: wp.array
     dN: wp.array
+    dN_center: wp.array
 
 
 _DEVICE_REF_CACHE: dict[tuple[str, CellType, int], DeviceReference] = {}
@@ -95,6 +100,7 @@ def device_reference(cell_type: CellType, degree: int = 2, device=None) -> Devic
             wp.array(ref.weights, dtype=wp.float64, device=dev),
             wp.array(ref.N, dtype=wp.float64, device=dev),
             wp.array(ref.dN, dtype=wp.float64, device=dev),
+            wp.array(shape_gradients(cell_type, REFERENCE_CENTROID[CellType(cell_type)]), dtype=wp.float64, device=dev),
         )
     return _DEVICE_REF_CACHE[key]
 
@@ -171,6 +177,20 @@ def _nodal_volume_kernel(
     wdet = weights[q] * wp.determinant(cell_jacobian(coords, conn, e, dN, q))
     for a in range(conn.shape[1]):
         wp.atomic_add(out, conn[e, a], wdet * N[q, a])
+
+
+@wp.kernel
+def _qp_position_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    conn: wp.array2d(dtype=wp.int32),
+    N: wp.array2d(dtype=wp.float64),
+    out: wp.array2d(dtype=wp.vec3d),
+):
+    e, q = wp.tid()
+    x = wp.vec3d()
+    for a in range(conn.shape[1]):
+        x = x + N[q, a] * coords[conn[e, a]]
+    out[e, q] = x
 
 
 @wp.kernel
@@ -251,6 +271,35 @@ def nodal_volumes(dmesh: DeviceMesh, degree: int = 2) -> wp.array:
             _nodal_volume_kernel, dim=(conn.shape[0], ref.weights.shape[0]),
             inputs=[dmesh.coords, conn, ref.weights, ref.N, ref.dN], outputs=[out], device=dmesh.device,
         )
+    return out
+
+
+def quadrature_points(dmesh: DeviceMesh, cell_type: CellType, degree: int = 2) -> wp.array:
+    """Physical coordinates of the quadrature points of one cell type.
+
+    Used, for example, to evaluate analytic source terms exactly at the
+    quadrature points.
+
+    Parameters
+    ----------
+    dmesh : DeviceMesh
+        Mesh on a device.
+    cell_type : CellType
+        Which cells to evaluate.
+    degree : int, optional
+        Quadrature exactness degree (default 2).
+
+    Returns
+    -------
+    warp.array
+        ``vec3d`` array of shape ``(n_cells, n_q)``.
+    """
+    conn = dmesh.cells[CellType(cell_type)]
+    ref = device_reference(cell_type, degree, dmesh.device)
+    nq = ref.weights.shape[0]
+    out = wp.empty((conn.shape[0], nq), dtype=wp.vec3d, device=dmesh.device)
+    wp.launch(_qp_position_kernel, dim=(conn.shape[0], nq), inputs=[dmesh.coords, conn, ref.N], outputs=[out],
+              device=dmesh.device)
     return out
 
 

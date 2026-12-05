@@ -188,3 +188,11 @@ def test_reference_element_tables(ct):
     assert reference_element(ct, 2) is ref  # cached
     with pytest.raises(ValueError):
         ref.N[0, 0] = 1.0  # read-only
+
+
+@pytest.mark.parametrize("ct", ALL)
+def test_reference_centroid_is_volume_centroid(ct):
+    from rans_warp.mesh.reference import REFERENCE_CENTROID
+
+    pts, w = quadrature(ct, 2)
+    np.testing.assert_allclose(w @ pts / w.sum(), REFERENCE_CENTROID[ct], atol=1e-14)

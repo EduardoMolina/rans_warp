@@ -47,6 +47,7 @@ from scipy.special import roots_jacobi
 from rans_warp.mesh.elements import CellType
 
 __all__ = [
+    "REFERENCE_CENTROID",
     "REFERENCE_NODES",
     "REFERENCE_VOLUME",
     "ReferenceElement",
@@ -76,6 +77,15 @@ REFERENCE_VOLUME: dict[CellType, float] = {
     CellType.HEX: 8.0,
 }
 """Volume of each reference cell."""
+
+REFERENCE_CENTROID: dict[CellType, np.ndarray] = {
+    CellType.TET: np.array([0.25, 0.25, 0.25]),
+    CellType.PYR: np.array([0.0, 0.0, 0.25]),
+    CellType.PRISM: np.array([1.0 / 3.0, 1.0 / 3.0, 0.0]),
+    CellType.HEX: np.array([0.0, 0.0, 0.0]),
+}
+"""Volume centroid of each reference cell (where per-cell quantities such as
+the SUPG parameter are evaluated)."""
 
 
 # ----------------------------------------------------------------------------
