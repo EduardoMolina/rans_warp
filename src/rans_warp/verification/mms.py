@@ -162,7 +162,8 @@ class ConvergenceResult:
     errors : list of float
         Discrete :math:`L_2` errors.
     iterations : list of int
-        GMRES iterations per solve.
+        Solver iterations per solve: GMRES iterations for linear problems,
+        nonlinear (PTC) steps for nonlinear ones.
     """
 
     kind: str

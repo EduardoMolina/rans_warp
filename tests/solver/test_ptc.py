@@ -1,0 +1,120 @@
+"""Tests of the PTC Newton-Krylov solver on Euler manufactured solutions."""
+
+import numpy as np
+import pytest
+import warp as wp
+
+from rans_warp.discretization.euler import EulerDiscretization, EulerSettings
+from rans_warp.mesh.generators import box_mesh
+from rans_warp.physics.gas import FreeStream
+from rans_warp.solver.ptc import PTCSettings, solve_ptc
+from rans_warp.types import vec6d
+from rans_warp.verification.euler_mms import euler_mms
+
+
+def _mms_problem(kind, n, device, shock_capturing=False):
+    ms = euler_mms()
+    m = box_mesh(kind, n, perturb=0.15, seed=n)
+    disc = EulerDiscretization(m, FreeStream(mach=0.5), {mk.name: "farfield" for mk in m.markers},
+                               EulerSettings(shock_capturing=shock_capturing), device=device)
+    disc.set_boundary_state(ms.state(m.coords))
+    disc.set_source(ms.source)
+    return disc, ms.state(m.coords)
+
+
+def test_ptc_converges_quadratically(cpu_device):
+    disc, _ = _mms_problem("mixed", 4, cpu_device)
+    res = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-8, jfnk=False))
+    assert res.converged
+    r = np.array([res.initial_residual] + [h.residual for h in res.history])
+    assert r[-1] <= 1e-10 * r[0]
+    assert len(res.history) <= 12
+    # superlinear (Newton) convergence: the contraction factors of the last steps above
+    # the round-off floor decrease, down to below 1e-2
+    above = np.nonzero(r[1:] > 1e-12 * r[0])[0]
+    c = (r[1:] / r[:-1])[above[-3:]]
+    assert np.all(np.diff(c) < 0) and c[-1] < 1e-2
+    assert all(h.relaxation == 1.0 for h in res.history)
+    assert res.history[-1].cfl > res.history[0].cfl  # SER grew the CFL number
+
+
+def test_ptc_jfnk_matches_assembled(cpu_device):
+    disc, _ = _mms_problem("tet", 3, cpu_device, shock_capturing=True)
+    a = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-6, rel_tol=1e-9, jfnk=False))
+    b = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-6, rel_tol=1e-9, jfnk_below=1.0))
+    assert a.converged and b.converged
+    np.testing.assert_allclose(a.U.numpy(), b.U.numpy(), atol=1e-8)
+    # frozen shock-capturing coefficients make the assembled Newton linear; the exact
+    # Jacobian-vector products restore fast convergence
+    assert len(b.history) < len(a.history)
+    # hybrid default: assembled Jacobian first, JFNK for the last orders
+    c = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-6, rel_tol=1e-9))
+    assert c.converged and len(c.history) < len(a.history)
+
+
+def test_ptc_does_not_modify_input_and_reports(cpu_device):
+    disc, _ = _mms_problem("hex", 2, cpu_device)
+    U0 = disc.freestream_state()
+    before = U0.numpy().copy()
+    res = solve_ptc(disc, U0, PTCSettings(max_iterations=2, rel_tol=1e-30, abs_tol=0.0))
+    np.testing.assert_array_equal(U0.numpy(), before)
+    assert not res.converged and len(res.history) == 2
+    assert res.residual == res.history[-1].residual
+    assert res.history[0].linear.iterations > 0 and res.history[0].seconds >= 0.0
+
+
+def test_ptc_already_converged(cpu_device):
+    m = box_mesh("hex", 2)
+    disc = EulerDiscretization(m, FreeStream(mach=0.3), {mk.name: "farfield" for mk in m.markers}, device=cpu_device)
+    res = solve_ptc(disc, disc.freestream_state())
+    assert res.converged and res.history == []
+
+
+def test_ptc_limits_large_updates(cpu_device):
+    """A strong initial transient: the update limiter keeps density and pressure positive."""
+    disc, _ = _mms_problem("hex", 3, cpu_device)
+    U0 = disc.freestream_state()
+    Un = U0.numpy()
+    Un[:, 0] *= 0.3  # far from the solution: strong expansion in the first steps
+    Un[:, 4] *= 0.3
+    res = solve_ptc(disc, wp.array(Un, dtype=vec6d, device=cpu_device),
+                    PTCSettings(cfl_initial=1e4, max_change=0.1, max_iterations=60))
+    assert res.converged
+    limited = [h for h in res.history if h.relaxation < 1.0]
+    assert limited
+    # a limited step reduces the CFL number for the next one
+    k = res.history.index(limited[0])
+    assert res.history[k + 1].cfl < res.history[k].cfl
+
+
+def test_next_cfl_rule():
+    from rans_warp.solver.ptc import next_cfl
+
+    st = PTCSettings(cfl_growth_max=10.0, cfl_growth_min=1.0, cfl_cut=0.1, cfl_linear_cut=0.5, cfl_min=0.1,
+                     cfl_max=1e3, cfl_floor_above=1e-2)
+
+    def nxt(cfl, r_old, r_new, omega=1.0, lin=True, settings=st):
+        return next_cfl(settings, cfl, r_old, r_new, omega, lin, 1.0)
+
+    assert nxt(10.0, 1.0, 0.5) == pytest.approx(20.0)  # SER growth
+    assert nxt(10.0, 1.0, 1e-3) == pytest.approx(100.0)  # capped at g_max
+    assert nxt(10.0, 1.0, 1.1) == pytest.approx(10.0)  # transient: held, not cut
+    assert nxt(10.0, 1.0, 1.1, settings=PTCSettings(cfl_growth_min=1.5)) == pytest.approx(15.0)  # ramped
+    assert nxt(10.0, 1.0, 1.25, settings=PTCSettings(cfl_growth_min=0.0)) == pytest.approx(8.0)  # plain SER
+    assert nxt(10.0, 1e-3, 1.25e-3) == pytest.approx(8.0)  # near convergence: plain SER again
+    assert nxt(10.0, 1.0, 0.5, omega=0.25) == pytest.approx(2.5)  # limited update
+    assert nxt(10.0, 1.0, 0.5, lin=False) == pytest.approx(5.0)  # linear solve failed
+    assert nxt(10.0, 1.0, 1.1, lin=False) == pytest.approx(5.0)  # not a clean step: no floor
+    assert nxt(10.0, 1.0, None, omega=0.0) == pytest.approx(1.0)  # rejected
+    assert nxt(0.5, 1.0, None, omega=0.0) == pytest.approx(0.1)  # clipped below
+    assert nxt(900.0, 1.0, 1e-3) == pytest.approx(1e3)  # clipped above
+
+
+def test_ptc_holds_cfl_on_clean_steps(cpu_device):
+    """During the transient phase a clean step (full update, converged linear solve) never lowers the CFL."""
+    disc, _ = _mms_problem("hex", 3, cpu_device)
+    st = PTCSettings(cfl_initial=1.0, max_iterations=40, cfl_floor_above=0.0)
+    res = solve_ptc(disc, disc.freestream_state(), st)
+    assert res.converged
+    clean = [(a, b) for a, b in zip(res.history[:-1], res.history[1:]) if a.relaxation == 1.0 and a.linear.converged]
+    assert clean and all(b.cfl >= a.cfl for a, b in clean)

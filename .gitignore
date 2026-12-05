@@ -11,3 +11,8 @@ results/
 *.vtp
 *.pvd
 .DS_Store
+
+# downloaded grids and run output
+cases/**/*.su2
+cases/**/*.cgns
+cases/**/output/

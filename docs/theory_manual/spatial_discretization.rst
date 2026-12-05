@@ -3,18 +3,20 @@ Spatial discretization
 
 .. admonition:: Status
 
-   Elements and quadrature (M1) and the scalar SUPG prototype (M2,
-   :doc:`scalar_supg`) are implemented; the compressible SUPG and shock
-   capturing follow in M3. Details such as the exact form of :math:`\tau`
-   will be finalized and verified there.
+   Elements and quadrature (M1), the scalar SUPG prototype (M2,
+   :doc:`scalar_supg`) and the inviscid (Euler) SUPG discretization with
+   YZ\ :math:`\beta` shock capturing and weak boundary conditions (M3) are
+   implemented in :mod:`rans_warp.discretization.euler`. Viscous terms
+   and no-slip walls follow in M5, the turbulence model in M6.
 
 Mesh and unknowns
 -----------------
 
 The domain is covered by an unstructured mesh of tetrahedra, pyramids,
-prisms (wedges) and hexahedra, read from CGNS. The unknowns live at the mesh
-nodes (node-centered), and the solution is approximated by continuous
-piecewise-linear functions,
+prisms (wedges) and hexahedra, read from CGNS or SU2. The unknowns are the
+conservative variables :math:`U = (\rho, \rho\mathbf u, \rho E, \rho\tilde\nu)`
+at the mesh nodes (node-centered), and the solution is approximated by
+continuous piecewise-linear functions,
 
 .. math::
 
@@ -22,78 +24,193 @@ piecewise-linear functions,
 
 where :math:`\phi_i` is the P1 basis function of node :math:`i`: linear on
 tetrahedra, trilinear on hexahedra, linear-times-bilinear on prisms and the
-rational P1 basis on pyramids. Each element is mapped from a reference
-element; gradients :math:`\nabla\phi_i` are computed from the inverse of the
-element Jacobian at each quadrature point. The scheme is second-order
-accurate, :math:`O(h^2)`, for smooth solutions.
+rational P1 basis on pyramids (see :doc:`elements`). Gradients
+:math:`\nabla\phi_i` come from the inverse of the element Jacobian at each
+quadrature point. The scheme is second-order accurate, :math:`O(h^2)`, for
+smooth solutions.
 
-Weak form with SUPG stabilization
----------------------------------
+Nondimensionalization
+---------------------
 
-Multiplying :eq:`eq-conservation` by :math:`\phi_i`, integrating by parts and
-adding the SUPG term of :cite:t:`brooks1982` and :cite:t:`shakib1991` gives the
-residual at node :math:`i`:
+States are scaled with the free-stream density and speed of sound, so that
+:math:`\rho_\infty = 1`, :math:`|\mathbf u_\infty| = M_\infty` and
+:math:`p_\infty = 1/\gamma` (:class:`rans_warp.physics.gas.FreeStream`). The
+free-stream velocity for angle of attack :math:`\alpha` and sideslip
+:math:`\beta` is
+:math:`M_\infty(\cos\alpha\cos\beta,\ -\sin\beta,\ \sin\alpha\cos\beta)`.
+
+Euler residual
+--------------
+
+Multiplying the Euler equations by :math:`\phi_i`, integrating by parts and
+adding the SUPG term of :cite:t:`brooks1982` and :cite:t:`shakib1991` and a
+shock-capturing term gives the steady residual at node :math:`i`:
 
 .. math::
+   :label: eq-euler-residual
 
-   R_i(U_h) =
-   \int_\Omega \phi_i \frac{\partial U_h}{\partial t}\, d\Omega
-   - \int_\Omega \frac{\partial\phi_i}{\partial x_j}\left(F_j - G_j\right) d\Omega
-   - \int_\Omega \phi_i\, S\, d\Omega
-   + \int_{\Gamma} \phi_i \left(\hat F_n - \hat G_n\right) d\Gamma
-   + \sum_e \int_{\Omega_e} \left(\frac{\partial\phi_i}{\partial x_k} A_k\right) \tau\, \mathcal R(U_h)\, d\Omega
-   + \sum_e \int_{\Omega_e} \nu_{sc}\, \frac{\partial\phi_i}{\partial x_j}\frac{\partial U_h}{\partial x_j}\, d\Omega
-   = 0,
+   R_i(U_h) = \sum_e \int_{\Omega_e} \Big[ -F_{\nabla\phi_i}(U_h)
+      + A_{\nabla\phi_i}(U_h)\, \tau_e\, Z(U_h)
+      + \nu_e\, \nabla\phi_i \cdot \nabla U_h
+      - \phi_i S \Big]\, d\Omega
+      + \int_{\Gamma} \phi_i\, \hat F(U_h, U_b, \mathbf n)\, d\Gamma .
 
-where :math:`\mathcal R(U_h)` is the strong residual of :eq:`eq-conservation`
-evaluated element-wise, :math:`\hat F_n`, :math:`\hat G_n` are boundary
-fluxes set by the boundary conditions, :math:`\tau` is the (matrix)
-stabilization parameter and :math:`\nu_{sc}` the shock-capturing viscosity.
+Here :math:`F_{\mathbf n} = n_j F_j` is the inviscid flux projected on a
+vector :math:`\mathbf n`, :math:`A_{\mathbf n} = \partial F_{\mathbf n}/\partial U`
+its Jacobian, :math:`Z = A_j(U_h)\,\partial_j U_h - S` the strong residual of
+the element, :math:`S(\mathbf x)` an optional source (used by manufactured
+solutions), :math:`\tau_e` the stabilization matrix and :math:`\nu_e` the
+shock-capturing viscosity. The pseudo-time term is added by the nonlinear
+solver (:doc:`temporal_nonlinear`). The SA working variable
+:math:`\rho\tilde\nu` is transported passively in M3.
+
+Volume integrals use the element Gauss rules of degree 2 (exact for the P1
+mass matrix); boundary integrals use face rules on triangles and
+quadrilaterals with the traces of the cell basis (linear on triangles,
+bilinear on quadrilaterals).
 
 Stabilization matrix
 --------------------
 
-The stabilization matrix of each element is built from the element's
-convective and diffusive operators, following :cite:t:`anderson2018`:
+For each element, :math:`\tau_e` is computed once from the state at the
+centroid :math:`U_c`:
 
 .. math::
 
-   \tau^{-1} = \sum_{k \in e}\left( \left| \frac{\partial\phi_k}{\partial x_j} A_j \right|
-   + \frac{\partial\phi_k}{\partial x_i} K_{ij} \frac{\partial\phi_k}{\partial x_j} \right)
-   + \frac{V_e}{\Delta t}\, I,
+   \tau_e^{-1} = \sum_{k \in e} \big| A_{\nabla\phi_k}(U_c) \big|,
 
-where :math:`|\cdot|` denotes the matrix absolute value obtained from the
-eigen-decomposition of the projected flux Jacobian, :math:`K_{ij}` are the
-viscous diffusivity matrices, and the last term (time-step contribution)
-is included for unsteady runs. :math:`\tau` is frozen in the Newton
-linearization.
+where :math:`\nabla\phi_k` is evaluated at the centroid and
+:math:`|A_{\mathbf n}| = R\,|\Lambda|\,R^{-1}` is the matrix absolute value
+from the eigen-decomposition of the projected flux Jacobian (eigenvalues
+:math:`\mathbf u\cdot\mathbf n` (four times) and
+:math:`\mathbf u\cdot\mathbf n \pm c|\mathbf n|`). To keep :math:`\tau_e^{-1}`
+invertible at stagnation and sonic points, each eigenvalue gets a Harten
+entropy fix,
 
-Shock capturing
----------------
+.. math::
 
-In transonic flow, SUPG alone does not keep the solution monotone across
-shocks. A residual-based discontinuity-capturing viscosity
-:math:`\nu_{sc}`, proportional to the local strong residual and active only
-where pressure varies sharply, is added. It vanishes in smooth regions and
-in boundary layers, so it does not degrade the second-order accuracy or smear
-the viscous layers. Its precise form is chosen in M3.
+   |\lambda| \to \frac{\lambda^2 + \delta^2}{2\delta} \quad\text{if } |\lambda| < \delta,
+   \qquad \delta = \epsilon\, c\, |\mathbf n|,
+
+with :math:`\epsilon` = :attr:`~rans_warp.discretization.euler.EulerSettings.entropy_fix`
+(default 0.1). The :math:`6\times 6` inverse uses
+:func:`warp.fem.linalg.inverse_qr`. This definition follows
+:cite:t:`anderson2018` without the viscous and time-step terms, which arrive with
+the viscous and unsteady solvers.
+
+Shock capturing (YZ\ :math:`\beta`)
+-----------------------------------
+
+SUPG alone does not keep the solution monotone across shocks. The
+YZ\ :math:`\beta` discontinuity-capturing viscosity of :cite:t:`tezduyar2006`
+adds an isotropic diffusion that scales with the local strong residual:
+
+.. math::
+
+   \nu_e = C\, \|Y^{-1}Z\| \Big(\sum_j \|Y^{-1}\partial_j U_h\|^2\Big)^{\beta/2 - 1}
+           \Big(\frac{h}{2}\Big)^{\beta},
+   \qquad h = 2\Big(\sum_k |\mathbf j\cdot\nabla\phi_k|\Big)^{-1},\quad
+   \mathbf j = \frac{\nabla\rho_h}{|\nabla\rho_h|}.
+
+* :math:`Y = \operatorname{diag}(\rho_\infty,\ \rho_\infty v_{ref},\ \rho_\infty v_{ref},\ \rho_\infty v_{ref},\ (\rho E)_\infty)`
+  with :math:`v_{ref} = \max(M_\infty, 1)` scales the five mean-flow components
+  to comparable magnitude; the norms run over these components.
+* :math:`h` is the element length in the direction of the density gradient.
+* :math:`\beta = 1` gives sharper shocks, :math:`\beta = 2` smoother ones.
+  The default averages the two viscosities
+  (:attr:`~rans_warp.discretization.euler.EulerSettings.sc_beta` ``= None``).
+* :math:`C` = :attr:`~rans_warp.discretization.euler.EulerSettings.sc_coefficient`
+  (default 1).
+
+Everything is evaluated at the element centroid. Because :math:`Z` is the
+strong residual, :math:`\nu_e = O(h^2)` for smooth solutions and the
+second-order accuracy is kept (verified with manufactured solutions, see
+:doc:`../verification/index`). When the scaled state varies by less than
+:math:`10^{-10}` across the element (:math:`h_{\rho}\,\|Y^{-1}\nabla U_h\| < 10^{-10}`),
+:math:`\nu_e` is set to zero, so that round-off in a uniform flow does not
+produce a viscosity.
+
+.. admonition:: Known limitation (M3)
+
+   The :math:`\beta = 1` part is the ratio :math:`\|Y^{-1}Z\|/\|Y^{-1}\nabla U_h\|`.
+   In nearly uniform regions both norms are small and the ratio is not a
+   smooth function of the state. Newton then converges slowly, and the
+   Jacobian-free products no longer give a descent direction. On the
+   subsonic bump (no shock) with the default average of
+   :math:`\beta = 1` and 2, the iteration stalls after a reduction of about
+   :math:`4\times10^{-4}`; with :math:`\beta = 2` alone it converges to
+   :math:`10^{-10}` in 18 steps. The ONERA M6 and wedge cases are not
+   affected. A smooth regularization of the :math:`\beta = 1` term is an open
+   decision.
+
+Linearization
+-------------
+
+The Jacobian :math:`\partial R/\partial U` is assembled from hand-derived
+element linearizations. :math:`\tau_e` and :math:`\nu_e` are *frozen*
+(treated as constants); all other terms are linearized exactly. The
+derivative of the SUPG term needs the second derivative of the flux,
+
+.. math::
+
+   \frac{\partial}{\partial U_b}\big(A_{\nabla\phi_a}(U)\, w\big)
+   = A'_{\nabla\phi_a}[w]\, \phi_b,
+   \qquad A'_{\mathbf n}[w] = \frac{\partial (A_{\mathbf n}(U)\,w)}{\partial U},
+
+which is evaluated with
+:func:`rans_warp.physics.inviscid.flux_jacobian_dir`, using the symmetry of
+the second derivative of the flux. Freezing :math:`\nu_e` makes the assembled
+Newton method converge only linearly near the solution of a flow with
+shocks. The nonlinear solver therefore switches to Jacobian-free products of
+the full residual once the residual is small (:doc:`temporal_nonlinear`).
+Each linearization is checked against central finite differences in
+``tests/discretization/test_euler.py``.
 
 Boundary conditions
 -------------------
 
-* **Far field**: weak, characteristic (Roe-type) flux between the interior
-  state and the free-stream state.
-* **Slip wall / symmetry**: weak, zero normal mass flux; only pressure
-  contributes to the momentum flux.
-* **No-slip wall** (adiabatic or isothermal): strong; the velocity and
-  :math:`\tilde\nu` equations at wall nodes are replaced by
-  :math:`u = 0`, :math:`\tilde\nu = 0` (and :math:`T = T_w` if isothermal).
+All M3 conditions are weak: they enter only through the boundary flux
+:math:`\hat F` of :eq:`eq-euler-residual`
+(:class:`~rans_warp.discretization.euler.BCKind`). :math:`U_b` is the free-stream
+state, unless it is set per node (manufactured solutions).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 45 33
+
+   * - Kind
+     - Flux :math:`\hat F`
+     - Use
+   * - ``farfield``
+     - :math:`\tfrac12\big(F_n(U) + F_n(U_b)\big) - \tfrac12 |A_n(U_b)|\,(U_b - U)`
+     - far field (characteristic, upwind in each wave)
+   * - ``slip_wall``
+     - :math:`(0,\ p\,\mathbf n,\ 0,\ 0)`
+     - inviscid wall, symmetry plane
+   * - ``supersonic_inflow``
+     - :math:`F_n(U_b)`
+     - all characteristics enter
+   * - ``supersonic_outflow``
+     - :math:`F_n(U)`
+     - all characteristics leave (extrapolation)
+
+The far-field flux linearizes the characteristic splitting about the
+boundary state, so it is exact for :math:`U = U_b` and the free stream is
+preserved to round-off on any mesh (tested). Markers not listed in the case
+file take their condition from the CGNS ``BCType_t``
+(:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`). In inviscid runs,
+viscous walls become slip walls. No-slip walls (strong conditions) come with
+the viscous terms in M5.
 
 Element integration
 -------------------
 
-All volume and boundary integrals are evaluated with Gauss quadrature on
-each element type, in one Warp kernel per element type (see
-:doc:`../developer_guide/architecture`). Element contributions are scattered to the
-nodes: atomically for residuals and through a precomputed element-to-block
-map for the Jacobian.
+The residual and Jacobian are computed in raw Warp kernels, one launch per
+element type: one thread per element and test node for the residual, and
+one per element and (test, trial) node pair for the Jacobian. Residual
+contributions are scattered to the nodes with atomic adds. Jacobian blocks
+are scattered into the fixed BSR pattern, whose element-to-block map is built
+once at setup. Boundary faces have their own kernels, one per face type. The
+per-element coefficients :math:`\tau_e`, :math:`\nu_e` and the local
+time-step scale are computed in a separate kernel, so the residual, Jacobian
+and JFNK products share them (see :doc:`../developer_guide/architecture`).

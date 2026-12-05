@@ -3,15 +3,187 @@ Running a case
 
 .. admonition:: Status
 
-   Planned. The command-line interface and case file arrive with the first
-   flow solver (milestone M3). This page describes the intended usage and
-   will be updated as features land.
+   Inviscid (Euler) steady cases run with ``rans-warp run`` (M3). Viscous,
+   RANS and unsteady inputs are added in later milestones; unknown keys in
+   a case file are reported as errors, so a case written for a later
+   version fails clearly instead of being half-understood.
+
+Quick start: ONERA M6
+---------------------
+
+The inviscid ONERA M6 wing (:math:`M_\infty = 0.8395`,
+:math:`\alpha = 3.06^\circ`) uses the grid of the SU2 tutorials (tetrahedra,
+108,396 nodes). The grid is not stored in the repository; download it once:
+
+.. code-block:: bash
+
+   python scripts/download_onera_m6.py          # -> cases/onera_m6/mesh_ONERAM6_inv_ffd.su2
+   rans-warp run cases/onera_m6/case.toml       # default device
+   rans-warp --device cuda:0 run cases/onera_m6/case.toml
+
+Each step prints one line: the residual norm after the step, the CFL number
+used, the relaxation :math:`\omega` (1 = full Newton update, 0 = rejected
+step), and the GMRES iterations and final linear residual:
+
+.. code-block:: text
+
+    iter     residual        cfl  omega lin its   lin res
+       0   5.4090e-03
+       1   3.1773e-03  5.000e+00  0.938       7  2.76e-05
+     ...
+
+The command exits with status 0 if the residual reached the tolerance and 1
+otherwise.
+
+Output files
+------------
+
+``rans-warp run`` writes to the ``[output]`` directory:
+
+``<name>.vtu``
+   Volume solution (PyVista/VTK unstructured grid): conservative state and
+   density, velocity, pressure, Mach number, pressure coefficient
+   :math:`C_p = (p - p_\infty)/q_\infty` and entropy :math:`p/\rho^\gamma`
+   (:func:`rans_warp.post.fields.flow_fields`).
+``<name>_walls.vtp``
+   The slip-wall surfaces with the same fields, for surface :math:`C_p` plots.
+``<name>_history.csv``
+   Convergence history (one row per step: residual, CFL, relaxation,
+   linear iterations and residual, wall time).
+
+Case file
+---------
+
+A case is a TOML file (:mod:`rans_warp.config.case`). Relative paths are
+resolved from the case file's directory. Every section except ``[mesh]`` is
+optional.
+
+.. code-block:: toml
+
+   [mesh]
+   file = "mesh_ONERAM6_inv_ffd.su2"   # CGNS (.cgns), SU2 (.su2) or VTK
+   fix = true                          # repair cell orientation, orient boundary faces
+
+   [flow]
+   equations = "euler"
+   mach = 0.8395
+   alpha = 3.06                        # angle of attack, degrees
+   beta = 0.0                          # sideslip, degrees
+
+   [boundaries]                        # marker = condition
+   LOWER_SIDE = "slip_wall"
+   UPPER_SIDE = "slip_wall"
+   TIP = "slip_wall"
+   SYMMETRY_FACE = "slip_wall"
+   XNORMAL_FACES = "farfield"
+   YNORMAL_FACE = "farfield"
+   ZNORMAL_FACES = "farfield"
+
+   [discretization]                    # EulerSettings
+   shock_capturing = true
+
+   [solver]                            # PTCSettings
+   cfl_initial = 5.0
+   cfl_growth_min = 1.2
+   max_iterations = 300
+   rel_tol = 1e-8
+   linear_tol = 1e-2
+
+   [output]
+   directory = "output"
+   name = "onera_m6"
+
+   [runtime]
+   device = "cuda:0"                   # overridden by rans-warp --device
+
+Sections
+^^^^^^^^
+
+``[flow]``
+   Free-stream Mach number and flow angles. States are nondimensional
+   (:math:`\rho_\infty = 1`, :math:`p_\infty = 1/\gamma`, see
+   :doc:`../theory_manual/spatial_discretization`).
+``[boundaries]``
+   One entry per mesh marker: ``farfield``, ``slip_wall`` (also symmetry
+   planes), ``supersonic_inflow`` or ``supersonic_outflow``. Markers not
+   listed take their condition from the CGNS ``BCType_t``
+   (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`). SU2 markers have no
+   type, so they must all be listed. ``rans-warp mesh-info`` lists the markers
+   of a grid.
+``[discretization]``
+   Any field of :class:`~rans_warp.discretization.euler.EulerSettings`:
+   ``shock_capturing``, ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
+   or omitted for the average), ``entropy_fix``, ``degree``.
+``[solver]``
+   Any field of :class:`~rans_warp.solver.ptc.PTCSettings`. The ones most often
+   changed:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 25 12 63
+
+      * - Key
+        - Default
+        - Meaning
+      * - ``cfl_initial``
+        - 10
+        - First CFL number. Lower it (1–5) for strong start-up transients.
+      * - ``cfl_growth_min``
+        - 1
+        - CFL factor after a clean step even if the residual rose. ``1``
+          holds the CFL number during transients; 1.1–1.5 ramps it (used for
+          ONERA M6).
+      * - ``cfl_floor_above``
+        - 1e-2
+        - ``cfl_growth_min`` applies only while the residual is above this
+          fraction of the initial one (start-up transient).
+      * - ``cfl_max``
+        - 1e8
+        - Upper bound (Newton limit).
+      * - ``max_iterations``
+        - 200
+        - Nonlinear steps.
+      * - ``rel_tol``, ``abs_tol``
+        - 1e-10, 1e-13
+        - Stop when :math:`\|R\| \le \max(\text{rel\_tol}\,\|R_0\|, \text{abs\_tol})`.
+      * - ``linear_tol``
+        - 1e-3
+        - Relative GMRES tolerance per step (1e-2 is usually enough).
+      * - ``linear_restart``, ``linear_maxiter``
+        - 30, 300
+        - GMRES restart length and iteration limit.
+      * - ``max_change``
+        - 0.2
+        - Largest relative change of density and pressure per step.
+      * - ``jfnk``, ``jfnk_below``
+        - true, 1e-3
+        - Switch to Jacobian-free Newton below this relative residual.
+
+   See :doc:`../theory_manual/temporal_nonlinear` for what they control.
+``[output]``
+   Output directory (created if needed) and base name of the files.
+``[runtime]``
+   ``device``: a Warp device alias (``"cpu"``, ``"cuda:0"``).
+
+Running from Python
+-------------------
+
+.. code-block:: python
+
+   from rans_warp.config.case import load_case
+   from rans_warp.solver.driver import run_case
+
+   result = run_case(load_case("cases/onera_m6/case.toml"))
+   print(result.solution.converged, result.files)
+
+:func:`~rans_warp.solver.driver.run_case` accepts an already loaded mesh
+(``mesh=...``) to skip reading the grid. Lower-level use goes through
+:class:`~rans_warp.discretization.euler.EulerDiscretization` and
+:func:`~rans_warp.solver.ptc.solve_ptc` directly (see the tests in
+``tests/validation`` for examples).
 
 Choosing devices
 ----------------
-
-Device selection is already available through
-:func:`rans_warp.runtime.select_devices`:
 
 .. code-block:: python
 
@@ -22,10 +194,11 @@ Device selection is already available through
    select_devices(["cuda:1"])  # a specific GPU
    select_devices("cpu")       # force the CPU
 
-Command line
-------------
+Runs use a single device until multi-GPU support (M7). The CPU device works
+for small cases and tests; production cases target GPUs.
 
-Available now (see :doc:`input_output`):
+Other commands
+--------------
 
 .. code-block:: bash
 
@@ -33,46 +206,4 @@ Available now (see :doc:`input_output`):
    rans-warp convert grid.su2 grid.cgns # convert between CGNS, SU2 and VTK
    rans-warp devices                    # list Warp devices
 
-Planned:
-
-.. code-block:: bash
-
-   rans-warp run case.toml              # run a case
-
-Planned case file
------------------
-
-Cases will be described in a TOML file, for example:
-
-.. code-block:: toml
-
-   [mesh]
-   file = "crm_wb_medium.cgns"
-   length_unit = "inch"
-
-   [freestream]
-   mach = 0.85
-   reynolds = 5.0e6          # per reference length
-   reference_length = 275.8
-   alpha = 2.5
-   temperature = 310.93      # K
-
-   [model]
-   turbulence = "SA-neg-QCR2000"
-
-   [boundary_conditions]
-   wing = "no_slip_adiabatic"
-   fuselage = "no_slip_adiabatic"
-   symmetry = "symmetry"
-   farfield = "farfield"
-
-   [solver]
-   cfl_min = 10.0
-   cfl_max = 1.0e6
-   max_iterations = 500
-
-   [devices]
-   use = "auto"
-
-   [output]
-   directory = "results"
+See :doc:`input_output` for the mesh formats.

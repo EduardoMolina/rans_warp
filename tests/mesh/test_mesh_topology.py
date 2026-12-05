@@ -262,3 +262,35 @@ def test_boundary_nodes():
     assert np.all(np.diff(both) > 0)
     with pytest.raises(KeyError):
         m.boundary_nodes(["nope"])
+
+
+@pytest.mark.parametrize("kind", ["hex", "tet", "mixed"])
+def test_ramp_and_bump_meshes(kind):
+    from rans_warp.mesh.generators import bump_mesh, ramp_mesh
+
+    r = ramp_mesh(kind, (12, 6), length=2.0, height=1.0, ramp_start=0.55, angle=10.0)
+    assert check_boundary(r).ok
+    x = r.coords
+    wall = r.boundary_nodes(["ymin"])
+    xr = 0.5  # moved to the nearest grid line (spacing 1/6)
+    expected = np.where(x[wall, 0] > xr, (x[wall, 0] - xr) * np.tan(np.radians(10.0)), 0.0)
+    np.testing.assert_allclose(x[wall, 1], expected, atol=1e-12)
+    np.testing.assert_allclose(x[r.boundary_nodes(["ymax"]), 1], 1.0)
+
+    b = bump_mesh(kind, (12, 4), bump_height=0.1)
+    assert check_boundary(b).ok
+    xb = b.coords[b.boundary_nodes(["ymin"])]
+    expected = np.where(np.abs(xb[:, 0]) <= 0.5, 0.1 * np.sin(np.pi * (xb[:, 0] + 0.5)) ** 2, 0.0)
+    np.testing.assert_allclose(xb[:, 1], expected, atol=1e-12)
+    assert xb[:, 0].min() == pytest.approx(-1.5) and xb[:, 0].max() == pytest.approx(1.5)
+
+
+def test_map_mesh_rejects_inversion():
+    from rans_warp.mesh.generators import map_mesh
+
+    m = box_mesh("hex", 2)
+    with pytest.raises(ValueError, match="inverts"):
+        map_mesh(m, lambda x: x * np.array([-1.0, 1.0, 1.0]))
+    shifted = map_mesh(m, lambda x: x + 1.0)
+    np.testing.assert_allclose(shifted.coords, m.coords + 1.0)
+    assert shifted.markers == m.markers

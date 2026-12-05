@@ -63,6 +63,8 @@ documentation is built. The tests check each study on two small meshes
 
    python scripts/verify_scalar_supg.py              # M2 MMS study, writes CSV and figures
    python scripts/verify_scalar_supg.py --plot-only  # redraw figures from the CSV
+   python scripts/verify_euler_mms.py                # M3 Euler MMS study (with and without shock capturing)
+   python scripts/plot_onera_m6.py                   # ONERA M6 Cp sections (after rans-warp run)
 
 Plotting needs ``matplotlib`` (``pip install -e ".[docs]"``).
 

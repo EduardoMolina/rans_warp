@@ -1,21 +1,31 @@
 """Krylov solvers.
 
-On a single device the solver is Warp's restarted, right-preconditioned
-GMRES (:func:`warp.optim.linear.gmres`) with one of Warp's preconditioners
-(:func:`warp.optim.linear.preconditioner`). A distributed GMRES for several
-GPUs is planned (milestone M7).
+The default solver is our restarted **flexible GMRES** (:func:`fgmres`), built
+from Warp primitives: the operator's matrix-vector product,
+:func:`warp.utils.array_inner` and :func:`warp.fem.linalg.array_axpy`, with the
+small Hessenberg least-squares problem solved on the host by Givens rotations.
+Arnoldi uses modified Gram-Schmidt. Because the preconditioned directions are
+stored, the preconditioner may change from one iteration to the next
+(variable preconditioners such as inner iterations).
+
+Warp's own GMRES (:func:`warp.optim.linear.gmres`) remains available with
+``method="warp"``. It always runs whole restart cycles, and its tile kernels
+are slow on the CPU device; on GPUs both solvers are usable. A distributed
+version for several GPUs is planned (milestone M7).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
 import warp as wp
-import warp.sparse as wps
-from warp.optim.linear import gmres, preconditioner
+from warp.fem.linalg import array_axpy
+from warp.optim.linear import LinearOperator, aslinearoperator, gmres, preconditioner
+from warp.utils import array_inner
 
-__all__ = ["KrylovResult", "solve_gmres"]
+__all__ = ["KrylovResult", "fgmres", "solve_gmres"]
 
 
 @dataclass
@@ -27,7 +37,7 @@ class KrylovResult:
     iterations : int
         Iterations performed.
     residual : float
-        Final residual norm :math:`\\|b - Ax\\|` (as estimated by the solver).
+        Final residual norm :math:`\\|b - Ax\\|`.
     target : float
         Absolute tolerance the solver aimed for.
     converged : bool
@@ -44,22 +54,127 @@ class KrylovResult:
         return bool(self.residual <= self.target)
 
 
+def _as_operator(A) -> LinearOperator:
+    return A if isinstance(A, LinearOperator) else aslinearoperator(A)
+
+
+def _norm(v: wp.array) -> float:
+    return math.sqrt(max(float(array_inner(v, v)), 0.0))
+
+
+def fgmres(
+    A,
+    b: wp.array,
+    x: wp.array,
+    M=None,
+    tol: float = 1e-10,
+    atol: float = 0.0,
+    restart: int = 30,
+    maxiter: int = 1000,
+) -> KrylovResult:
+    """Restarted flexible GMRES (right preconditioning), in place on ``x``.
+
+    Parameters
+    ----------
+    A : warp.sparse.BsrMatrix or warp.optim.linear.LinearOperator
+        System matrix or matrix-free operator.
+    b : warp.array
+        Right-hand side.
+    x : warp.array
+        Initial guess, overwritten with the solution.
+    M : warp.optim.linear.LinearOperator, optional
+        Preconditioner (applied as :math:`z = M v`); may vary between calls.
+    tol : float, optional
+        Relative tolerance on :math:`\\|b - Ax\\| / \\|b\\|`.
+    atol : float, optional
+        Absolute tolerance (the larger of the two is used).
+    restart : int, optional
+        Krylov subspace size before restarting.
+    maxiter : int, optional
+        Maximum total number of iterations.
+
+    Returns
+    -------
+    KrylovResult
+        Iterations and the true final residual.
+    """
+    op = _as_operator(A)
+    m = max(1, int(restart))
+    r = wp.empty_like(b)
+    V = [wp.empty_like(b) for _ in range(m + 1)]
+    Z = V if M is None else [wp.empty_like(b) for _ in range(m)]
+    target = max(tol * _norm(b), atol)
+
+    op.matvec(x, b, r, -1.0, 1.0)  # r = b - A x
+    beta = _norm(r)
+    its = 0
+    while beta > target and its < maxiter:
+        H = np.zeros((m + 1, m))
+        cs = np.zeros(m)
+        sn = np.zeros(m)
+        g = np.zeros(m + 1)
+        g[0] = beta
+        wp.copy(V[0], r)
+        array_axpy(r, V[0], 0.0, 1.0 / beta)
+        k = 0
+        for j in range(m):
+            if M is not None:
+                M.matvec(V[j], Z[j], Z[j], 1.0, 0.0)
+            op.matvec(Z[j], V[j + 1], V[j + 1], 1.0, 0.0)
+            w = V[j + 1]
+            for i in range(j + 1):
+                H[i, j] = float(array_inner(w, V[i]))
+                array_axpy(V[i], w, -H[i, j], 1.0)
+            H[j + 1, j] = _norm(w)
+            if H[j + 1, j] > 0.0:
+                array_axpy(w, w, 0.0, 1.0 / H[j + 1, j])
+            # apply the previous rotations to the new column, then a new rotation
+            for i in range(j):
+                t = cs[i] * H[i, j] + sn[i] * H[i + 1, j]
+                H[i + 1, j] = -sn[i] * H[i, j] + cs[i] * H[i + 1, j]
+                H[i, j] = t
+            d = math.hypot(H[j, j], H[j + 1, j])
+            cs[j], sn[j] = (1.0, 0.0) if d == 0.0 else (H[j, j] / d, H[j + 1, j] / d)
+            H[j, j] = d
+            H[j + 1, j] = 0.0
+            g[j + 1] = -sn[j] * g[j]
+            g[j] = cs[j] * g[j]
+            its += 1
+            k = j + 1
+            if abs(g[j + 1]) <= target or its >= maxiter or d == 0.0:
+                break
+        # x += Z y with the triangular system H[:k, :k] y = g[:k]
+        y = np.zeros(k)
+        for i in range(k - 1, -1, -1):
+            y[i] = (g[i] - H[i, i + 1:k] @ y[i + 1:]) / H[i, i] if H[i, i] != 0.0 else 0.0
+        for i in range(k):
+            array_axpy(Z[i], x, y[i], 1.0)
+        op.matvec(x, b, r, -1.0, 1.0)
+        new_beta = _norm(r)
+        if new_beta >= beta:
+            beta = new_beta
+            break  # no progress over a whole cycle: stagnation
+        beta = new_beta
+    return KrylovResult(its, beta, target)
+
+
 def solve_gmres(
-    A: wps.BsrMatrix,
+    A,
     b: wp.array,
     x: wp.array | None = None,
     tol: float = 1e-10,
     atol: float = 0.0,
     restart: int = 50,
     maxiter: int = 1000,
-    precond: str = "diag",
+    precond="diag",
+    method: str = "fgmres",
 ) -> tuple[wp.array, KrylovResult]:
     """Solve :math:`Ax = b` with preconditioned GMRES on one device.
 
     Parameters
     ----------
-    A : warp.sparse.BsrMatrix
-        System matrix.
+    A : warp.sparse.BsrMatrix or warp.optim.linear.LinearOperator
+        System matrix or matrix-free operator.
     b : warp.array
         Right-hand side.
     x : warp.array, optional
@@ -72,8 +187,12 @@ def solve_gmres(
         Krylov subspace size before restarting.
     maxiter : int, optional
         Maximum number of iterations.
-    precond : {"diag", "diag_abs", "block_jacobi_direct", "id"}, optional
-        Warp preconditioner type (``"id"`` for none).
+    precond : str or warp.optim.linear.LinearOperator or None, optional
+        A Warp preconditioner type (``"diag"``, ``"diag_abs"``,
+        ``"block_jacobi_direct"``; ``"id"`` or ``None`` for none), built from
+        ``A`` (which must then be a matrix), or a ready preconditioner operator.
+    method : {"fgmres", "warp"}, optional
+        Our flexible GMRES (:func:`fgmres`) or :func:`warp.optim.linear.gmres`.
 
     Returns
     -------
@@ -81,10 +200,24 @@ def solve_gmres(
         The solution.
     result : KrylovResult
         Iteration count and residual.
+
+    Raises
+    ------
+    ValueError
+        For an unknown ``method``.
     """
+    if method not in ("fgmres", "warp"):
+        raise ValueError(f"method must be 'fgmres' or 'warp', got {method!r}")
     if x is None:
         x = wp.zeros_like(b)
-    M = None if precond == "id" else preconditioner(A, precond)
+    if precond is None or (isinstance(precond, str) and precond == "id"):
+        M = None
+    elif isinstance(precond, str):
+        M = preconditioner(A, precond)
+    else:
+        M = precond
+    if method == "fgmres":
+        return x, fgmres(A, b, x, M=M, tol=tol, atol=atol, restart=restart, maxiter=maxiter)
     iters, resid, target = gmres(
         A, b, x, tol=tol, atol=atol, restart=restart, maxiter=maxiter, M=M, check_every=restart,
         use_cuda_graph=False,

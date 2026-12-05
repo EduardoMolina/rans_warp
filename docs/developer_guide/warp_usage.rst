@@ -160,8 +160,45 @@ Scalar SUPG prototype (M2)
   two). On the CPU device they cost about 30 ms (restart 10) to 65 ms
   (restart 30) per iteration on 5,000 unknowns, while a matrix-vector product
   takes 0.13 ms. GPUs are the target; on CPU, tests use small meshes and a
-  restart of 30. If CPU speed matters later, our own GMRES (planned for the
-  distributed solver, M7) avoids the tile kernels.
+  restart of 30. Since M3 our own FGMRES is the default (see below).
+
+Euler solver (M3)
+-----------------
+
+* **6x6 inverses**: ``wp.inverse`` handles at most 4x4 matrices.
+  :func:`warp.fem.linalg.inverse_qr` works on ``mat66d`` inside our own
+  kernels (not only in ``fem`` integrands); it gives :math:`\tau_e` from
+  :math:`\tau_e^{-1}` (tested against a NumPy inverse to :math:`10^{-9}`).
+* **Flux functions**: written as ``@wp.func`` in
+  :mod:`rans_warp.physics.inviscid`, after the Euler flux of
+  ``warp/examples/fem/example_kelvin_helmholtz.py``, extended with the
+  Jacobian, the directional second derivative and the matrix absolute value.
+  Warp has no forward-mode AD, so they are differentiated by hand and checked
+  with complex-step derivatives in NumPy.
+* **Block Jacobi**: ``preconditioner(A, "block_jacobi_direct")`` inverts the
+  non-symmetric 6x6 diagonal blocks of a ``BsrMatrix`` and is used as the M3
+  default.
+* **Matrix-free operators**: ``LinearOperator(shape, dtype, device, matvec)``
+  with ``matvec(x, y, z, alpha, beta)`` computing :math:`z = \alpha Ax + \beta y`.
+  For a BSR matrix of 6x6 blocks the operator works on flat ``float64``
+  vectors, so the JFNK operator must use the scalar shape ``(6n, 6n)`` and
+  ``dtype=wp.float64``. ``vec6d`` arrays are passed as they are, since their
+  memory layout is the same.
+* **Vector updates**: :func:`warp.fem.linalg.array_axpy` (``y = alpha x + beta y``)
+  and :func:`warp.utils.array_inner` cover all FGMRES vector operations.
+* **Reductions**: ``wp.atomic_min`` works on ``float64``. The update limiter
+  uses it to find the global relaxation factor in one kernel.
+* **Own FGMRES instead of** ``warp.optim.linear.gmres``: on the CPU device,
+  Warp's tile kernels cost about 360 ms per iteration on the M3 test
+  problems, and whole restart cycles are always run. Our FGMRES
+  (:func:`rans_warp.linalg.krylov.fgmres`) was about 120 times faster there,
+  stops at the iteration that meets the tolerance, accepts variable
+  preconditioners, and will become the distributed solver of M7.
+* **warp.fem not used for the Euler residual**: besides the mixed-element
+  restriction, ``fem.integrate`` evaluates a bilinear integrand once per
+  (test, trial) dof pair, so the :math:`6\times6` blocks of
+  :math:`A\,\tau\,A` would be recomputed 36 times per point. The raw kernels
+  compute each element block once.
 
 Wall distance (to survey in M6)
 -------------------------------

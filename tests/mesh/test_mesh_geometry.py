@@ -12,7 +12,7 @@ from rans_warp.mesh.geometry import (
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.reference import (
-    REFERENCE_CENTROID, REFERENCE_NODES, REFERENCE_VOLUME, reference_element, shape_gradients,
+    REFERENCE_CENTROID, REFERENCE_NODES, REFERENCE_VOLUME, reference_element, shape_functions, shape_gradients,
 )
 
 KINDS = ["hex", "tet", "prism", "pyramid", "mixed"]
@@ -133,3 +133,4 @@ def test_device_reference_center_gradients(ct, device):
     expected = shape_gradients(ct, REFERENCE_CENTROID[ct][None, :])
     assert ref.dN_center.shape == (1, CELL_INFO[ct].n_nodes, 3)
     np.testing.assert_allclose(ref.dN_center.numpy(), expected, atol=1e-15)
+    np.testing.assert_allclose(ref.N_center.numpy(), shape_functions(ct, REFERENCE_CENTROID[ct][None, :]), atol=1e-15)

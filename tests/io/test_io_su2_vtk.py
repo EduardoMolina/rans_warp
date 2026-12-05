@@ -77,6 +77,23 @@ def test_su2_variants(tmp_path):
     assert check_boundary(m).ok
 
 
+def test_su2_skips_extra_sections(tmp_path):
+    """Sections we do not read (periodic info, FFD boxes) are skipped with their data lines."""
+    extra = (
+        "NPERIODIC= 1\nPERIODIC_INDEX= 0\n0.0 0.0 0.0\n0.0 0.0 0.0\n0.0 0.0 0.0\n"
+        "FFD_NBOX= 1\nFFD_TAG= WING\nFFD_CORNER_POINTS= 2\n-0.04 0 -0.05\n0.85 0 -0.05\n"
+        "FFD_CONTROL_POINTS= 1\n0 0 0 -0.04 0 -0.05\n"
+    )
+    p = tmp_path / "ffd.su2"
+    p.write_text(SMALL_SU2 + extra)
+    m = read_su2(p)
+    assert m.n_nodes == 5 and m.marker_face_counts() == {"wall": 3, "farfield": 3}
+    # and between sections, before the markers
+    head, sep, tail = SMALL_SU2.partition("NMARK")
+    p.write_text(head + extra + sep + tail)
+    assert read_su2(p).marker_face_counts() == {"wall": 3, "farfield": 3}
+
+
 def test_su2_multizone(tmp_path):
     a = box_mesh("hex", 2)
     b = box_mesh("hex", 2, origin=(1, 0, 0))

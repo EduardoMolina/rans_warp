@@ -3,7 +3,8 @@ Time integration and nonlinear solver
 
 .. admonition:: Status
 
-   Design. PTC Newton-Krylov planned for M3; BDF2 for M8.
+   The steady PTC Newton-Krylov solver is implemented (M3,
+   :mod:`rans_warp.solver.ptc`). BDF2 for unsteady flow follows in M8.
 
 Semi-discrete system
 --------------------
@@ -15,67 +16,114 @@ After spatial discretization the system is
    M \frac{dU}{dt} + R(U) = 0,
 
 where :math:`U` collects all nodal states, :math:`M` is the (lumped) mass
-matrix and :math:`R` the steady spatial residual.
+matrix, with the nodal volumes :math:`V_i` on its diagonal, and :math:`R` is
+the steady spatial residual (:doc:`spatial_discretization`).
 
-BDF2 for unsteady flow
-----------------------
+Pseudo-transient continuation (PTC)
+-----------------------------------
 
-The physical time derivative is discretized with the second-order backward
-difference formula, with constant step :math:`\Delta t`:
+The steady problem :math:`R(U) = 0` is solved by marching in pseudo-time
+:cite:p:`kelley1998`. Each nonlinear step solves
+
+.. math::
+
+   \Big(\frac{V_i}{\sigma\,\Delta t_i} I + \frac{\partial R}{\partial U}\Big)\Delta U = -R(U^k),
+   \qquad U^{k+1} = U^k + \omega\,\Delta U,
+
+where :math:`\sigma` is the CFL number and :math:`\Delta t_i` is the local
+time-step scale of node :math:`i`: the smallest cell scale
+:math:`\big(\sum_{k\in e}|\mathbf u_c\cdot\nabla\phi_k| + c_c|\nabla\phi_k|\big)^{-1}`
+of the cells around the node. With a small :math:`\sigma` the update is a
+damped, robust implicit time step. As :math:`\sigma\to\infty` it becomes
+Newton's method and converges quadratically.
+
+CFL control
+^^^^^^^^^^^
+
+The CFL number follows switched evolution relaxation (SER,
+:cite:t:`mulder1985`) with a lower bound on clean steps:
+
+.. math::
+
+   \sigma_{k+1} = \sigma_k\, \max\Big(\min\big((\|R_k\|/\|R_{k+1}\|)^{p},\ g_{max}\big),\ g_{min}\Big),
+
+clipped to :math:`[\sigma_{min}, \sigma_{max}]`. Plain SER (:math:`g_{min} = 0`)
+lowers the CFL number whenever the residual grows. This happens normally
+during a start-up transient, when waves leave the body and the residual
+rises for a while. Lowering the CFL number then only slows the transient,
+and on the ONERA M6 wing it made plain SER stall. The lower bound
+:math:`g_{min}` (:attr:`~rans_warp.solver.ptc.PTCSettings.cfl_growth_min`) applies
+only to *clean* steps, where the full update was applied and the linear
+solve converged, and only in the transient phase, while
+:math:`\|R_k\| > \text{cfl\_floor\_above}\times\|R_0\|` (default
+:math:`10^{-2}`). The default :math:`g_{min} = 1` holds the CFL number; a value
+above 1 ramps it. Closer to convergence, a residual that rises after a clean
+step means the Newton direction is poor, for example because the residual is
+not smooth. Plain SER then lowers the CFL number again, so the iteration
+cannot drift upward. In either phase, real failures lower the CFL number:
+
+* **Limited update** (:math:`\omega < 1`): the next CFL number is multiplied by
+  :math:`\omega`.
+* **Linear solve not converged**: the factor is at most
+  :attr:`~rans_warp.solver.ptc.PTCSettings.cfl_linear_cut` (0.5). The
+  preconditioner is too weak for that CFL number.
+* **Rejected step**: the factor is :attr:`~rans_warp.solver.ptc.PTCSettings.cfl_cut` (0.1).
+
+The rule is :func:`rans_warp.solver.ptc.next_cfl`.
+
+Update limiter and line search
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The relaxation :math:`\omega` is first set so that density and the linearized
+pressure change by at most a fraction
+:attr:`~rans_warp.solver.ptc.PTCSettings.max_change` (20 %) of their value at
+every node. The step is then accepted if the new state is physical
+(positive density and pressure) and
+:math:`\|R(U^{k+1})\| \le` :attr:`~rans_warp.solver.ptc.PTCSettings.ls_growth`
+:math:`\times \|R(U^k)\|`. Otherwise :math:`\omega` is halved, at most
+:attr:`~rans_warp.solver.ptc.PTCSettings.max_backtracks` times, after which the
+step is rejected.
+
+Jacobian: assembled and Jacobian-free
+-------------------------------------
+
+The assembled Jacobian (:doc:`spatial_discretization`) treats the
+stabilization matrix :math:`\tau_e` and the shock-capturing viscosity
+:math:`\nu_e` as constants. Freezing :math:`\tau_e` costs little, but
+:math:`\nu_e` depends strongly on the state near shocks, so with the assembled
+Jacobian alone Newton's method converges only linearly there. The solver is
+therefore hybrid:
+
+1. While :math:`\|R\| > \text{jfnk\_below}\times\|R_0\|` (default
+   :math:`10^{-3}`), GMRES solves with the assembled matrix.
+2. Below that, GMRES uses Jacobian-free products of the full residual,
+   with coefficients re-evaluated at every product (JFNK, :cite:p:`knoll2004`):
+
+   .. math::
+
+      J v \approx \frac{R(U + \epsilon v) - R(U)}{\epsilon},
+      \qquad \epsilon = \frac{\sqrt{\varepsilon_{mach}}\,(1 + \|U\|)}{\|v\|}.
+
+   The assembled matrix (with the pseudo-time term) is the preconditioner.
+3. If a JFNK linear solve does not converge, the step falls back to the
+   assembled Jacobian. This happens where the full residual is not smooth,
+   for example where :math:`\nu_e` switches on near a uniform flow.
+
+On the supersonic wedge, the hybrid solver converges to :math:`10^{-12}` in
+46 steps, where the assembled Jacobian alone stalls in a limit cycle near
+:math:`3\times10^{-9}` (:doc:`../verification/index`).
+
+BDF2 for unsteady flow (M8)
+---------------------------
+
+The physical time derivative will be discretized with the second-order
+backward difference formula, with constant step :math:`\Delta t`:
 
 .. math::
 
    R^{*}(U^{n+1}) \equiv
    M\,\frac{3U^{n+1} - 4U^{n} + U^{n-1}}{2\Delta t} + R(U^{n+1}) = 0.
 
-The first step uses BDF1 (backward Euler). The scheme is
-:math:`O(\Delta t^2)`. Each time step requires solving the nonlinear system
-:math:`R^*(U^{n+1}) = 0`; this is done with the same PTC Newton-Krylov
-iteration as for steady problems (dual time stepping), and its convergence
-per step is controlled by a residual-reduction tolerance.
-
-Pseudo-transient continuation (PTC)
------------------------------------
-
-Both the steady problem :math:`R(U) = 0` and each BDF2 step are solved by
-marching in a pseudo-time :math:`\tau` :cite:p:`kelley1998`:
-
-.. math::
-
-   \left(\frac{V_i}{\Delta\tau_i} I + \frac{\partial R^*}{\partial U}\right)\Delta U = -R^*(U^k),
-   \qquad U^{k+1} = U^k + \alpha\,\Delta U.
-
-The local pseudo-time step is
-:math:`\Delta\tau_i = \mathrm{CFL}\, h_i/(|u| + a)_i`. The CFL number grows
-as the residual drops, using switched evolution relaxation
-:cite:p:`mulder1985`,
-
-.. math::
-
-   \mathrm{CFL}^{k+1} = \min\left(\mathrm{CFL}_{max},\;
-   \mathrm{CFL}^{k}\,\frac{\|R^{k-1}\|}{\|R^{k}\|}\right),
-
-and is cut back when an update fails (non-physical state or residual
-increase). The relaxation :math:`\alpha \le 1` comes from a line search.
-Far from the solution, small CFL gives robust, damped updates; as
-:math:`\mathrm{CFL}\to\infty` the iteration becomes Newton's method and
-converges quadratically.
-
-Jacobian
---------
-
-The Jacobian :math:`\partial R/\partial U` is assembled element by element
-from hand-derived linearizations (Warp provides reverse-mode automatic
-differentiation only, which is not efficient for Jacobians; see
-:doc:`../developer_guide/warp_usage`). The stabilization matrix :math:`\tau` and
-the shock-capturing viscosity are frozen. Every element linearization is
-verified against finite differences in the test suite.
-
-A Jacobian-free option (JFNK, :cite:p:`knoll2004`) computes the
-matrix-vector product with a finite difference,
-
-.. math::
-
-   J v \approx \frac{R(U + \epsilon v) - R(U)}{\epsilon},
-
-and uses the assembled (approximate) Jacobian only to build the preconditioner.
+The first step uses BDF1 (backward Euler). Each time step solves
+:math:`R^*(U^{n+1}) = 0` with the same PTC Newton-Krylov iteration (dual
+time stepping).

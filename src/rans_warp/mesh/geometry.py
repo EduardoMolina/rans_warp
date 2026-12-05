@@ -21,16 +21,21 @@ import warp as wp
 
 from rans_warp.mesh.elements import CELL_INFO, FaceType, CellType
 from rans_warp.mesh.mesh import DeviceMesh, UnstructuredMesh
-from rans_warp.mesh.reference import REFERENCE_CENTROID, reference_element, shape_gradients
+from rans_warp.mesh.reference import (
+    REFERENCE_CENTROID, reference_element, reference_face, shape_functions, shape_gradients,
+)
 
 __all__ = [
+    "DeviceFaceReference",
     "DeviceReference",
     "OrientationReport",
     "boundary_face_area_vectors",
     "cell_jacobian",
     "cell_volumes",
     "cell_volumes_numpy",
+    "device_face_reference",
     "device_reference",
+    "face_area_vector",
     "fix_orientation",
     "nodal_volumes",
     "quadrature_gradients",
@@ -60,6 +65,8 @@ class DeviceReference:
     dN_center : warp.array
         Reference gradients at the reference-cell centroid, float64,
         ``(1, n_nodes, 3)`` (use with quadrature index 0).
+    N_center : warp.array
+        Shape functions at the reference-cell centroid, float64, ``(1, n_nodes)``.
     """
 
     cell_type: CellType
@@ -68,6 +75,7 @@ class DeviceReference:
     N: wp.array
     dN: wp.array
     dN_center: wp.array
+    N_center: wp.array
 
 
 _DEVICE_REF_CACHE: dict[tuple[str, CellType, int], DeviceReference] = {}
@@ -101,13 +109,114 @@ def device_reference(cell_type: CellType, degree: int = 2, device=None) -> Devic
             wp.array(ref.N, dtype=wp.float64, device=dev),
             wp.array(ref.dN, dtype=wp.float64, device=dev),
             wp.array(shape_gradients(cell_type, REFERENCE_CENTROID[CellType(cell_type)]), dtype=wp.float64, device=dev),
+            wp.array(shape_functions(cell_type, REFERENCE_CENTROID[CellType(cell_type)]), dtype=wp.float64, device=dev),
         )
     return _DEVICE_REF_CACHE[key]
+
+
+@dataclass
+class DeviceFaceReference:
+    """Quadrature tables of one boundary-face type on one device.
+
+    Attributes
+    ----------
+    face_type : FaceType
+        Face type.
+    degree : int
+        Quadrature exactness degree.
+    weights : warp.array
+        Weights, float64, ``(n_q,)``.
+    N : warp.array
+        Face shape functions, float64, ``(n_q, n_nodes)``.
+    dN : warp.array
+        Derivatives with respect to :math:`(s, t)`, float64, ``(n_q, n_nodes, 2)``.
+    """
+
+    face_type: FaceType
+    degree: int
+    weights: wp.array
+    N: wp.array
+    dN: wp.array
+
+
+_DEVICE_FACE_REF_CACHE: dict[tuple[str, FaceType, int], DeviceFaceReference] = {}
+
+
+def device_face_reference(face_type: FaceType, degree: int = 2, device=None) -> DeviceFaceReference:
+    """Upload (once) and return the quadrature tables of a face type.
+
+    Parameters
+    ----------
+    face_type : FaceType
+        Face type.
+    degree : int, optional
+        Quadrature exactness degree (default 2).
+    device : warp.context.Device or str, optional
+        Target device.
+
+    Returns
+    -------
+    DeviceFaceReference
+        Cached device tables.
+    """
+    dev = wp.get_device(device)
+    key = (dev.alias, FaceType(face_type), int(degree))
+    if key not in _DEVICE_FACE_REF_CACHE:
+        ref = reference_face(face_type, degree)
+        _DEVICE_FACE_REF_CACHE[key] = DeviceFaceReference(
+            FaceType(face_type),
+            degree,
+            wp.array(ref.weights, dtype=wp.float64, device=dev),
+            wp.array(ref.N, dtype=wp.float64, device=dev),
+            wp.array(ref.dN, dtype=wp.float64, device=dev),
+        )
+    return _DEVICE_FACE_REF_CACHE[key]
 
 
 # ----------------------------------------------------------------------------
 # Warp functions and kernels
 # ----------------------------------------------------------------------------
+@wp.func
+def face_area_vector(
+    coords: wp.array(dtype=wp.vec3d),
+    faces: wp.array2d(dtype=wp.int32),
+    f: int,
+    dN: wp.array3d(dtype=wp.float64),
+    q: int,
+) -> wp.vec3d:
+    """Area-weighted normal :math:`\\partial\\mathbf x/\\partial s \\times \\partial\\mathbf x/\\partial t` of face ``f`` at point ``q``.
+
+    Multiplied by the quadrature weight it is the vector area element
+    :math:`\\mathbf n\\, d\\Gamma`; it points out of the domain for boundary
+    faces oriented by :func:`rans_warp.mesh.topology.orient_boundary_faces`.
+
+    Parameters
+    ----------
+    coords : warp.array
+        Node coordinates (``vec3d``).
+    faces : warp.array2d
+        Face connectivity of one face type (``int32``).
+    f : int
+        Face index.
+    dN : warp.array3d
+        Face shape-function derivatives ``(n_q, n_nodes, 2)``.
+    q : int
+        Quadrature point.
+
+    Returns
+    -------
+    wp.vec3d
+        The vector area element at the point.
+    """
+    xs = wp.vec3d()
+    xt = wp.vec3d()
+    for a in range(faces.shape[1]):
+        x = coords[faces[f, a]]
+        xs += x * dN[q, a, 0]
+        xt += x * dN[q, a, 1]
+    return wp.cross(xs, xt)
+
+
 @wp.func
 def cell_jacobian(
     coords: wp.array(dtype=wp.vec3d),

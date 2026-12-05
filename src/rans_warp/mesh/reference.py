@@ -44,15 +44,22 @@ from itertools import product
 import numpy as np
 from scipy.special import roots_jacobi
 
-from rans_warp.mesh.elements import CellType
+from rans_warp.mesh.elements import CellType, FaceType
 
 __all__ = [
     "REFERENCE_CENTROID",
+    "REFERENCE_FACE_AREA",
+    "REFERENCE_FACE_NODES",
     "REFERENCE_NODES",
     "REFERENCE_VOLUME",
     "ReferenceElement",
+    "ReferenceFace",
+    "face_quadrature",
+    "face_shape_functions",
+    "face_shape_gradients",
     "quadrature",
     "reference_element",
+    "reference_face",
     "shape_functions",
     "shape_gradients",
 ]
@@ -367,3 +374,188 @@ def reference_element(cell_type: CellType, degree: int = 2) -> ReferenceElement:
     for a in (pts, wts, N, dN):
         a.setflags(write=False)
     return ReferenceElement(CellType(cell_type), degree, pts, wts, N, dN)
+
+
+# ----------------------------------------------------------------------------
+# Boundary faces
+# ----------------------------------------------------------------------------
+REFERENCE_FACE_NODES: dict[FaceType, np.ndarray] = {
+    FaceType.TRI: np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    FaceType.QUAD: np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]),
+}
+"""Nodes of the reference faces in coordinates :math:`(s, t)`: the unit
+triangle and the square :math:`[-1, 1]^2`. With the face nodes in the mesh
+order, :math:`\\partial\\mathbf x/\\partial s \\times \\partial\\mathbf x/\\partial t`
+follows the right-hand rule, i.e. points out of the domain for boundary faces."""
+
+REFERENCE_FACE_AREA: dict[FaceType, float] = {FaceType.TRI: 0.5, FaceType.QUAD: 4.0}
+"""Area of each reference face."""
+
+
+def _as_face_points(st) -> np.ndarray:
+    st = np.asarray(st, dtype=np.float64)
+    if st.ndim == 1:
+        st = st[None, :]
+    if st.ndim != 2 or st.shape[1] != 2:
+        raise ValueError(f"face points must have shape (n, 2), got {st.shape}")
+    return st
+
+
+def face_shape_functions(face_type: FaceType, st) -> np.ndarray:
+    """P1 shape functions of a face: linear on triangles, bilinear on quadrilaterals.
+
+    They are the traces of the cell shape functions of every cell type
+    (including the rational pyramid basis), so boundary integrals only need
+    the face nodes.
+
+    Parameters
+    ----------
+    face_type : FaceType
+        Face type.
+    st : array_like
+        Points ``(n, 2)`` (or one point ``(2,)``) in reference face coordinates.
+
+    Returns
+    -------
+    numpy.ndarray
+        Values, shape ``(n, n_nodes)``.
+    """
+    st = _as_face_points(st)
+    s, t = st[:, 0], st[:, 1]
+    if face_type == FaceType.TRI:
+        return np.stack([1.0 - s - t, s, t], axis=1)
+    if face_type == FaceType.QUAD:
+        nd = REFERENCE_FACE_NODES[FaceType.QUAD]
+        return 0.25 * (1.0 + s[:, None] * nd[:, 0]) * (1.0 + t[:, None] * nd[:, 1])
+    raise ValueError(f"Unknown face type {face_type!r}")
+
+
+def face_shape_gradients(face_type: FaceType, st) -> np.ndarray:
+    """Derivatives of the face shape functions with respect to :math:`(s, t)`.
+
+    Parameters
+    ----------
+    face_type : FaceType
+        Face type.
+    st : array_like
+        Points ``(n, 2)`` in reference face coordinates.
+
+    Returns
+    -------
+    numpy.ndarray
+        Derivatives, shape ``(n, n_nodes, 2)``.
+    """
+    st = _as_face_points(st)
+    n = len(st)
+    if face_type == FaceType.TRI:
+        g = np.array([[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0]])
+        return np.broadcast_to(g, (n, 3, 2)).copy()
+    if face_type == FaceType.QUAD:
+        nd = REFERENCE_FACE_NODES[FaceType.QUAD]
+        s, t = st[:, 0:1], st[:, 1:2]
+        g = np.empty((n, 4, 2))
+        g[:, :, 0] = 0.25 * nd[:, 0] * (1.0 + t * nd[:, 1])
+        g[:, :, 1] = 0.25 * nd[:, 1] * (1.0 + s * nd[:, 0])
+        return g
+    raise ValueError(f"Unknown face type {face_type!r}")
+
+
+@lru_cache(maxsize=None)
+def face_quadrature(face_type: FaceType, degree: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """Quadrature rule on a reference face.
+
+    Triangles use the centroid rule (degree 1), the symmetric 3-point rule
+    (degree 2) or a collapsed Gauss rule; quadrilaterals use tensor Gauss rules.
+
+    Parameters
+    ----------
+    face_type : FaceType
+        Face type.
+    degree : int, optional
+        Polynomial degree integrated exactly.
+
+    Returns
+    -------
+    points : numpy.ndarray
+        Points ``(n_q, 2)``.
+    weights : numpy.ndarray
+        Weights ``(n_q,)`` summing to the reference area.
+
+    Raises
+    ------
+    ValueError
+        If ``degree < 0`` or the face type is unknown.
+    """
+    if degree < 0:
+        raise ValueError(f"degree must be >= 0, got {degree}")
+    n = max(1, (degree + 2) // 2)
+    if face_type == FaceType.TRI:
+        if degree <= 1:
+            return np.array([[1.0 / 3.0, 1.0 / 3.0]]), np.array([0.5])
+        if degree == 2:
+            a, b = 1.0 / 6.0, 2.0 / 3.0
+            return np.array([[a, a], [b, a], [a, b]]), np.full(3, 1.0 / 6.0)
+        u, wu = _gauss_legendre(n)
+        u, wu = 0.5 * (u + 1.0), 0.5 * wu
+        v, wv = _gauss_jacobi01(n, 1)
+        pts = [(ui * (1.0 - vi), vi) for vi in v for ui in u]
+        wts = [wui * wvi for wvi in wv for wui in wu]
+        return np.array(pts), np.array(wts)
+    if face_type == FaceType.QUAD:
+        g, wg = _gauss_legendre(n)
+        pts = np.array([(a, b) for b in g for a in g])
+        wts = np.array([wa * wb for wb in wg for wa in wg])
+        return pts, wts
+    raise ValueError(f"Unknown face type {face_type!r}")
+
+
+@dataclass(frozen=True)
+class ReferenceFace:
+    """Shape-function tables of one face type at the points of a quadrature rule.
+
+    Attributes
+    ----------
+    face_type : FaceType
+        Face type.
+    degree : int
+        Exactness degree of the rule.
+    points : numpy.ndarray
+        Quadrature points ``(n_q, 2)``.
+    weights : numpy.ndarray
+        Weights ``(n_q,)``.
+    N : numpy.ndarray
+        Shape functions ``(n_q, n_nodes)``.
+    dN : numpy.ndarray
+        Derivatives ``(n_q, n_nodes, 2)``.
+    """
+
+    face_type: FaceType
+    degree: int
+    points: np.ndarray
+    weights: np.ndarray
+    N: np.ndarray
+    dN: np.ndarray
+
+
+@lru_cache(maxsize=None)
+def reference_face(face_type: FaceType, degree: int = 2) -> ReferenceFace:
+    """Build (and cache) the shape-function tables of a face type.
+
+    Parameters
+    ----------
+    face_type : FaceType
+        Face type.
+    degree : int, optional
+        Exactness degree of the quadrature rule (default 2).
+
+    Returns
+    -------
+    ReferenceFace
+        Read-only tables.
+    """
+    pts, wts = face_quadrature(FaceType(face_type), degree)
+    N = face_shape_functions(face_type, pts)
+    dN = face_shape_gradients(face_type, pts)
+    for a in (pts, wts, N, dN):
+        a.setflags(write=False)
+    return ReferenceFace(FaceType(face_type), degree, pts, wts, N, dN)

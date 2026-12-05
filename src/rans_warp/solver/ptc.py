@@ -1,0 +1,424 @@
+"""Pseudo-transient continuation (PTC) Newton-Krylov solver for steady problems.
+
+Each nonlinear step solves
+
+.. math::
+
+   \\Big(\\frac{V_i}{\\sigma\\,\\Delta t_i} I + \\frac{\\partial R}{\\partial U}\\Big)\\Delta U = -R(U),
+
+with the lumped nodal volume :math:`V_i`, the local time-step scale
+:math:`\\Delta t_i` of the discretization and the CFL number :math:`\\sigma`.
+The CFL number follows switched evolution relaxation (SER,
+:cite:t:`mulder1985`),
+
+.. math::
+
+   \\sigma_{n+1} = \\sigma_n \\min\\Big(\\big(\\|R_n\\| / \\|R_{n+1}\\|\\big)^{p},\\ g_{max}\\Big),
+
+clipped to :math:`[\\sigma_{min}, \\sigma_{max}]`. While the residual is above
+:attr:`PTCSettings.cfl_floor_above` times the initial one, the factor after a
+clean step (full update, converged linear solve) is at least
+:attr:`PTCSettings.cfl_growth_min`, so a residual that rises during a start-up
+transient does not shrink the CFL number (which would only slow the transient
+down); there the CFL number is cut only by the failures below. Closer to
+convergence a rising residual means a poor Newton direction, and plain SER
+applies. The update is under-relaxed
+so that density and pressure change by at most a fraction of their value
+(:attr:`PTCSettings.max_change`); a backtracking line search halves steps
+that increase the residual too much. A step applied with relaxation
+:math:`\\omega < 1` multiplies the CFL number by :math:`\\omega`; a step whose
+linear solve did not converge multiplies it by at most
+:attr:`PTCSettings.cfl_linear_cut` (the preconditioner is too weak for that
+CFL number); a rejected step cuts it by :attr:`PTCSettings.cfl_cut`.
+
+The linear system is solved inexactly with GMRES. Far from convergence the
+Jacobian is the assembled one, with the stabilization and shock-capturing
+coefficients frozen. Once the residual has dropped by ``jfnk_below``, the
+Krylov solver uses finite-difference Jacobian-vector products of the full
+residual (coefficients re-evaluated, :cite:t:`knoll2004`) with the assembled
+matrix as preconditioner, which restores Newton convergence when the
+coefficients depend strongly on the state (shock capturing). If that linear
+solve fails (the full residual can be non-smooth, e.g. the shock-capturing
+viscosity near uniform flow), the step falls back to the assembled Jacobian.
+
+The discretization must provide ``coefficients(U)``, ``residual(U, coeffs,
+out)``, ``jacobian(U, coeffs, out)``, ``nodal_time_scale(coeffs)``,
+``volumes``, ``pattern`` and ``device`` (see
+:class:`rans_warp.discretization.euler.EulerDiscretization`).
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+import warp as wp
+from warp.optim.linear import LinearOperator, preconditioner
+from warp.utils import array_inner
+
+from rans_warp.linalg.krylov import KrylovResult, solve_gmres
+from rans_warp.physics.inviscid import GAMMA1
+from rans_warp.types import mat66d, vec6d
+
+__all__ = ["PTCResult", "PTCSettings", "PTCStep", "next_cfl", "solve_ptc"]
+
+
+@dataclass(frozen=True)
+class PTCSettings:
+    """Controls of the PTC Newton-Krylov solver.
+
+    Attributes
+    ----------
+    cfl_initial, cfl_min, cfl_max : float
+        Initial CFL number and its bounds.
+    ser_exponent : float
+        Exponent :math:`p` of the SER law.
+    cfl_growth_max : float
+        Largest CFL increase factor per step :math:`g_{max}`.
+    cfl_growth_min : float
+        Smallest CFL factor after a clean step (relaxation 1, converged linear
+        solve) while the residual is above ``cfl_floor_above`` times the
+        initial one. ``1`` holds the CFL number while the residual rises during
+        a transient, a value above 1 ramps it; ``0`` is plain SER.
+    cfl_floor_above : float
+        Relative residual below which ``cfl_growth_min`` no longer applies.
+    cfl_cut : float
+        CFL reduction factor after a rejected step.
+    cfl_linear_cut : float
+        Largest CFL factor after a step whose linear solve did not converge
+        (the preconditioner is too weak for that CFL number).
+    max_iterations : int
+        Maximum number of nonlinear steps.
+    rel_tol, abs_tol : float
+        Converged when :math:`\\|R\\| \\le \\max(\\text{rel\\_tol}\\,\\|R_0\\|, \\text{abs\\_tol})`.
+    max_change : float
+        Largest relative change of density and pressure in one step.
+    ls_growth : float
+        A step is accepted if the residual norm grows by at most this factor.
+    max_backtracks : int
+        Halvings of the step before it is rejected.
+    linear_tol : float
+        Relative tolerance of GMRES.
+    linear_restart, linear_maxiter : int
+        GMRES restart length and iteration limit.
+    preconditioner : str
+        Warp preconditioner applied to the assembled matrix.
+    jfnk : bool
+        Use matrix-free Jacobian-vector products of the full residual once the
+        residual has dropped below ``jfnk_below`` times the initial one.
+    jfnk_below : float
+        Relative residual at which JFNK takes over from the assembled Jacobian.
+    verbose : bool
+        Print one line per step.
+    """
+
+    cfl_initial: float = 10.0
+    cfl_min: float = 0.1
+    cfl_max: float = 1.0e8
+    ser_exponent: float = 1.0
+    cfl_growth_max: float = 10.0
+    cfl_growth_min: float = 1.0
+    cfl_floor_above: float = 1.0e-2
+    cfl_cut: float = 0.1
+    cfl_linear_cut: float = 0.5
+    max_iterations: int = 200
+    rel_tol: float = 1.0e-10
+    abs_tol: float = 1.0e-13
+    max_change: float = 0.2
+    ls_growth: float = 1.2
+    max_backtracks: int = 3
+    linear_tol: float = 1.0e-3
+    linear_restart: int = 30
+    linear_maxiter: int = 300
+    preconditioner: str = "block_jacobi_direct"
+    jfnk: bool = True
+    jfnk_below: float = 1.0e-3
+    verbose: bool = False
+
+
+@dataclass
+class PTCStep:
+    """Record of one nonlinear step.
+
+    Attributes
+    ----------
+    iteration : int
+        Step number (1-based).
+    residual : float
+        Residual norm after the step (or of the current state if rejected).
+    cfl : float
+        CFL number used.
+    relaxation : float
+        Fraction of the Newton update applied (0 if rejected).
+    linear : KrylovResult
+        Linear-solver outcome.
+    seconds : float
+        Wall time of the step.
+    """
+
+    iteration: int
+    residual: float
+    cfl: float
+    relaxation: float
+    linear: KrylovResult
+    seconds: float
+
+
+@dataclass
+class PTCResult:
+    """Outcome of :func:`solve_ptc`.
+
+    Attributes
+    ----------
+    U : warp.array
+        Final state.
+    converged : bool
+        Whether the tolerance was met.
+    initial_residual : float
+        :math:`\\|R(U_0)\\|`.
+    history : list of PTCStep
+        One record per step.
+    """
+
+    U: wp.array
+    converged: bool
+    initial_residual: float
+    history: list[PTCStep] = field(default_factory=list)
+
+    @property
+    def residual(self) -> float:
+        """float: Final residual norm."""
+        return self.history[-1].residual if self.history else self.initial_residual
+
+
+# ----------------------------------------------------------------------------
+# Kernels
+# ----------------------------------------------------------------------------
+@wp.kernel
+def _add_pseudo_time_kernel(diag: wp.array(dtype=wp.int32), vol: wp.array(dtype=wp.float64),
+                            dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64, values: wp.array(dtype=mat66d)):
+    i = wp.tid()
+    values[diag[i]] = values[diag[i]] + (vol[i] * inv_cfl / dts[i]) * wp.identity(n=6, dtype=wp.float64)
+
+
+@wp.kernel
+def _pseudo_time_mv_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64,
+                           x: wp.array(dtype=vec6d), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = out[i] + (vol[i] * inv_cfl / dts[i]) * x[i]
+
+
+@wp.func
+def _pressure(U: vec6d) -> wp.float64:
+    m = wp.vec3d(U[1], U[2], U[3])
+    return GAMMA1 * (U[4] - wp.float64(0.5) * wp.dot(m, m) / U[0])
+
+
+@wp.kernel
+def _limit_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), frac: wp.float64,
+                  omega: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    u = U[i]
+    d = dU[i]
+    w = wp.float64(1.0)
+    if d[0] < wp.float64(0.0):
+        w = wp.min(w, -frac * u[0] / d[0])
+    # linearized pressure change: dp = (gamma-1)(dE - u.dm + |u|^2/2 drho)
+    vel = wp.vec3d(u[1], u[2], u[3]) / u[0]
+    dp = GAMMA1 * (d[4] - wp.dot(vel, wp.vec3d(d[1], d[2], d[3])) + wp.float64(0.5) * wp.dot(vel, vel) * d[0])
+    if dp < wp.float64(0.0):
+        w = wp.min(w, -frac * _pressure(u) / dp)
+    wp.atomic_min(omega, 0, w)
+
+
+@wp.kernel
+def _axpy_state_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), omega: wp.float64,
+                       out: wp.array(dtype=vec6d), bad: wp.array(dtype=wp.int32)):
+    i = wp.tid()
+    v = U[i] + omega * dU[i]
+    out[i] = v
+    if not (v[0] > wp.float64(0.0)) or not (_pressure(v) > wp.float64(0.0)):
+        wp.atomic_add(bad, 0, 1)
+
+
+@wp.kernel
+def _scaled_sum_kernel(a: wp.array(dtype=vec6d), b: wp.array(dtype=vec6d), alpha: wp.float64, beta: wp.float64,
+                       out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = alpha * a[i] + beta * b[i]
+
+
+def _norm(R: wp.array) -> float:
+    return math.sqrt(float(array_inner(R, R)))
+
+
+# ----------------------------------------------------------------------------
+# Solver
+# ----------------------------------------------------------------------------
+def next_cfl(settings: PTCSettings, cfl: float, r_old: float, r_new: float | None, omega: float,
+             linear_converged: bool, r_initial: float) -> float:
+    """CFL number for the next step.
+
+    Parameters
+    ----------
+    settings : PTCSettings
+        Solver controls (SER exponent, growth bounds, cut factors, CFL bounds).
+    cfl : float
+        CFL number of the step just taken.
+    r_old, r_new : float
+        Residual norms before and after the step; ``r_new = None`` for a rejected step.
+    omega : float
+        Relaxation applied to the Newton update.
+    linear_converged : bool
+        Whether the linear solve met its tolerance.
+    r_initial : float
+        Initial residual norm (selects the transient phase, see
+        :attr:`PTCSettings.cfl_floor_above`).
+
+    Returns
+    -------
+    float
+        The new CFL number, clipped to ``[cfl_min, cfl_max]``.
+    """
+    st = settings
+    if r_new is None:  # rejected step
+        return max(cfl * st.cfl_cut, st.cfl_min)
+    factor = min((r_old / r_new) ** st.ser_exponent if r_new > 0 else st.cfl_growth_max, st.cfl_growth_max)
+    if r_old > st.cfl_floor_above * r_initial:
+        factor = max(factor, st.cfl_growth_min)
+    if omega < 1.0:  # the update had to be limited: the CFL number was too large
+        factor = omega
+    if not linear_converged:
+        factor = min(factor, st.cfl_linear_cut)
+    return min(max(cfl * factor, st.cfl_min), st.cfl_max)
+
+
+def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCResult:
+    """Drive the steady residual of a discretization to zero with PTC Newton-Krylov.
+
+    Parameters
+    ----------
+    disc : EulerDiscretization
+        The discretization (see the module description for the interface).
+    U0 : warp.array
+        Initial state (``vec6d`` per node); not modified.
+    settings : PTCSettings, optional
+        Solver controls.
+
+    Returns
+    -------
+    PTCResult
+        Final state, convergence flag and history.
+    """
+    st = settings or PTCSettings()
+    dev = disc.device
+    n = U0.shape[0]
+    U = wp.clone(U0)
+    Ut = wp.empty_like(U)
+    R = wp.empty_like(U)
+    Rt = wp.empty_like(U)
+    rhs = wp.empty_like(U)
+    dU = wp.zeros_like(U)
+    omega_arr = wp.empty(1, dtype=wp.float64, device=dev)
+    bad = wp.empty(1, dtype=wp.int32, device=dev)
+    diag = disc.pattern.diagonal_blocks()
+    A = disc.pattern.make_matrix(mat66d)
+
+    coeffs = disc.coefficients(U)
+    disc.residual(U, coeffs, out=R)
+    r = _norm(R)
+    result = PTCResult(U, False, r)
+    target = max(st.rel_tol * r, st.abs_tol)
+    cfl = st.cfl_initial
+    if st.verbose:
+        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin res':>9}")
+        print(f"{0:5d} {r:12.4e}")
+
+    for it in range(1, st.max_iterations + 1):
+        if r <= target:
+            result.converged = True
+            break
+        t0 = time.perf_counter()
+        dts = disc.nodal_time_scale(coeffs)
+        disc.jacobian(U, coeffs, out=A)
+        wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
+                  outputs=[A.values], device=dev)
+        wp.launch(_scaled_sum_kernel, dim=n, inputs=[R, R, wp.float64(-1.0), wp.float64(0.0)], outputs=[rhs],
+                  device=dev)
+        dU.zero_()
+        M = preconditioner(A, st.preconditioner)
+        lin = None
+        if st.jfnk and r <= st.jfnk_below * result.initial_residual:
+            op = _jfnk_operator(disc, U, R, dts, cfl, n, dev)
+            _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
+                                 maxiter=st.linear_maxiter, precond=M)
+            if not lin.converged:  # e.g. non-smooth coefficients: fall back to the assembled Jacobian
+                dU.zero_()
+                lin = None
+        if lin is None:
+            _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
+                                 maxiter=st.linear_maxiter, precond=M)
+
+        omega_arr.fill_(1.0)
+        wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change)], outputs=[omega_arr], device=dev)
+        omega = float(omega_arr.numpy()[0])
+        accepted = False
+        for _ in range(st.max_backtracks + 1):
+            bad.zero_()
+            wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega)], outputs=[Ut, bad], device=dev)
+            if int(bad.numpy()[0]) == 0:
+                coeffs_t = disc.coefficients(Ut)
+                disc.residual(Ut, coeffs_t, out=Rt)
+                rt = _norm(Rt)
+                if math.isfinite(rt) and rt <= st.ls_growth * r:
+                    accepted = True
+                    break
+            omega *= 0.5
+
+        if accepted:
+            new_cfl = next_cfl(st, cfl, r, rt, omega, lin.converged, result.initial_residual)
+            U, Ut = Ut, U
+            R, Rt = Rt, R
+            coeffs, r = coeffs_t, rt
+        else:
+            omega = 0.0
+            new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
+        result.history.append(PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0))
+        if st.verbose:
+            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f} {lin.iterations:7d} {lin.residual:9.2e}", flush=True)
+        if not accepted and cfl <= st.cfl_min:
+            break
+        cfl = new_cfl
+    else:
+        result.converged = r <= target
+
+    result.U = U
+    return result
+
+
+def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev) -> LinearOperator:
+    """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,v + (R(U + \\epsilon v) - R(U))/\\epsilon`."""
+    Up = wp.empty_like(U)
+    Rp = wp.empty_like(U)
+    Jv = wp.empty_like(U)
+    unorm = _norm(U)
+
+    def matvec(x, y, z, alpha, beta):
+        xn = _norm(x)
+        if xn == 0.0:
+            Jv.zero_()
+        else:
+            eps = math.sqrt(np.finfo(np.float64).eps) * (1.0 + unorm) / xn
+            wp.launch(_scaled_sum_kernel, dim=n, inputs=[U, x, wp.float64(1.0), wp.float64(eps)], outputs=[Up],
+                      device=dev)
+            disc.residual(Up, None, out=Rp)
+            wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)],
+                      outputs=[Jv], device=dev)
+        wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x], outputs=[Jv],
+                  device=dev)
+        wp.launch(_scaled_sum_kernel, dim=n, inputs=[Jv, y, wp.float64(alpha), wp.float64(beta)], outputs=[z],
+                  device=dev)
+
+    return LinearOperator(shape=(6 * n, 6 * n), dtype=wp.float64, device=dev, matvec=matvec)

@@ -12,31 +12,38 @@ yet; the milestone that adds them is given in brackets.
    src/rans_warp/
      runtime.py            Warp initialization, device selection, peer access
      types.py              vec6d / mat66d types, variable layout
-     config/               case file (TOML) -> dataclasses              (planned, M3)
-     cli.py                rans-warp command (mesh-info, convert, devices)
+     config/case.py        TOML case file -> validated dataclasses
+     cli.py                rans-warp command (run, mesh-info, convert, devices)
      io/cgns/              CGNS/HDF5 reader and writer, ADF detection/conversion
      io/su2.py             SU2 native mesh reader/writer
      io/pyvista_io.py      PyVista/VTK output (.vtu, .vtp, .pvd)
      io/mesh_io.py         read_mesh / write_mesh / inspect_mesh
      mesh/elements.py      cell/face types, node ordering, local faces
-     mesh/reference.py     P1 shape functions and quadrature rules
+     mesh/reference.py     P1 shape functions and quadrature rules (cells and faces)
      mesh/mesh.py          UnstructuredMesh (host) and DeviceMesh
      mesh/geometry.py      Jacobians, volumes, nodal volumes, gradients (Warp kernels)
      mesh/topology.py      exterior faces, boundary checks and orientation
      mesh/connectivity.py  Jacobian sparsity pattern, element-to-block map
      mesh/merge.py         multi-zone merging
-     mesh/generators.py    analytic test meshes (all cell types, mixed)
+     mesh/generators.py    analytic test meshes (all cell types, mixed; wedge ramp, bump)
      mesh/                 partitioning, wall distance, lines            (planned, M4/M6/M7)
-     physics/              gas model, inviscid/viscous fluxes, SA-neg   (planned, M3/M5/M6)
+     physics/gas.py        ideal gas relations, FreeStream (nondimensional)
+     physics/inviscid.py   Euler flux, Jacobians, |A_n| (wp.func)
+     physics/              viscous fluxes, SA-neg                       (planned, M5/M6)
      discretization/scalar_supg.py  scalar advection-diffusion SUPG (M2 prototype)
-     discretization/       flow residual and Jacobian kernels, SUPG tau,
-                           shock capturing, boundary conditions         (planned, M3)
+     discretization/euler.py  Euler SUPG residual/Jacobian kernels, tau, YZbeta
+                           shock capturing, weak boundary conditions
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
-     linalg/krylov.py      GMRES on one device (wraps warp.optim.linear)
+     linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
      linalg/               preconditioners, distributed vectors/operators (planned, M4/M7)
      verification/mms.py   manufactured solutions, error norms, convergence studies
-     solver/               PTC, Newton, BDF2, driver                    (planned, M3/M8)
-     post/                 forces, sections, monitors                   (planned, M9)
+     verification/euler_mms.py  Euler manufactured solution (complex-step source)
+     solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)
+     solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
+     solver/               BDF2                                         (planned, M8)
+     post/fields.py        derived fields (pressure, Mach, Cp, entropy)
+     post/sections.py      sectional cuts of surface solutions (Cp at span stations)
+     post/                 forces, monitors                             (planned, M9)
 
 Data flow
 ---------
@@ -50,6 +57,26 @@ Data flow
                  PTC Newton step: GMRES + preconditioner (BSR 6x6 blocks)
                                          |
                        solution --> PyVista files, forces, restart
+
+Euler solver objects
+--------------------
+
+.. code-block:: text
+
+   CaseConfig (config.case.load_case)
+      |
+   run_case (solver.driver) --> read_mesh --> EulerDiscretization(mesh, FreeStream, bcs, EulerSettings)
+      |                                           coefficients(U) -> CellCoefficients(tau, nu, dt)
+      |                                           residual(U, coeffs), jacobian(U, coeffs)
+      |
+   solve_ptc(disc, U0, PTCSettings) --> fgmres(A or JFNK operator, preconditioner)
+      |
+   flow_fields (post.fields) --> <name>.vtu, <name>_walls.vtp, <name>_history.csv
+
+The nonlinear solver only needs the discretization interface
+(``coefficients``, ``residual``, ``jacobian``, ``nodal_time_scale``,
+``volumes``, ``pattern``, ``device``). The viscous and RANS discretizations
+of M5/M6 will provide the same interface.
 
 Design rules
 ------------

@@ -100,8 +100,10 @@ def read_csv(path: Path) -> list[dict]:
     return rows
 
 
-def plot(rows: list[dict], path: Path, mode: str = "light") -> None:
-    """Log-log error vs mesh size, one panel per regime, one line per cell type."""
+def plot(rows: list[dict], path: Path, mode: str = "light", titles: dict | None = None, group: str = "regime",
+         ylabel: str = "discrete L₂ error") -> None:
+    """Log-log error vs mesh size, one panel per group (``titles`` order), one line per cell type."""
+    titles = titles or REGIME_TITLES
     import matplotlib
 
     matplotlib.use("Agg")
@@ -109,14 +111,14 @@ def plot(rows: list[dict], path: Path, mode: str = "light") -> None:
     from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
 
     th = THEMES[mode]
-    regimes = [g for g in REGIME_TITLES if any(r["regime"] == g for r in rows)]
+    regimes = [g for g in titles if any(r[group] == g for r in rows)]
     kinds = [k for k in KINDS if any(r["kind"] == k for r in rows)]
     plt.rcParams.update({"font.size": 10, "axes.titlesize": 11})
     fig, axes = plt.subplots(1, len(regimes), figsize=(4.4 * len(regimes), 4.2), sharey=True, squeeze=False)
     fig.patch.set_facecolor(th["surface"])
     for ax, regime in zip(axes[0], regimes, strict=True):
         ax.set_facecolor(th["surface"])
-        sel = [r for r in rows if r["regime"] == regime]
+        sel = [r for r in rows if r[group] == regime]
         for i, kind in enumerate(kinds):
             pts = sorted((r["h"], r["error"]) for r in sel if r["kind"] == kind)
             h, e = np.array(pts).T
@@ -137,14 +139,14 @@ def plot(rows: list[dict], path: Path, mode: str = "light") -> None:
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.set_xlim(h_all.min() / 1.25, h_all.max() * 1.25)
-        ax.set_title(REGIME_TITLES[regime], color=th["ink"], loc="left")
+        ax.set_title(titles[regime], color=th["ink"], loc="left")
         ax.set_xlabel("mesh size h", color=th["ink2"])
         ax.grid(True, which="major", color=th["grid"], lw=0.6)
         ax.tick_params(colors=th["ink2"], which="both")
         for side, sp in ax.spines.items():
             sp.set_visible(side in ("left", "bottom"))
             sp.set_color(th["axis"])
-    axes[0, 0].set_ylabel("discrete L₂ error", color=th["ink2"])
+    axes[0, 0].set_ylabel(ylabel, color=th["ink2"])
     leg = fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=len(kinds),
                      frameon=False, bbox_to_anchor=(0.5, 1.0), handlelength=2.2)
     for t in leg.get_texts():

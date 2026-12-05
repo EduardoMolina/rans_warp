@@ -1,0 +1,36 @@
+# Inviscid ONERA M6 wing, M = 0.8395, alpha = 3.06 deg (transonic, lambda shock).
+# Grid: python scripts/download_onera_m6.py
+# Run:  rans-warp run cases/onera_m6/case.toml [--device cuda:0]
+
+[mesh]
+file = "mesh_ONERAM6_inv_ffd.su2"
+
+[flow]
+equations = "euler"
+mach = 0.8395
+alpha = 3.06
+
+[boundaries]
+LOWER_SIDE = "slip_wall"
+UPPER_SIDE = "slip_wall"
+TIP = "slip_wall"
+SYMMETRY_FACE = "slip_wall"
+XNORMAL_FACES = "farfield"
+YNORMAL_FACE = "farfield"
+ZNORMAL_FACES = "farfield"
+
+[discretization]
+shock_capturing = true
+
+[solver]
+cfl_initial = 5.0
+cfl_growth_min = 1.2
+max_iterations = 300
+rel_tol = 1e-8
+linear_tol = 1e-2
+linear_restart = 50
+linear_maxiter = 200
+
+[output]
+directory = "output"
+name = "onera_m6"

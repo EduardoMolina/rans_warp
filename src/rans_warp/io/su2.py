@@ -71,6 +71,14 @@ class _Lines:
             return kw
         return None
 
+    def skip_data(self) -> None:
+        """Skip the data lines (non-keyword lines) of a section we do not read."""
+        while self.i < len(self.lines):
+            line = self.lines[self.i].strip()
+            if line and not line.startswith("%") and _keyword(line) is not None:
+                return
+            self.i += 1
+
     def block(self, n: int, what: str) -> list[str]:
         out = []
         while len(out) < n:
@@ -164,7 +172,9 @@ def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | N
                     faces.setdefault(ft, []).append(conn)
                     marks.setdefault(ft, []).append(np.full(len(conn), mid))
         else:
-            continue  # unknown keyword (e.g. NPOIN of other formats): ignore
+            # sections we do not need (e.g. NPERIODIC/PERIODIC_INDEX, FFD_* boxes):
+            # skip the keyword and its data lines
+            lines.skip_data()
     if coords is None and not cells:
         return None, more_zones
     if coords is None:

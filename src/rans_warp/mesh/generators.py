@@ -17,6 +17,11 @@ of all four types:
 Boundary faces are the exterior faces of the volume mesh, named after the
 box side they lie on: ``xmin, xmax, ymin, ymax, zmin, zmax`` (and ``cap``).
 Optionally, interior nodes are randomly displaced to obtain distorted cells.
+
+:func:`ramp_mesh` and :func:`bump_mesh` map a box onto 2-D-like flow domains
+(one cell thick in z) with a deformed lower wall: a compression ramp for
+oblique-shock tests and a channel with a smooth bump. Their markers keep the
+box names (``ymin`` is the lower wall).
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ from rans_warp.mesh.geometry import cell_volumes_numpy
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.topology import exterior_faces, mark_exterior_faces
 
-__all__ = ["box_mesh", "classify_box_faces", "perturb_interior_nodes"]
+__all__ = ["box_mesh", "bump_mesh", "classify_box_faces", "map_mesh", "perturb_interior_nodes", "ramp_mesh"]
 
 _KINDS = ("hex", "tet", "prism", "pyramid", "mixed")
 
@@ -281,3 +286,131 @@ def box_mesh(
         h = min(L / k for L, k in zip(lengths, n))
         mesh = perturb_interior_nodes(mesh, perturb * h, seed)
     return mesh
+
+
+def map_mesh(mesh: UnstructuredMesh, mapping) -> UnstructuredMesh:
+    """Apply a smooth, orientation-preserving map to the node coordinates.
+
+    Parameters
+    ----------
+    mesh : UnstructuredMesh
+        Source mesh (unchanged).
+    mapping : callable
+        ``mapping(coords) -> coords`` for arrays of shape ``(n, 3)``.
+
+    Returns
+    -------
+    UnstructuredMesh
+        A mesh with the same cells, faces and markers and mapped coordinates.
+
+    Raises
+    ------
+    ValueError
+        If the map inverts a cell.
+    """
+    coords = np.asarray(mapping(mesh.coords.copy()), dtype=np.float64)
+    out = UnstructuredMesh(coords, mesh.cells, mesh.faces, mesh.face_markers, mesh.markers)
+    for ct, conn in out.cells.items():
+        if len(conn) and cell_volumes_numpy(coords, conn, ct)[1].min() <= 0.0:
+            raise ValueError("The mapping inverts cells.")
+    return out
+
+
+def _lower_wall_map(wall, height):
+    """Shift y so that y = 0 follows ``wall(x)`` and y = height stays fixed."""
+
+    def mapping(x):
+        yb = wall(x[:, 0])
+        x[:, 1] = yb + x[:, 1] * (height - yb) / height
+        return x
+
+    return mapping
+
+
+def ramp_mesh(
+    kind: str = "hex",
+    n: tuple[int, int] = (60, 30),
+    length: float = 2.0,
+    height: float = 1.0,
+    ramp_start: float = 0.5,
+    angle: float = 10.0,
+    width: float | None = None,
+) -> UnstructuredMesh:
+    """A compression ramp (wedge) in a 2-D-like domain.
+
+    The lower wall is flat for :math:`x < x_r` and rises at ``angle`` degrees
+    after it; the upper boundary stays at ``height``. ``ramp_start`` is moved
+    to the nearest grid line so that the corner is a mesh node.
+
+    Parameters
+    ----------
+    kind : str, optional
+        Cell type(s), as for :func:`box_mesh`.
+    n : tuple of int, optional
+        Divisions in x and y (one division in z).
+    length, height : float, optional
+        Domain size.
+    ramp_start : float, optional
+        x of the ramp corner.
+    angle : float, optional
+        Ramp angle in degrees.
+    width : float, optional
+        Thickness in z (default: the x spacing).
+
+    Returns
+    -------
+    UnstructuredMesh
+        The mesh; markers ``xmin`` (inflow), ``xmax`` (outflow), ``ymin``
+        (ramp wall), ``ymax`` (top), ``zmin``/``zmax`` (side planes).
+    """
+    nx, ny = n
+    dx = length / nx
+    xr = round(ramp_start / dx) * dx
+    w = dx if width is None else width
+    t = np.tan(np.radians(angle))
+    base = box_mesh(kind, (nx, ny, 1), (length, height, w))
+    return map_mesh(base, _lower_wall_map(lambda x: np.where(x > xr, (x - xr) * t, 0.0), height))
+
+
+def bump_mesh(
+    kind: str = "hex",
+    n: tuple[int, int] = (48, 16),
+    length: float = 3.0,
+    height: float = 1.0,
+    bump_height: float = 0.05,
+    width: float | None = None,
+) -> UnstructuredMesh:
+    """A channel with a smooth bump on the lower wall.
+
+    The channel spans :math:`x \\in [-L/2, L/2]`; the bump is
+    :math:`y_b = h \\sin^2(\\pi (x + 1/2))` for :math:`|x| \\le 1/2` (unit chord),
+    with continuous slope at both ends.
+
+    Parameters
+    ----------
+    kind : str, optional
+        Cell type(s), as for :func:`box_mesh`.
+    n : tuple of int, optional
+        Divisions in x and y (one division in z).
+    length, height : float, optional
+        Channel length and height.
+    bump_height : float, optional
+        Bump height :math:`h` (relative to the unit chord).
+    width : float, optional
+        Thickness in z (default: the x spacing).
+
+    Returns
+    -------
+    UnstructuredMesh
+        The mesh; markers ``xmin`` (inflow), ``xmax`` (outflow), ``ymin``
+        (lower wall), ``ymax`` (upper wall), ``zmin``/``zmax`` (side planes).
+    """
+    nx, ny = n
+    dx = length / nx
+    w = dx if width is None else width
+    base = box_mesh(kind, (nx, ny, 1), (length, height, w), origin=(-0.5 * length, 0.0, 0.0))
+
+    def wall(x):
+        return np.where(np.abs(x) <= 0.5, bump_height * np.sin(np.pi * (x + 0.5)) ** 2, 0.0)
+
+    return map_mesh(base, _lower_wall_map(wall, height))

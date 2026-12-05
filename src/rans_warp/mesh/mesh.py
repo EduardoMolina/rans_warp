@@ -282,7 +282,7 @@ class UnstructuredMesh:
 
 @dataclass
 class DeviceMesh:
-    """Copy of a mesh's coordinates and cell connectivity on one Warp device.
+    """Copy of a mesh's coordinates, cells and boundary faces on one Warp device.
 
     Attributes
     ----------
@@ -294,12 +294,19 @@ class DeviceMesh:
         Node coordinates, dtype ``wp.vec3d``, shape ``(n_nodes,)``.
     cells : dict of CellType to warp.array
         Connectivity per cell type, dtype ``int32``, 2-D.
+    faces : dict of FaceType to warp.array
+        Boundary-face connectivity per face type (non-empty types only),
+        dtype ``int32``, 2-D.
+    face_markers : dict of FaceType to warp.array
+        Marker index of each boundary face, dtype ``int32``.
     """
 
     device: wp.context.Device
     n_nodes: int
     coords: wp.array
     cells: dict[CellType, wp.array]
+    faces: dict[FaceType, wp.array] = field(default_factory=dict)
+    face_markers: dict[FaceType, wp.array] = field(default_factory=dict)
 
     @classmethod
     def from_mesh(cls, mesh: UnstructuredMesh, device=None) -> DeviceMesh:
@@ -320,4 +327,6 @@ class DeviceMesh:
         dev = wp.get_device(device)
         coords = wp.array(mesh.coords, dtype=wp.vec3d, device=dev)
         cells = {ct: wp.array(c, dtype=wp.int32, device=dev) for ct, c in mesh.cells.items()}
-        return cls(dev, mesh.n_nodes, coords, cells)
+        faces = {ft: wp.array(f, dtype=wp.int32, device=dev) for ft, f in mesh.faces.items() if len(f)}
+        markers = {ft: wp.array(mesh.face_markers[ft], dtype=wp.int32, device=dev) for ft in faces}
+        return cls(dev, mesh.n_nodes, coords, cells, faces, markers)

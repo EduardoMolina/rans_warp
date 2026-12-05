@@ -149,6 +149,7 @@ rans_warp/
 - 2026-12-05: M0 done. SU2 native mesh format added to M1 scope (user request).
 - 2026-12-05: M1 done (mesh, CGNS/SU2/VTK I/O, geometry, sparsity, CLI). Element-to-block map via binary search instead of warp's BsrTripletMap (memory).
 - 2026-12-05: M2 done (scalar SUPG on mixed meshes, Dirichlet row replacement, GMRES wrapper, MMS tools, `scripts/verify_scalar_supg.py`). Matrix equals warp.fem's on tet/hex to 1e-13; MMS order 2 on all cell types in the advective and diffusive regimes. Warp's GMRES is slow on CPU (tile kernels, ~30-60 ms/iteration): GPU is the target; on CPU tests keep meshes small.
+- 2026-12-05: M3 done (Euler SUPG with matrix tau and YZbeta shock capturing (user choice), weak far-field/slip/supersonic BCs, hand Jacobian with frozen tau/nu, PTC with SER + clean-step CFL floor, update limiter and line search, hybrid assembled/JFNK Newton, TOML case files, `rans-warp run`). Own FGMRES replaces warp's GMRES as default (user choice; ~120x faster on CPU). ONERA M6 inviscid uses the SU2 tutorial grid, downloaded by `scripts/download_onera_m6.py` and kept out of git (user choice).
 
 ## Open decisions to confirm at M0 (defaults in parentheses)
 - Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).

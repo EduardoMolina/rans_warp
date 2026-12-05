@@ -1,0 +1,196 @@
+"""Tests of the SUPG Euler discretization (milestone M3)."""
+
+import numpy as np
+import pytest
+import warp as wp
+
+from rans_warp.discretization.euler import BCKind, EulerDiscretization, EulerSettings
+from rans_warp.mesh.generators import box_mesh
+from rans_warp.mesh.mesh import Marker
+from rans_warp.physics.gas import FreeStream, primitive_to_conservative
+from rans_warp.types import vec6d
+from rans_warp.verification.euler_mms import euler_flux_numpy
+
+KINDS = ["tet", "hex", "prism", "pyramid", "mixed"]
+FS = FreeStream(mach=0.7, alpha=5.0, beta=3.0, nut=0.5)
+
+
+def _farfield(mesh):
+    return {m.name: "farfield" for m in mesh.markers}
+
+
+def _smooth_state(x):
+    rho = 1 + 0.2 * np.sin(3 * x[:, 0])
+    vel = np.stack([0.7 + 0.2 * x[:, 1], 0.1 * np.cos(2 * x[:, 2]), -0.2 * x[:, 0]], 1)
+    p = (1 + 0.3 * x[:, 2] ** 2) / 1.4
+    return primitive_to_conservative(rho, vel, p, 1 + x[:, 1])
+
+
+def _dense_jacobian(A, n):
+    nnz = A.nnz_sync()
+    offs, cols, vals = A.offsets.numpy(), A.columns.numpy()[:nnz], A.values.numpy()[:nnz]
+    J = np.zeros((6 * n, 6 * n))
+    for i in range(n):
+        for p in range(offs[i], offs[i + 1]):
+            J[6 * i:6 * i + 6, 6 * cols[p]:6 * cols[p] + 6] = vals[p]
+    return J
+
+
+def _fd_jacobian(disc, U0, coeffs, h=1e-7):
+    n = len(U0)
+    J = np.zeros((6 * n, 6 * n))
+    for c in range(6 * n):
+        Up, Um = U0.copy(), U0.copy()
+        Up.reshape(-1)[c] += h
+        Um.reshape(-1)[c] -= h
+        Rp = disc.residual(wp.array(Up, dtype=vec6d, device=disc.device), coeffs).numpy().reshape(-1)
+        Rm = disc.residual(wp.array(Um, dtype=vec6d, device=disc.device), coeffs).numpy().reshape(-1)
+        J[:, c] = (Rp - Rm) / (2 * h)
+    return J
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_freestream_preservation(kind, device):
+    m = box_mesh(kind, 3, perturb=0.25, seed=2)
+    disc = EulerDiscretization(m, FS, _farfield(m), device=device)
+    R = disc.residual(disc.freestream_state()).numpy()
+    assert np.abs(R).max() < 1e-14
+
+
+@pytest.mark.parametrize("stabilization", ["supg", "galerkin"])
+def test_jacobian_matches_finite_differences(stabilization, device):
+    m = box_mesh("mixed", 2, perturb=0.2, seed=3)
+    kinds = ["farfield", "slip_wall", "supersonic_inflow", "supersonic_outflow", "slip_wall", "farfield", "farfield"]
+    bcs = {mk.name: k for mk, k in zip(m.markers, kinds)}
+    disc = EulerDiscretization(m, FS, bcs, EulerSettings(stabilization=stabilization), device=device)
+    disc.set_source(lambda x: np.stack([np.sin(x[:, 0] + k) for k in range(6)], 1))
+    U0 = _smooth_state(m.coords)
+    U = wp.array(U0, dtype=vec6d, device=device)
+    coeffs = disc.coefficients(U)
+    nu = np.concatenate([v.numpy() for v in coeffs.nu.values()])
+    assert np.all(nu > 0)  # shock capturing is active, and frozen in both Jacobians
+    J = _dense_jacobian(disc.jacobian(U, coeffs), m.n_nodes)
+    Jfd = _fd_jacobian(disc, U0, coeffs)
+    assert np.abs(J - Jfd).max() < 1e-7 * np.abs(Jfd).max()
+
+
+def _boundary_flux_integral(m, U0):
+    """Integral of F(U_h).n over the boundary with a high-order face rule (NumPy reference)."""
+    from rans_warp.mesh.reference import face_quadrature, face_shape_functions, face_shape_gradients
+
+    ref = np.zeros(6)
+    for ft, f in m.faces.items():
+        if len(f) == 0:
+            continue
+        pts, w = face_quadrature(ft, 8)
+        N, dN = face_shape_functions(ft, pts), face_shape_gradients(ft, pts)
+        X, Uf = m.coords[f], U0[f]
+        for q in range(len(w)):
+            nq = np.cross(np.einsum("a,fak->fk", dN[q, :, 0], X), np.einsum("a,fak->fk", dN[q, :, 1], X))
+            ref += w[q] * euler_flux_numpy(np.einsum("a,fak->fk", N[q], Uf), nq).sum(axis=0)
+    return ref
+
+
+def test_discrete_conservation(cpu_device):
+    """Interior contributions cancel: with extrapolated boundary fluxes the residuals sum to the boundary integral."""
+    m = box_mesh("mixed", 3, perturb=0.2, seed=4)
+    U0 = _smooth_state(m.coords)
+    U = wp.array(U0, dtype=vec6d, device=cpu_device)
+    disc = EulerDiscretization(m, FS, {mk.name: "supersonic_outflow" for mk in m.markers}, device=cpu_device)
+    total = disc.residual(U).numpy().sum(axis=0)
+    # degree-2 face quadrature of a non-polynomial flux: agreement to quadrature accuracy
+    np.testing.assert_allclose(total, _boundary_flux_integral(m, U0), rtol=2e-4, atol=1e-6)
+
+
+def _numpy_flux_jacobian(U, n):
+    J = np.zeros((6, 6))
+    for c in range(6):
+        Uc = U.astype(np.complex128)
+        Uc[c] += 1e-30j
+        J[:, c] = euler_flux_numpy(Uc[None], n)[0].imag / 1e-30
+    return J
+
+
+def _numpy_abs(U, n, eps):
+    nn = np.linalg.norm(n)
+    rho, vel, p = U[0], U[1:4] / U[0], 0.4 * (U[4] - 0.5 * U[0] * np.sum((U[1:4] / U[0]) ** 2))
+    c = np.sqrt(1.4 * p / rho)
+    lam, R = np.linalg.eig(_numpy_flux_jacobian(U, n / nn))
+    lam = lam.real
+    d = eps * c
+    lam_fix = np.where(np.abs(lam) < d, (lam**2 + d**2) / (2 * d), np.abs(lam))
+    return nn * (R @ np.diag(lam_fix) @ np.linalg.inv(R)).real
+
+
+def test_tau_and_time_scale_on_uniform_hexes(cpu_device):
+    m = box_mesh("hex", 4)
+    fs = FreeStream(mach=2.0, alpha=10.0)
+    settings = EulerSettings(shock_capturing=False)
+    disc = EulerDiscretization(m, fs, _farfield(m), settings, device=cpu_device)
+    co = disc.coefficients(disc.freestream_state())
+    ct = next(iter(co.dt))
+    # P1 gradients at the centroid of a cube of side h: (+-1, +-1, +-1) / (4h)
+    h = 0.25
+    g = np.array([[sx, sy, sz] for sz in (-1, 1) for sy in (-1, 1) for sx in (-1, 1)]) / (4 * h)
+    s = np.sum(np.abs(g @ fs.velocity) + np.linalg.norm(g, axis=1))
+    np.testing.assert_allclose(co.dt[ct].numpy(), 1.0 / s, rtol=1e-12)
+    tinv = sum(_numpy_abs(fs.state, gk, settings.entropy_fix) for gk in g)
+    tau = co.tau[ct].numpy()
+    np.testing.assert_allclose(tau, np.broadcast_to(np.linalg.inv(tinv), tau.shape), rtol=1e-9, atol=1e-12)
+    assert not np.any(co.nu[ct].numpy())
+
+
+def test_shock_capturing_vanishes_for_uniform_flow(cpu_device):
+    m = box_mesh("tet", 3, perturb=0.2)
+    disc = EulerDiscretization(m, FS, _farfield(m), device=cpu_device)
+    co = disc.coefficients(disc.freestream_state())
+    for v in co.nu.values():
+        assert not np.any(v.numpy())
+
+
+def test_shock_capturing_options(cpu_device):
+    m = box_mesh("hex", 3, perturb=0.2, seed=5)
+    U = wp.array(_smooth_state(m.coords), dtype=vec6d, device=cpu_device)
+    nus = {}
+    for beta in (1, 2, None):
+        disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_beta=beta), device=cpu_device)
+        nus[beta] = disc.coefficients(U).nu[list(disc.dmesh.cells)[0]].numpy()
+    np.testing.assert_allclose(nus[None], 0.5 * (nus[1] + nus[2]), rtol=1e-12)
+    disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_coefficient=3.0, sc_beta=1), device=cpu_device)
+    np.testing.assert_allclose(disc.coefficients(U).nu[list(disc.dmesh.cells)[0]].numpy(), 3.0 * nus[1], rtol=1e-12)
+
+
+def test_boundary_condition_resolution(cpu_device):
+    m = box_mesh("hex", 2)
+    m.markers[0] = Marker(m.markers[0].name, "BCFarfield")
+    m.markers[1] = Marker(m.markers[1].name, "BCSymmetryPlane")
+    bcs = {mk.name: BCKind.SLIP_WALL for mk in m.markers[2:]}
+    disc = EulerDiscretization(m, FS, bcs, device=cpu_device)
+    assert disc.bc_kinds[m.markers[0].name] == BCKind.FARFIELD
+    assert disc.bc_kinds[m.markers[1].name] == BCKind.SLIP_WALL
+    with pytest.raises(ValueError, match="No boundary condition"):
+        EulerDiscretization(m, FS, {}, device=cpu_device)
+    with pytest.raises(ValueError, match="unknown markers"):
+        EulerDiscretization(m, FS, {"nope": "farfield"}, device=cpu_device)
+    with pytest.raises(KeyError):
+        EulerDiscretization(m, FS, {mk.name: "wall?" for mk in m.markers}, device=cpu_device)
+
+
+def test_settings_validation():
+    with pytest.raises(ValueError):
+        EulerSettings(stabilization="gls")
+    with pytest.raises(ValueError):
+        EulerSettings(sc_beta=3)
+    with pytest.raises(ValueError):
+        EulerSettings(entropy_fix=-1.0)
+
+
+def test_slip_wall_flux_is_pressure_only(cpu_device):
+    """On a slip wall the mass and energy residuals get no boundary contribution."""
+    m = box_mesh("hex", 2)
+    U = wp.array(_smooth_state(m.coords), dtype=vec6d, device=cpu_device)
+    walls = EulerDiscretization(m, FS, {mk.name: "slip_wall" for mk in m.markers}, device=cpu_device)
+    R = walls.residual(U).numpy()
+    # sum over nodes: interior terms cancel; walls add only pressure forces
+    total = R.sum(axis=0)
+    assert abs(total[0]) < 1e-13 and abs(total[4]) < 1e-13 and abs(total[5]) < 1e-13

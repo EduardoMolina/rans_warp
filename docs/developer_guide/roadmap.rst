@@ -33,13 +33,14 @@ repository root; this page tracks status.
      - **Done**
    * - M3
      - Euler + PTC Newton
-     - Inviscid fluxes, :math:`\tau`, weak BCs, shock capturing, hand Jacobian,
-       PTC/SER, JFNK option
-     - Next
+     - Inviscid fluxes, :math:`\tau`, weak BCs, YZ\ :math:`\beta` shock capturing,
+       hand Jacobian, PTC/SER with hybrid JFNK, own FGMRES, TOML case files and
+       ``rans-warp run``; MMS order 2, wedge, bump, ONERA M6
+     - **Done**
    * - M4
      - Preconditioners
      - Block ILU(0), line-implicit
-     - Planned
+     - Next
    * - M5
      - Laminar Navier-Stokes
      - Viscous terms, Sutherland, no-slip walls
