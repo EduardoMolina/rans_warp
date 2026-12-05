@@ -35,7 +35,10 @@ from rans_warp.mesh.geometry import cell_volumes_numpy
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.topology import exterior_faces, mark_exterior_faces
 
-__all__ = ["box_mesh", "bump_mesh", "classify_box_faces", "map_mesh", "perturb_interior_nodes", "ramp_mesh"]
+__all__ = [
+    "box_mesh", "bump_mesh", "classify_box_faces", "cluster_toward_wall", "map_mesh", "perturb_interior_nodes",
+    "ramp_mesh",
+]
 
 _KINDS = ("hex", "tet", "prism", "pyramid", "mixed")
 
@@ -314,6 +317,47 @@ def map_mesh(mesh: UnstructuredMesh, mapping) -> UnstructuredMesh:
         if len(conn) and cell_volumes_numpy(coords, conn, ct)[1].min() <= 0.0:
             raise ValueError("The mapping inverts cells.")
     return out
+
+
+def cluster_toward_wall(mesh: UnstructuredMesh, axis: int = 1, beta: float = 4.0) -> UnstructuredMesh:
+    """Cluster nodes toward the lowest coordinate plane, as in a boundary-layer grid.
+
+    The coordinate :math:`y` along ``axis`` (range :math:`[y_0, y_0 + H]`) is
+    mapped to :math:`y_0 + H\\,(1 - \\tanh(\\beta(1 - \\eta))/\\tanh\\beta)` with
+    :math:`\\eta = (y - y_0)/H`. The first spacing shrinks roughly like
+    :math:`2\\beta e^{-2\\beta}` times the uniform one, the cells at
+    :math:`y_0 + H` grow by up to :math:`\\beta/\\tanh\\beta`.
+
+    Parameters
+    ----------
+    mesh : UnstructuredMesh
+        Source mesh (unchanged).
+    axis : int, optional
+        Wall-normal coordinate (0, 1 or 2).
+    beta : float, optional
+        Clustering strength (> 0).
+
+    Returns
+    -------
+    UnstructuredMesh
+        The clustered mesh.
+
+    Raises
+    ------
+    ValueError
+        If ``beta`` is not positive.
+    """
+    if beta <= 0.0:
+        raise ValueError("beta must be positive")
+    y0 = float(mesh.coords[:, axis].min())
+    H = float(mesh.coords[:, axis].max()) - y0
+
+    def mapping(x):
+        eta = (x[:, axis] - y0) / H
+        x[:, axis] = y0 + H * (1.0 - np.tanh(beta * (1.0 - eta)) / np.tanh(beta))
+        return x
+
+    return map_mesh(mesh, mapping)
 
 
 def _lower_wall_map(wall, height):

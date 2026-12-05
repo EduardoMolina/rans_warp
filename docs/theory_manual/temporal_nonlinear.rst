@@ -105,9 +105,15 @@ therefore hybrid:
       \qquad \epsilon = \frac{\sqrt{\varepsilon_{mach}}\,(1 + \|U\|)}{\|v\|}.
 
    The assembled matrix (with the pseudo-time term) is the preconditioner.
-3. If a JFNK linear solve does not converge, the step falls back to the
-   assembled Jacobian. This happens where the full residual is not smooth,
-   for example where :math:`\nu_e` switches on near a uniform flow.
+3. If a JFNK linear solve does not converge, or the line search rejects
+   its update, the step is solved again with the assembled Jacobian before
+   the CFL number is cut (:attr:`~rans_warp.solver.ptc.PTCStep.operator`
+   records which operator produced each accepted update). Both happen where
+   the full residual is not smooth, e.g. through the shock-capturing
+   viscosity: a finite-difference Newton direction is then not always a
+   descent direction. Before the retry (M4), a rejected JFNK step cost two
+   CFL cuts; on a stretched-cell test case this doubled the number of steps
+   (18 instead of 9).
 
 On the supersonic wedge, the hybrid solver converges to :math:`10^{-12}` in
 46 steps, where the assembled Jacobian alone stalls in a limit cycle near

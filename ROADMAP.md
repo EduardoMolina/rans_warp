@@ -153,6 +153,8 @@ rans_warp/
 
 - 2026-12-05: YZbeta beta=1 term regularized, nu1 = nu2/sqrt(d^2 + kappa^2) with kappa = `sc_smoothing` = 0.01 (removes the Newton stall on smooth flows; shocks unchanged). M4 started: block ILU(0) with level scheduling (exact) and Chow-Patel fine-grained variant (experimental), `linalg/precond`, now the PTC default. Fixed operators reading uninitialized `y` when beta = 0 (sporadic NaN linear solves).
 
+- 2026-12-05: M4 done. Geometric lines (user choice: geometry, not matrix coupling) with line Jacobi and multicolor line Gauss-Seidel (`line`, `line_gs`); ILU(0) stays the default (2-5x fewer iterations than line GS on inviscid stretched-cell systems; lines to be re-evaluated with viscous terms and on GPU). PTC: a rejected JFNK step is retried with the assembled Jacobian.
+
 ## Open decisions to confirm at M0 (defaults in parentheses)
 - Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).
 - Variable set (conservative U; primitive-variable SUPG is the alternative).

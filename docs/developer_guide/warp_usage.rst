@@ -241,6 +241,25 @@ Survey of Warp 1.19 before writing the block ILU:
   at first, which gave sporadic ``nan`` linear solves; they now skip ``y``
   too, and :func:`~rans_warp.linalg.krylov.fgmres` allocates zeroed buffers.
 
+Line-implicit preconditioners (M4)
+----------------------------------
+
+* **No graph algorithms in Warp.** Line growth and greedy line coloring
+  depend on decisions already taken for other nodes, so each runs as one
+  sequential kernel (``dim=1``) on the CPU device, once per mesh, like the
+  ILU level schedule. Median edge lengths are computed with NumPy
+  (``lexsort`` per CSR row).
+* **Kernel parameter names must be valid C++ identifiers.** Warp copies the
+  parameter names into the generated C++ argument struct unchanged; a
+  parameter called ``short`` failed to compile (``'short type-name' is
+  invalid``). Avoid C++ keywords (``short``, ``long``, ``new``, ``delete``,
+  ``default``, ``register``, ...) as names of kernel and function arguments.
+* ``wp.func`` helpers may write to arrays passed as arguments; line growth
+  uses one that returns the number of nodes it appended.
+* The multicolor Gauss-Seidel sweep launches one kernel per color and
+  reads the current solution of neighbouring lines in place; lines of one
+  color are never coupled, so there are no races.
+
 Wall distance (to survey in M6)
 -------------------------------
 

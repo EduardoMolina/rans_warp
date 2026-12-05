@@ -4,9 +4,9 @@ Linear algebra
 .. admonition:: Status
 
    Single-device flexible GMRES (M2/M3, :mod:`rans_warp.linalg.krylov`) with
-   block-Jacobi or block ILU(0) preconditioning (M4,
-   :mod:`rans_warp.linalg.precond`) is implemented. The line-implicit
-   preconditioner is the remaining part of M4; distributed GMRES follows in M7.
+   block-Jacobi, block ILU(0) (M4,
+   :mod:`rans_warp.linalg.precond`) or line-implicit preconditioning (M4) is
+   implemented; distributed GMRES follows in M7.
 
 Block sparse storage
 --------------------
@@ -136,14 +136,65 @@ ILU(0). For large CFL numbers, where the matrix is far from diagonally
 dominant, the Jacobi triangular iterations converge slowly, and three
 sweeps may not be enough (see :doc:`../verification/index`).
 
-Line-implicit (planned)
-^^^^^^^^^^^^^^^^^^^^^^^
+Line-implicit
+^^^^^^^^^^^^^
 
-In high-aspect-ratio boundary-layer cells, the coupling normal to the wall
-dominates. Lines of strongly coupled nodes are built starting from wall
-nodes, and the block-tridiagonal system along each line is solved exactly
-(block Thomas algorithm, one line per GPU thread); nodes not on a line use
-block Jacobi.
+In stretched boundary-layer cells the coupling between two nodes grows like
+the inverse of their distance (and like its square for the viscous terms of
+M5/M6), so the short wall-normal edges dominate. Point preconditioners
+(block Jacobi) then resolve the strong direction poorly. Line-implicit
+methods solve exactly along chains of strongly coupled nodes.
+
+**Lines** (:func:`rans_warp.mesh.lines.build_lines`, built from the geometry
+once per mesh). With :math:`m_c` the median and :math:`s_c` the shortest
+edge length at node :math:`c` (edges = node pairs coupled in the pattern),
+nodes are visited by decreasing anisotropy :math:`m_c/s_c`, so wall nodes
+start the lines. A line grows from its end :math:`c` to the closest
+unassigned neighbour :math:`j` that continues it straight
+(:math:`\cos \ge 0.7` with the previous edge) if
+
+.. math::
+
+   m_c \ge a\,|\mathbf x_j - \mathbf x_c| \quad \text{and} \quad
+   |\mathbf x_j - \mathbf x_c| \le 2\, s_j,
+
+with the aspect threshold :math:`a` = :attr:`~rans_warp.solver.ptc.PTCSettings.line_aspect`
+(default 4); the second condition requires the coupling to be mutual. After
+one direction, the line grows from its first node in the opposite
+direction. Lines end where the cells become nearly isotropic, and the
+remaining nodes form one-node lines.
+
+**Line solve.** :math:`T` keeps, for every line, the blocks that couple
+consecutive nodes (block tridiagonal). Its factorization by the block Thomas
+algorithm,
+
+.. math::
+
+   D_0 = A_{00}, \qquad \Lambda_s = A_{s,s-1}D_{s-1}^{-1}, \qquad
+   D_s = A_{ss} - \Lambda_s A_{s-1,s},
+
+runs one line per thread, as do the forward and backward sweeps.
+
+* ``line`` (**line Jacobi**): :math:`M^{-1} = T^{-1}`, one launch.
+  Couplings between lines are ignored. Repeated as a stationary iteration
+  it diverges on the Euler systems tested, so it is applied once.
+* ``line_gs`` (**multicolor line Gauss-Seidel**): the lines are colored
+  greedily so that coupled lines differ in color (12 colors on the test
+  meshes). A sweep visits the colors in order; the lines of one color are
+  solved in parallel, each with the newest values of its neighbours on the
+  right-hand side, :math:`T_\ell x_\ell = b_\ell - \sum_{j \notin T_\ell} A_{\ell j}x_j`.
+  The preconditioner is ``line_sweeps`` symmetric sweeps (colors forward,
+  then backward) from :math:`x = 0`; one is best on the tests. More sweeps
+  diverge at large CFL numbers.
+
+On inviscid Euler systems with cells of aspect ratio up to 1000, line
+Gauss-Seidel needs 5–12 times fewer GMRES iterations than block Jacobi but
+2–5 times more than ILU(0), which stays the default (see
+:doc:`../verification/index`). The line methods are fully parallel within a
+line (Jacobi) or a color (Gauss-Seidel): 24 launches per application,
+against two per level for ILU(0) (about 600 on the ONERA M6 grid). They are
+expected to matter on GPUs and with the stronger wall-normal coupling of
+the viscous terms; their value will be measured again in M5/M6.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).

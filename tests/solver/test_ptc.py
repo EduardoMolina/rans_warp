@@ -143,3 +143,24 @@ def test_ptc_with_each_preconditioner(pc, cpu_device):
     disc, _ = _mms_problem("mixed", 3, cpu_device)
     res = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-6, preconditioner=pc))
     assert res.converged
+
+
+def test_rejected_jfnk_step_is_retried_with_assembled_jacobian(cpu_device):
+    """On this stretched case the first JFNK step is rejected by the line search.
+
+    Before the retry it cost two CFL cuts and 18 steps instead of 9.
+    """
+    from rans_warp.mesh.generators import cluster_toward_wall
+
+    m = cluster_toward_wall(box_mesh("prism", (8, 12, 8)), beta=3.0)
+    disc = EulerDiscretization(m, FreeStream(mach=0.5, alpha=3.0),
+                               {mk.name: ("slip_wall" if mk.name == "ymin" else "farfield") for mk in m.markers},
+                               device=cpu_device)
+    U0 = disc.freestream_state().numpy()
+    U0[:, 0] *= 1.0 + 0.05 * np.sin(3 * m.coords[:, 0])
+    res = solve_ptc(disc, wp.array(U0, dtype=vec6d, device=cpu_device),
+                    PTCSettings(preconditioner="ilu0", rel_tol=1e-8, max_iterations=30))
+    assert res.converged and len(res.history) <= 10
+    assert all(h.relaxation > 0 for h in res.history)  # no rejected step
+    assert res.history[6].operator == "assembled"  # step 7: JFNK rejected, retried with the assembled Jacobian
+    assert any(h.operator == "jfnk" for h in res.history[7:])

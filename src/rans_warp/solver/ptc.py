@@ -38,8 +38,10 @@ Krylov solver uses finite-difference Jacobian-vector products of the full
 residual (coefficients re-evaluated, :cite:t:`knoll2004`) with the assembled
 matrix as preconditioner, which restores Newton convergence when the
 coefficients depend strongly on the state (shock capturing). If that linear
-solve fails (the full residual can be non-smooth, e.g. the shock-capturing
-viscosity near uniform flow), the step falls back to the assembled Jacobian.
+solve fails, or its step is rejected by the line search (the full residual
+can be non-smooth, e.g. the shock-capturing viscosity, so a finite-difference
+Newton direction is not always a descent direction), the step is retried
+with the assembled Jacobian before the CFL number is cut.
 
 The discretization must provide ``coefficients(U)``, ``residual(U, coeffs,
 out)``, ``jacobian(U, coeffs, out)``, ``nodal_time_scale(coeffs)``,
@@ -108,11 +110,16 @@ class PTCSettings:
     preconditioner : str
         Preconditioner built from the assembled matrix, one of
         :data:`rans_warp.linalg.precond.KINDS` (``"ilu0"``: block ILU(0);
-        ``"ilu0_iterative"``: its GPU-oriented variant;
+        ``"ilu0_iterative"``: its GPU-oriented variant; ``"line"``,
+        ``"line_gs"``: line Jacobi and line Gauss-Seidel;
         ``"block_jacobi_direct"``: inverse diagonal blocks).
     ilu_sweeps, ilu_trisolve_sweeps : int
         Factorization sweeps and Jacobi sweeps per triangular solve of
         ``"ilu0_iterative"``.
+    line_aspect : float
+        Anisotropy threshold of the line construction (``"line"``, ``"line_gs"``).
+    line_sweeps : int
+        Symmetric sweeps per application of ``"line_gs"``.
     jfnk : bool
         Use matrix-free Jacobian-vector products of the full residual once the
         residual has dropped below ``jfnk_below`` times the initial one.
@@ -143,6 +150,8 @@ class PTCSettings:
     preconditioner: str = "ilu0"
     ilu_sweeps: int = 3
     ilu_trisolve_sweeps: int = 3
+    line_aspect: float = 4.0
+    line_sweeps: int = 1
     jfnk: bool = True
     jfnk_below: float = 1.0e-3
     verbose: bool = False
@@ -170,6 +179,9 @@ class PTCStep:
         Linear-solver outcome.
     seconds : float
         Wall time of the step.
+    operator : str
+        Krylov operator of the last attempt: ``"jfnk"`` or ``"assembled"``
+        (a JFNK step that failed is retried with the assembled Jacobian).
     """
 
     iteration: int
@@ -178,6 +190,7 @@ class PTCStep:
     relaxation: float
     linear: KrylovResult
     seconds: float
+    operator: str = "assembled"
 
 
 @dataclass
@@ -339,7 +352,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
     bad = wp.empty(1, dtype=wp.int32, device=dev)
     diag = disc.pattern.diagonal_blocks()
     A = disc.pattern.make_matrix(mat66d)
-    precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps)
+    precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps,
+                             coords=disc.mesh.coords if st.preconditioner.startswith("line") else None,
+                             line_aspect=st.line_aspect, line_sweeps=st.line_sweeps)
 
     coeffs = disc.coefficients(U)
     disc.residual(U, coeffs, out=R)
@@ -364,33 +379,26 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
                   device=dev)
         dU.zero_()
         M = precond.update(A)
-        lin = None
-        if st.jfnk and r <= st.jfnk_below * result.initial_residual:
-            op = _jfnk_operator(disc, U, R, dts, cfl, n, dev)
-            _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
-                                 maxiter=st.linear_maxiter, precond=M)
-            if not lin.converged:  # e.g. non-smooth coefficients: fall back to the assembled Jacobian
-                dU.zero_()
-                lin = None
-        if lin is None:
-            _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
-                                 maxiter=st.linear_maxiter, precond=M)
-
-        omega_arr.fill_(1.0)
-        wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change)], outputs=[omega_arr], device=dev)
-        omega = float(omega_arr.numpy()[0])
+        use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
         accepted = False
-        for _ in range(st.max_backtracks + 1):
-            bad.zero_()
-            wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega)], outputs=[Ut, bad], device=dev)
-            if int(bad.numpy()[0]) == 0:
-                coeffs_t = disc.coefficients(Ut)
-                disc.residual(Ut, coeffs_t, out=Rt)
-                rt = _norm(Rt)
-                if math.isfinite(rt) and rt <= st.ls_growth * r:
-                    accepted = True
-                    break
-            omega *= 0.5
+        for attempt in ("jfnk", "assembled"):
+            if attempt == "jfnk":
+                if not use_jfnk:
+                    continue
+                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev)
+                dU.zero_()
+                _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
+                                     maxiter=st.linear_maxiter, precond=M)
+                if not lin.converged:  # e.g. non-smooth coefficients: fall back to the assembled Jacobian
+                    continue
+            else:
+                dU.zero_()
+                _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
+                                     maxiter=st.linear_maxiter, precond=M)
+            accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev)
+            if accepted:
+                break
+            # a rejected JFNK step is retried with the assembled Jacobian before the CFL number is cut
 
         if accepted:
             new_cfl = next_cfl(st, cfl, r, rt, omega, lin.converged, result.initial_residual)
@@ -400,9 +408,10 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
         else:
             omega = 0.0
             new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
-        result.history.append(PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0))
+        result.history.append(PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt))
         if st.verbose:
-            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f} {lin.iterations:7d} {lin.residual:9.2e}", flush=True)
+            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f} {lin.iterations:7d} {lin.residual:9.2e}"
+                  f"{'  jfnk' if attempt == 'jfnk' else ''}", flush=True)
         if not accepted and cfl <= st.cfl_min:
             break
         cfl = new_cfl
@@ -411,6 +420,24 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
 
     result.U = U
     return result
+
+
+def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev):
+    """Limit and backtrack the update; return (accepted, omega, new residual norm, new coefficients)."""
+    omega_arr.fill_(1.0)
+    wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change)], outputs=[omega_arr], device=dev)
+    omega = float(omega_arr.numpy()[0])
+    for _ in range(st.max_backtracks + 1):
+        bad.zero_()
+        wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega)], outputs=[Ut, bad], device=dev)
+        if int(bad.numpy()[0]) == 0:
+            coeffs_t = disc.coefficients(Ut)
+            disc.residual(Ut, coeffs_t, out=Rt)
+            rt = _norm(Rt)
+            if math.isfinite(rt) and rt <= st.ls_growth * r:
+                return True, omega, rt, coeffs_t
+        omega *= 0.5
+    return False, 0.0, None, None
 
 
 def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev) -> LinearOperator:

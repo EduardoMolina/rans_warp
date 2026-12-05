@@ -1,7 +1,7 @@
 case,n_nodes,preconditioner,converged,steps,gmres_iterations,seconds
 mms_mixed,825,block_jacobi_direct,True,9,582,2.2
-mms_mixed,825,ilu0_iterative,True,9,871,4.2
+mms_mixed,825,ilu0_iterative,True,9,871,4.1
 mms_mixed,825,ilu0,True,9,80,0.8
-bump_sc,1666,block_jacobi_direct,True,15,3252,15.7
-bump_sc,1666,ilu0_iterative,False,60,5621,34.8
+bump_sc,1666,block_jacobi_direct,True,15,3252,15.2
+bump_sc,1666,ilu0_iterative,False,60,5621,33.9
 bump_sc,1666,ilu0,True,9,197,1.6

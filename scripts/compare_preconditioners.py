@@ -7,7 +7,11 @@ Two studies, written to ``<out>/data/``:
   FGMRES iterations to a relative residual of 1e-8 and wall time;
 * ``preconditioners_ptc.csv`` -- whole PTC solves (Euler manufactured
   solution on a mixed box, subsonic bump with shock capturing): nonlinear
-  steps, total GMRES iterations and wall time.
+  steps, total GMRES iterations and wall time;
+* ``preconditioners_stretched.csv`` -- line preconditioners against block
+  Jacobi and ILU(0) on wall-clustered prism meshes (cell aspect ratios up to
+  about 40 and 1000) at several CFL numbers;
+* ``preconditioners_stretched_ptc.csv`` -- one PTC solve on a stretched mesh.
 
 Usage::
 
@@ -27,6 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 KINDS = ("block_jacobi_direct", "ilu0_iterative", "ilu0")
 LINEAR_FIELDS = ("n_nodes", "cfl", "preconditioner", "iterations", "seconds", "levels")
 PTC_FIELDS = ("case", "n_nodes", "preconditioner", "converged", "steps", "gmres_iterations", "seconds")
+STRETCHED_KINDS = ("block_jacobi_direct", "line", "line_gs", "ilu0")
+STRETCHED_FIELDS = ("aspect_ratio", "cfl", "preconditioner", "iterations", "seconds")
 
 
 def _write(path: Path, fields, rows) -> None:
@@ -110,6 +116,62 @@ def ptc_study(n: int, device) -> list[dict]:
     return rows
 
 
+def _stretched_disc(n, beta, device):
+    from rans_warp.discretization.euler import EulerDiscretization
+    from rans_warp.mesh.generators import box_mesh, cluster_toward_wall
+    from rans_warp.physics.gas import FreeStream
+
+    m = cluster_toward_wall(box_mesh("prism", n), beta=beta)
+    return EulerDiscretization(m, FreeStream(mach=0.5, alpha=3.0),
+                               {mk.name: ("slip_wall" if mk.name == "ymin" else "farfield") for mk in m.markers},
+                               device=device)
+
+
+def stretched_study(cfls, device) -> tuple[list[dict], list[dict]]:
+    """Line preconditioners on stretched cells: one system per CFL number, and a PTC solve."""
+    import warp as wp
+
+    from rans_warp.linalg.krylov import fgmres
+    from rans_warp.linalg.precond import Preconditioner
+    from rans_warp.solver.ptc import PTCSettings, _add_pseudo_time_kernel, solve_ptc
+    from rans_warp.types import vec6d
+
+    rows = []
+    for beta in (3.0, 5.0):
+        disc = _stretched_disc((6, 10, 6), beta, device)
+        m = disc.mesh
+        y = np.unique(m.coords[:, 1])
+        ar = f"{(1.0 / 6) / (y[1] - y[0]):.0f}"
+        U = disc.freestream_state()
+        co = disc.coefficients(U)
+        dts, diag = disc.nodal_time_scale(co), disc.pattern.diagonal_blocks()
+        b = wp.array(np.random.default_rng(0).normal(size=(m.n_nodes, 6)), dtype=vec6d, device=disc.device)
+        pcs = {k: Preconditioner(k, disc.pattern, coords=m.coords) for k in STRETCHED_KINDS}
+        for cfl in cfls:
+            A = disc.jacobian(U, co)
+            wp.launch(_add_pseudo_time_kernel, dim=m.n_nodes, inputs=[diag, disc.volumes, dts, wp.float64(1 / cfl)],
+                      outputs=[A.values], device=disc.device)
+            for k, pc in pcs.items():
+                t0 = time.perf_counter()
+                res = fgmres(A, b, wp.zeros_like(b), M=pc.update(A), tol=1e-8, restart=100, maxiter=2000)
+                rows.append({"aspect_ratio": ar, "cfl": f"{cfl:.0e}", "preconditioner": k,
+                             "iterations": res.iterations if res.converged else f">{res.iterations}",
+                             "seconds": f"{time.perf_counter() - t0:.3f}"})
+    disc = _stretched_disc((8, 12, 8), 3.0, device)
+    U0 = disc.freestream_state().numpy()
+    U0[:, 0] *= 1.0 + 0.05 * np.sin(3 * disc.mesh.coords[:, 0])
+    ptc_rows = []
+    for k in STRETCHED_KINDS:
+        t0 = time.perf_counter()
+        res = solve_ptc(disc, wp.array(U0, dtype=vec6d, device=disc.device),
+                        PTCSettings(preconditioner=k, rel_tol=1e-8, max_iterations=60))
+        ptc_rows.append({"case": "stretched_prism", "n_nodes": disc.mesh.n_nodes, "preconditioner": k,
+                         "converged": res.converged, "steps": len(res.history),
+                         "gmres_iterations": sum(h.linear.iterations for h in res.history),
+                         "seconds": f"{time.perf_counter() - t0:.1f}"})
+    return rows, ptc_rows
+
+
 def main(argv=None) -> int:
     """Command-line entry point."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -118,10 +180,18 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "docs" / "verification")
     ap.add_argument("--device", default=None)
     ap.add_argument("--skip-ptc", action="store_true")
+    ap.add_argument("--only-stretched", action="store_true")
     args = ap.parse_args(argv)
     from rans_warp.runtime import initialize
 
     initialize(quiet=True)
+    rows, ptc_rows = stretched_study([1e2, 1e4, 1e8], args.device)
+    _write(args.out / "data" / "preconditioners_stretched.csv", STRETCHED_FIELDS, rows)
+    _write(args.out / "data" / "preconditioners_stretched_ptc.csv", PTC_FIELDS, ptc_rows)
+    for r in rows + ptc_rows:
+        print(r)
+    if args.only_stretched:
+        return 0
     rows = linear_study(args.n, args.cfl, args.device)
     _write(args.out / "data" / "preconditioners_linear.csv", LINEAR_FIELDS, rows)
     for r in rows:

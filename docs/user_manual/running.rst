@@ -164,8 +164,12 @@ Sections
         - ``"ilu0"``
         - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_iterative"``
           (fine-grained ILU for GPUs; tune ``ilu_sweeps``,
-          ``ilu_trisolve_sweeps``), ``"block_jacobi_direct"`` (the M3 default),
-          ``"diag"`` or ``"none"``.
+          ``ilu_trisolve_sweeps``), ``"line_gs"`` (multicolor line
+          Gauss-Seidel; ``line_aspect`` sets the anisotropy that starts a
+          line, default 4, ``line_sweeps`` the symmetric sweeps, default 1),
+          ``"line"`` (line Jacobi), ``"block_jacobi_direct"`` (the M3
+          default), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
+          every case tested so far.
 
    See :doc:`../theory_manual/temporal_nonlinear` for what they control.
 ``[output]``

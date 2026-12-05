@@ -1,0 +1,5 @@
+case,n_nodes,preconditioner,converged,steps,gmres_iterations,seconds
+stretched_prism,1053,block_jacobi_direct,True,10,1269,6.7
+stretched_prism,1053,line,True,9,661,5.5
+stretched_prism,1053,line_gs,True,9,403,3.1
+stretched_prism,1053,ilu0,True,9,73,1.5

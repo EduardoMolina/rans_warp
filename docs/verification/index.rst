@@ -3,8 +3,7 @@ Verification and validation
 
 .. admonition:: Status
 
-   M1, M2 and M3 verification complete; M4 (block ILU(0)) in progress (see
-   below); later items are planned.
+   M1–M4 verification complete (see below); later items are planned.
 
 Results: mesh and geometry (M1)
 -------------------------------
@@ -264,6 +263,8 @@ Produced by ``rans-warp run cases/onera_m6/case.toml`` followed by
 Results: preconditioners (M4)
 -----------------------------
 
+**Block ILU(0)**:
+
 Tests in ``tests/linalg/test_ilu.py`` and ``tests/solver/test_ptc.py``;
 theory in :doc:`../theory_manual/linear_algebra`.
 
@@ -312,6 +313,48 @@ solve the triangular systems well enough. It remains an experimental option
 for GPUs, to be tuned there (sweeps, node ordering).
 
 Produced by ``python scripts/compare_preconditioners.py``.
+
+**Line-implicit preconditioners** (tests in ``tests/mesh/test_lines.py``,
+``tests/linalg/test_line_precond.py``):
+
+* **Lines**: on wall-clustered meshes of every cell type
+  (:func:`~rans_warp.mesh.generators.cluster_toward_wall`), every wall node
+  of the grid starts a line; lines are straight, monotone, wall-normal
+  chains of coupled nodes, and end where the next edge is no longer
+  ``line_aspect`` times shorter than the median edge. A stricter threshold
+  gives shorter lines, and an isotropic mesh gives none. The nodes are
+  partitioned exactly.
+* **Line solve**: on independent tridiagonal chains (one traversed
+  backwards) the line solve inverts the matrix to round-off; on general
+  matrices line Jacobi equals a dense solve with the line-tridiagonal part
+  :math:`T`, and line Gauss-Seidel (1 and 2 symmetric sweeps) equals a dense
+  NumPy implementation of the colored sweeps. Coupled lines never share a
+  color.
+* **Iterations**: on Euler systems of stretched prism meshes (first-cell
+  aspect ratio about 40 and 1000; FGMRES to :math:`10^{-8}`):
+
+.. csv-table:: Line preconditioners on stretched cells
+   :file: data/preconditioners_stretched.csv
+   :header-rows: 1
+
+.. csv-table:: PTC on a stretched prism mesh (disturbed free stream, slip wall)
+   :file: data/preconditioners_stretched_ptc.csv
+   :header-rows: 1
+
+Line Gauss-Seidel needs 5–12 times fewer iterations than block Jacobi and
+3–4 times fewer than line Jacobi. ILU(0) remains 2–5 times better still,
+and it is the only preconditioner that converges for the steady system
+(CFL :math:`10^8`) at aspect ratio 1000. On these inviscid systems ILU(0)
+is the best choice; the line methods are kept for GPUs (24 fully parallel
+launches per application) and will be evaluated again with the viscous
+terms (M5/M6), whose wall-normal coupling is much stronger.
+
+The stretched PTC case also exposed a solver weakness: the first JFNK step
+was rejected by the line search, and the two CFL cuts that followed doubled
+the number of steps with ILU(0) (18 instead of 9). A rejected JFNK step is
+now retried with the assembled Jacobian
+(:doc:`../theory_manual/temporal_nonlinear`;
+``test_rejected_jfnk_step_is_retried_with_assembled_jacobian``).
 
 Verification (is the code solving the equations right?)
 -------------------------------------------------------

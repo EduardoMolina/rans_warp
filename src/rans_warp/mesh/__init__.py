@@ -9,6 +9,8 @@ Main entry points:
   :func:`~rans_warp.mesh.geometry.nodal_volumes` -- geometric kernels.
 * :func:`~rans_warp.mesh.topology.check_boundary` -- boundary consistency.
 * :func:`~rans_warp.mesh.connectivity.build_sparsity` -- Jacobian sparsity.
+* :func:`~rans_warp.mesh.lines.build_lines` -- lines for line-implicit
+  preconditioners.
 """
 
 from rans_warp.mesh.elements import CELL_INFO, FACE_INFO, CellType, FaceType

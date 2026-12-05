@@ -25,8 +25,10 @@ yet; the milestone that adds them is given in brackets.
      mesh/topology.py      exterior faces, boundary checks and orientation
      mesh/connectivity.py  Jacobian sparsity pattern, element-to-block map
      mesh/merge.py         multi-zone merging
-     mesh/generators.py    analytic test meshes (all cell types, mixed; wedge ramp, bump)
-     mesh/                 partitioning, wall distance, lines            (planned, M4/M6/M7)
+     mesh/generators.py    analytic test meshes (all cell types, mixed; wedge ramp, bump,
+                           wall clustering)
+     mesh/lines.py         geometric lines for the line-implicit preconditioners
+     mesh/                 partitioning, wall distance                   (planned, M6/M7)
      physics/gas.py        ideal gas relations, FreeStream (nondimensional)
      physics/inviscid.py   Euler flux, Jacobians, |A_n| (wp.func)
      physics/              viscous fluxes, SA-neg                       (planned, M5/M6)
@@ -36,8 +38,8 @@ yet; the milestone that adds them is given in brackets.
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
-                           fine-grained iterative)
-     linalg/               line-implicit, distributed vectors/operators  (planned, M4/M7)
+                           fine-grained iterative); line Jacobi / line Gauss-Seidel
+     linalg/               distributed vectors/operators                 (planned, M7)
      verification/mms.py   manufactured solutions, error norms, convergence studies
      verification/euler_mms.py  Euler manufactured solution (complex-step source)
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)

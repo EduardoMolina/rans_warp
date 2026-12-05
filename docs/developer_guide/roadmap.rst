@@ -39,13 +39,13 @@ repository root; this page tracks status.
      - **Done**
    * - M4
      - Preconditioners
-     - Block ILU(0) (level-scheduled and fine-grained iterative; default),
-       line-implicit
-     - In progress
+     - Block ILU(0) (level-scheduled, default; fine-grained iterative),
+       geometric lines, line Jacobi and multicolor line Gauss-Seidel
+     - **Done**
    * - M5
      - Laminar Navier-Stokes
      - Viscous terms, Sutherland, no-slip walls
-     - Planned
+     - Next
    * - M6
      - SA-neg RANS
      - Wall distance, SA-neg, RC, QCR2000, CC; TMR verification
