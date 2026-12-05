@@ -151,6 +151,8 @@ rans_warp/
 - 2026-12-05: M2 done (scalar SUPG on mixed meshes, Dirichlet row replacement, GMRES wrapper, MMS tools, `scripts/verify_scalar_supg.py`). Matrix equals warp.fem's on tet/hex to 1e-13; MMS order 2 on all cell types in the advective and diffusive regimes. Warp's GMRES is slow on CPU (tile kernels, ~30-60 ms/iteration): GPU is the target; on CPU tests keep meshes small.
 - 2026-12-05: M3 done (Euler SUPG with matrix tau and YZbeta shock capturing (user choice), weak far-field/slip/supersonic BCs, hand Jacobian with frozen tau/nu, PTC with SER + clean-step CFL floor, update limiter and line search, hybrid assembled/JFNK Newton, TOML case files, `rans-warp run`). Own FGMRES replaces warp's GMRES as default (user choice; ~120x faster on CPU). ONERA M6 inviscid uses the SU2 tutorial grid, downloaded by `scripts/download_onera_m6.py` and kept out of git (user choice).
 
+- 2026-12-05: YZbeta beta=1 term regularized, nu1 = nu2/sqrt(d^2 + kappa^2) with kappa = `sc_smoothing` = 0.01 (removes the Newton stall on smooth flows; shocks unchanged). M4 started: block ILU(0) with level scheduling (exact) and Chow-Patel fine-grained variant (experimental), `linalg/precond`, now the PTC default. Fixed operators reading uninitialized `y` when beta = 0 (sporadic NaN linear solves).
+
 ## Open decisions to confirm at M0 (defaults in parentheses)
 - Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).
 - Variable set (conservative U; primitive-variable SUPG is the alternative).

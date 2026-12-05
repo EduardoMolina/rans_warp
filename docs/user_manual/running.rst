@@ -113,7 +113,9 @@ Sections
 ``[discretization]``
    Any field of :class:`~rans_warp.discretization.euler.EulerSettings`:
    ``shock_capturing``, ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
-   or omitted for the average), ``entropy_fix``, ``degree``.
+   or omitted for the average), ``sc_smoothing`` (regularization
+   :math:`\kappa` of the :math:`\beta = 1` term, default 0.01; 0 for the
+   original term), ``entropy_fix``, ``degree``.
 ``[solver]``
    Any field of :class:`~rans_warp.solver.ptc.PTCSettings`. The ones most often
    changed:
@@ -158,6 +160,12 @@ Sections
       * - ``jfnk``, ``jfnk_below``
         - true, 1e-3
         - Switch to Jacobian-free Newton below this relative residual.
+      * - ``preconditioner``
+        - ``"ilu0"``
+        - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_iterative"``
+          (fine-grained ILU for GPUs; tune ``ilu_sweeps``,
+          ``ilu_trisolve_sweeps``), ``"block_jacobi_direct"`` (the M3 default),
+          ``"diag"`` or ``"none"``.
 
    See :doc:`../theory_manual/temporal_nonlinear` for what they control.
 ``[output]``

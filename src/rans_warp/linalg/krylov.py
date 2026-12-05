@@ -101,8 +101,10 @@ def fgmres(
     op = _as_operator(A)
     m = max(1, int(restart))
     r = wp.empty_like(b)
-    V = [wp.empty_like(b) for _ in range(m + 1)]
-    Z = V if M is None else [wp.empty_like(b) for _ in range(m)]
+    # zeroed, not empty: operators are called with beta = 0 on these buffers,
+    # and an operator that computes beta * y would turn garbage nan into nan
+    V = [wp.zeros_like(b) for _ in range(m + 1)]
+    Z = V if M is None else [wp.zeros_like(b) for _ in range(m)]
     target = max(tol * _norm(b), atol)
 
     op.matvec(x, b, r, -1.0, 1.0)  # r = b - A x

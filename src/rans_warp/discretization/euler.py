@@ -28,7 +28,12 @@ and the YZ\\ :math:`\\beta` shock-capturing viscosity of :cite:t:`tezduyar2006`,
    \\qquad h = 2\\Big(\\sum_k |\\mathbf j\\cdot\\nabla\\phi_k|\\Big)^{-1},\\
    \\mathbf j = \\frac{\\nabla\\rho_h}{|\\nabla\\rho_h|},
 
-averaged over :math:`\\beta = 1` and :math:`\\beta = 2` by default; :math:`Y` is
+averaged over :math:`\\beta = 1` and :math:`\\beta = 2` by default. The
+:math:`\\beta = 1` term is regularized as
+:math:`\\nu_1 = \\nu_2/\\sqrt{d^2 + \\kappa^2}` with the scaled variation across
+the cell :math:`d = (h/2)\\|Y^{-1}\\nabla U_h\\|` and
+:math:`\\kappa` = :attr:`EulerSettings.sc_smoothing`, so that it vanishes
+smoothly in near-uniform flow (the original :math:`\\nu_2/d` does not). :math:`Y` is
 the diagonal of free-stream reference values (:math:`\\rho_\\infty`,
 :math:`\\rho_\\infty\\max(M_\\infty, 1)` for momentum, :math:`(\\rho E)_\\infty`) and
 the norms run over the five mean-flow components. The viscosity is set to
@@ -124,6 +129,11 @@ class EulerSettings:
         Multiplier :math:`C` of the shock-capturing viscosity.
     sc_beta : int or None
         :math:`\\beta \\in \\{1, 2\\}`, or ``None`` for the average of both.
+    sc_smoothing : float
+        Regularization :math:`\\kappa` of the :math:`\\beta = 1` term: a scaled
+        variation of the state across the cell; much smaller variations get
+        :math:`\\nu_2/\\kappa` instead of the non-smooth ratio
+        :math:`\\nu_2/d`. ``0`` restores the original term.
     entropy_fix : float
         Harten entropy-fix fraction of the speed of sound used in :math:`\\tau`.
     degree : int
@@ -134,6 +144,7 @@ class EulerSettings:
     shock_capturing: bool = True
     sc_coefficient: float = 1.0
     sc_beta: int | None = None
+    sc_smoothing: float = 0.01
     entropy_fix: float = 0.1
     degree: int = 2
 
@@ -142,8 +153,8 @@ class EulerSettings:
             raise ValueError(f"stabilization must be 'supg' or 'galerkin', got {self.stabilization!r}")
         if self.sc_beta not in (None, 1, 2):
             raise ValueError("sc_beta must be 1, 2 or None")
-        if self.sc_coefficient < 0 or self.entropy_fix < 0:
-            raise ValueError("sc_coefficient and entropy_fix must be non-negative")
+        if self.sc_coefficient < 0 or self.entropy_fix < 0 or self.sc_smoothing < 0:
+            raise ValueError("sc_coefficient, sc_smoothing and entropy_fix must be non-negative")
 
 
 @dataclass
@@ -255,6 +266,7 @@ def _coefficients_kernel(
     supg: int,
     sc_coef: wp.float64,
     sc_beta: int,
+    sc_kappa: wp.float64,
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
     dt: wp.array(dtype=wp.float64),
@@ -298,11 +310,12 @@ def _coefficients_kernel(
                 sj += wp.abs(wp.dot(jdir, _grad_n(jinv_t, dNc, 0, k)))
             h2 = wp.float64(1.0) / sj
         # off when the scaled state varies by less than 1e-10 across the cell (round-off)
-        if h2 * wp.sqrt(g2) > wp.float64(1.0e-10):
+        d = h2 * wp.sqrt(g2)  # scaled variation of the state across the cell
+        if d > wp.float64(1.0e-10):
             Z = _strong_residual(Uc, gx, gy, gz, Sc[e])
             zn = wp.sqrt(_flow_norm2(Yinv, Z))
-            nu1 = zn * h2 / wp.sqrt(g2)
             nu2 = zn * h2 * h2
+            nu1 = nu2 / wp.sqrt(d * d + sc_kappa * sc_kappa)  # regularized zn * h2 / |grad U|
             if sc_beta == 1:
                 nu[e] = sc_coef * nu1
             elif sc_beta == 2:
@@ -594,7 +607,8 @@ class EulerDiscretization:
             wp.launch(
                 _coefficients_kernel, dim=ne,
                 inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._source_c[ct], self._Yinv,
-                        wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta],
+                        wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta,
+                        wp.float64(st.sc_smoothing)],
                 outputs=[tau[ct], nu[ct], dt[ct]], device=self.device,
             )
         return CellCoefficients(tau, nu, dt)

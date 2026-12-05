@@ -3,9 +3,10 @@ Linear algebra
 
 .. admonition:: Status
 
-   Single-device flexible GMRES with block-Jacobi preconditioning is
-   implemented (M2/M3, :mod:`rans_warp.linalg.krylov`). Block ILU and
-   line-implicit preconditioners follow in M4, distributed GMRES in M7.
+   Single-device flexible GMRES (M2/M3, :mod:`rans_warp.linalg.krylov`) with
+   block-Jacobi or block ILU(0) preconditioning (M4,
+   :mod:`rans_warp.linalg.precond`) is implemented. The line-implicit
+   preconditioner is the remaining part of M4; distributed GMRES follows in M7.
 
 Block sparse storage
 --------------------
@@ -15,7 +16,7 @@ it. It is stored in block compressed sparse row (BSR) format with dense
 :math:`6\times 6` double-precision blocks, using
 :class:`warp.sparse.BsrMatrix`. The sparsity pattern is built once from the
 mesh; afterwards only the block values are refilled at each Newton step
-(Warp's mapped triplet assembly), so no symbolic work is repeated.
+(through the precomputed element-to-block map), so no symbolic work is repeated.
 
 Krylov solver
 -------------
@@ -55,16 +56,94 @@ device.
 Preconditioners
 ---------------
 
-* **Block Jacobi**: inverse of each :math:`6\times 6` diagonal block
-  (Warp's ``block_jacobi_direct``).
-* **Block ILU(0)**: incomplete LU with the same block pattern as the matrix.
-  On the GPU it is computed either with level scheduling or with the
-  fine-grained iterative algorithm of :cite:t:`chow2015`.
-* **Line-implicit**: in high-aspect-ratio boundary-layer cells, the coupling
-  normal to the wall dominates. Lines of strongly coupled nodes are built
-  starting from wall nodes, and the block-tridiagonal system along each line
-  is solved exactly (block Thomas algorithm, one line per GPU thread); nodes
-  not on a line use block Jacobi.
+The preconditioner is built from the assembled Jacobian (frozen
+coefficients) plus the pseudo-time term, even when the Krylov operator is
+the Jacobian-free one. It is chosen with
+:attr:`~rans_warp.solver.ptc.PTCSettings.preconditioner`
+(:data:`rans_warp.linalg.precond.KINDS`).
+
+Block Jacobi
+^^^^^^^^^^^^
+
+``block_jacobi_direct``: the inverse of each :math:`6\times 6` diagonal block
+(Warp's implementation). It is cheap and fully parallel but ignores all
+coupling between nodes, and the GMRES iteration count grows with the CFL
+number.
+
+Block ILU(0)
+^^^^^^^^^^^^
+
+``ilu0`` (the default): an incomplete factorization :math:`A \approx LU`,
+with :math:`L` unit block-lower and :math:`U` block-upper triangular, both
+restricted to the block pattern of :math:`A` (no fill-in). The factors are
+defined by
+
+.. math::
+
+   (LU)_{ij} = A_{ij} \quad \text{for every stored block } (i,j),
+
+and computed row by row (the IKJ variant of Gaussian elimination, skipping
+updates outside the pattern):
+
+.. math::
+
+   \text{for } k < i,\ (i,k) \text{ stored:}\quad
+   L_{ik} = A_{ik}\, U_{kk}^{-1}, \qquad
+   A_{ij} \leftarrow A_{ij} - L_{ik} U_{kj}\ \ \text{for } j > k,\ (i,j), (k,j) \text{ stored.}
+
+The diagonal blocks :math:`U_{ii}` are inverted once (QR), so applying
+:math:`(LU)^{-1}` is a forward sweep :math:`y_i = b_i - \sum_{k<i} L_{ik}y_k`
+and a backward sweep :math:`x_i = U_{ii}^{-1}(y_i - \sum_{j>i} U_{ij}x_j)`.
+There is no pivoting. The pseudo-time term
+:math:`V_i/(\sigma\Delta t_i)` strengthens the diagonal blocks, and at
+steady state the SUPG Jacobian is block-diagonally dominant enough in
+practice.
+
+**Level scheduling.** Row :math:`i` of the factorization and of the forward
+sweep needs the rows :math:`k < i` it is coupled to. Its level is
+
+.. math::
+
+   \ell(i) = 1 + \max\{\ell(k) : k < i,\ (i,k) \text{ stored}\}
+   \quad (0 \text{ if there is none}).
+
+Rows of the same level are independent: one kernel launch processes a
+level, and the levels follow each other. The backward sweep uses the mirror
+definition over :math:`j > i`. The result is the exact sequential ILU(0),
+on any device. The number of levels depends on the node ordering: on a
+structured grid in lexicographic order it grows like the sum of the grid
+dimensions.
+
+**Fine-grained iterative variant** (``ilu0_iterative``, :cite:t:`chow2015`).
+For GPUs, where thousands of levels would mean thousands of small launches,
+the defining equations are instead solved by fixed-point sweeps. All blocks
+are updated in parallel from the previous iterate:
+
+.. math::
+
+   L_{ij} = \Big(A_{ij} - \sum_{k<j} L_{ik}U_{kj}\Big) U_{jj}^{-1}\ (i>j), \qquad
+   U_{ij} = A_{ij} - \sum_{k<i} L_{ik}U_{kj}\ (i\le j),
+
+starting from :math:`L = 0` and :math:`U` = the upper part of :math:`A`. The
+triangular sweeps are replaced by Jacobi iterations,
+:math:`y^{m+1} = b - L_s y^m` (with :math:`L_s` the strictly lower part)
+and the analogous backward iteration. Both converge to the exact
+quantities in a finite number of sweeps (as many as the levels for the
+triangular solves, about twice that for the factorization in our tests).
+With a fixed number of sweeps (default 3 each) the preconditioner is a
+fixed linear operator, cheaper per application but weaker than the exact
+ILU(0). For large CFL numbers, where the matrix is far from diagonally
+dominant, the Jacobi triangular iterations converge slowly, and three
+sweeps may not be enough (see :doc:`../verification/index`).
+
+Line-implicit (planned)
+^^^^^^^^^^^^^^^^^^^^^^^
+
+In high-aspect-ratio boundary-layer cells, the coupling normal to the wall
+dominates. Lines of strongly coupled nodes are built starting from wall
+nodes, and the block-tridiagonal system along each line is solved exactly
+(block Thomas algorithm, one line per GPU thread); nodes not on a line use
+block Jacobi.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).

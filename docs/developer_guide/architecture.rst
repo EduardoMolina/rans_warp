@@ -35,7 +35,9 @@ yet; the milestone that adds them is given in brackets.
                            shock capturing, weak boundary conditions
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
-     linalg/               preconditioners, distributed vectors/operators (planned, M4/M7)
+     linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
+                           fine-grained iterative)
+     linalg/               line-implicit, distributed vectors/operators  (planned, M4/M7)
      verification/mms.py   manufactured solutions, error norms, convergence studies
      verification/euler_mms.py  Euler manufactured solution (complex-step source)
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)

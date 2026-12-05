@@ -118,3 +118,28 @@ def test_ptc_holds_cfl_on_clean_steps(cpu_device):
     assert res.converged
     clean = [(a, b) for a, b in zip(res.history[:-1], res.history[1:]) if a.relaxation == 1.0 and a.linear.converged]
     assert clean and all(b.cfl >= a.cfl for a, b in clean)
+
+
+def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
+    """Krylov solvers call z = alpha*A x + beta*y with beta = 0 on uninitialized y."""
+    from rans_warp.solver.ptc import _jfnk_operator
+
+    disc, Ue = _mms_problem("hex", 2, cpu_device)
+    U = wp.array(Ue, dtype=vec6d, device=cpu_device)
+    co = disc.coefficients(U)
+    R = disc.residual(U, co)
+    n = disc.mesh.n_nodes
+    op = _jfnk_operator(disc, U, R, disc.nodal_time_scale(co), 10.0, n, cpu_device)
+    x = wp.array(np.random.default_rng(0).normal(size=(n, 6)), dtype=vec6d, device=cpu_device)
+    ref = wp.zeros_like(x)
+    op.matvec(x, ref, ref, 1.0, 0.0)
+    y = wp.array(np.full((n, 6), np.nan), dtype=vec6d, device=cpu_device)
+    op.matvec(x, y, y, 1.0, 0.0)
+    np.testing.assert_array_equal(y.numpy(), ref.numpy())
+
+
+@pytest.mark.parametrize("pc", ["ilu0", "ilu0_iterative", "block_jacobi_direct"])
+def test_ptc_with_each_preconditioner(pc, cpu_device):
+    disc, _ = _mms_problem("mixed", 3, cpu_device)
+    res = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-6, preconditioner=pc))
+    assert res.converged

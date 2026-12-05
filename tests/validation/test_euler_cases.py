@@ -77,3 +77,18 @@ def test_subsonic_bump_entropy_converges(cpu_device):
         errs.append(np.sqrt(np.sum(vol * s**2) / vol.sum()))
         hs.append(1.0 / nx)
     assert observed_orders(hs, errs)[0] > 1.8
+
+
+@pytest.mark.slow
+def test_subsonic_bump_converges_with_shock_capturing(cpu_device):
+    """Default (regularized) YZbeta on a shock-free flow: Newton converges.
+
+    With the unregularized beta = 1 term this solve stalled near 1e-3.
+    """
+    m = bump_mesh("hex", (48, 16), bump_height=0.05)
+    bcs = {"xmin": "farfield", "xmax": "farfield", "ymin": "slip_wall", "ymax": "slip_wall",
+           "zmin": "slip_wall", "zmax": "slip_wall"}
+    disc = EulerDiscretization(m, FreeStream(mach=0.5), bcs, device=cpu_device)
+    res = solve_ptc(disc, disc.freestream_state(), PTCSettings(rel_tol=1e-10, max_iterations=40))
+    assert res.converged
+    assert len(res.history) <= 25

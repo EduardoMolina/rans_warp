@@ -200,6 +200,47 @@ Euler solver (M3)
   :math:`A\,\tau\,A` would be recomputed 36 times per point. The raw kernels
   compute each element block once.
 
+Preconditioners (M4)
+--------------------
+
+Survey of Warp 1.19 before writing the block ILU:
+
+* **No sparse factorizations or triangular solves.** ``warp.optim.linear``
+  offers only (block) Jacobi preconditioners. The tile functions
+  ``wp.tile_lower_solve`` / ``wp.tile_upper_solve`` / ``wp.tile_cholesky``
+  solve *dense* tiles held by one thread block, so they do not apply to a
+  sparse matrix with millions of block rows. Block ILU(0) is therefore
+  written as raw kernels (:mod:`rans_warp.linalg.precond.ilu`).
+* **6x6 inverses**: :func:`warp.fem.linalg.inverse_qr` inverts the diagonal
+  blocks of :math:`U`, as for :math:`\tau_e`.
+* **Data-dependent loops**: ``while`` loops with loop-carried integer
+  counters compile and run correctly in kernels (forward mode only). The
+  ILU row update uses one to merge the sorted column lists of two rows.
+  ``break`` inside ``for range`` loops also works.
+* **Level scheduling**: Warp has ``array_scan``, ``radix_sort_pairs`` and
+  ``runlength_encode``, but the level of a row depends on the levels of
+  earlier rows, so the levels are computed by one sequential kernel
+  (``dim=1``) on the CPU device, at native speed. The rows are then grouped
+  with NumPy. This is done once per sparsity pattern; on a GPU, the
+  schedule is copied to the device.
+* **Launch granularity**: level-scheduled factorization and triangular
+  solves need one launch per level: 38 levels on a distorted
+  :math:`5^3` mixed box; 306 on the ONERA M6 grid of the SU2 tutorials
+  (108,396 nodes, about 350 rows per level; schedule built in 0.02 s). A
+  reverse Cuthill-McKee renumbering of that grid cuts the bandwidth tenfold
+  but gives 688 levels; whether its better ILU quality pays for the
+  longer schedule is to be measured on the GPU. The
+  fine-grained variant needs one launch per sweep. On GPUs, the launches
+  can later be captured in a CUDA graph (``wp.capture_begin``), which the
+  CPU device does not support.
+* **Operators called with** :math:`\beta = 0`: Krylov solvers call
+  ``matvec(x, y, z, alpha, 0.0)`` with ``y`` an uninitialized buffer
+  (``wp.empty``), and in one case ``z`` is the same array as ``y``.
+  ``0 * nan`` is ``nan``, so an operator must not read ``y`` when
+  :math:`\beta = 0`. Warp's own operators skip it. Ours (ILU, JFNK) did not
+  at first, which gave sporadic ``nan`` linear solves; they now skip ``y``
+  too, and :func:`~rans_warp.linalg.krylov.fgmres` allocates zeroed buffers.
+
 Wall distance (to survey in M6)
 -------------------------------
 

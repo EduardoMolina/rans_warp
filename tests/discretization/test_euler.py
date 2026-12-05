@@ -160,6 +160,34 @@ def test_shock_capturing_options(cpu_device):
     np.testing.assert_allclose(disc.coefficients(U).nu[list(disc.dmesh.cells)[0]].numpy(), 3.0 * nus[1], rtol=1e-12)
 
 
+def test_beta1_regularization(cpu_device):
+    """The regularized beta = 1 viscosity vanishes smoothly in near-uniform flow.
+
+    For a perturbation s * dU of the free stream, the original beta = 1 term
+    nu_2 / d has degree 0 in s (finite however small s is: not smooth at
+    s = 0); the regularized nu_2 / sqrt(d^2 + kappa^2) decreases linearly.
+    For large variations both agree.
+    """
+    m = box_mesh("hex", 3, perturb=0.2, seed=5)
+    U_inf = np.asarray(FS.state)
+    dU = _smooth_state(m.coords) - U_inf
+
+    def nu(kappa, s):
+        disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_beta=1, sc_smoothing=kappa),
+                                   device=cpu_device)
+        U = wp.array(U_inf + s * dU, dtype=vec6d, device=cpu_device)
+        return disc.coefficients(U).nu[list(disc.dmesh.cells)[0]].numpy()
+
+    raw = [nu(0.0, s) for s in (1e-4, 1e-5)]
+    reg = [nu(1e-2, s) for s in (1e-4, 1e-5)]
+    assert raw[1].max() > 0.5 * raw[0].max()  # no decrease: degree 0
+    np.testing.assert_allclose(reg[1], 0.1 * reg[0], rtol=2e-3, atol=1e-14)  # linear in s
+    assert np.all(reg[0] <= raw[0])
+    # large variations (d >> kappa): the regularization changes nu by at most (kappa/d)^2 / 2
+    big_raw, big_reg = nu(0.0, 1.0), nu(1e-4, 1.0)
+    np.testing.assert_allclose(big_reg, big_raw, rtol=1e-4)
+
+
 def test_boundary_condition_resolution(cpu_device):
     m = box_mesh("hex", 2)
     m.markers[0] = Marker(m.markers[0].name, "BCFarfield")
@@ -183,6 +211,8 @@ def test_settings_validation():
         EulerSettings(sc_beta=3)
     with pytest.raises(ValueError):
         EulerSettings(entropy_fix=-1.0)
+    with pytest.raises(ValueError):
+        EulerSettings(sc_smoothing=-1e-3)
 
 
 def test_slip_wall_flux_is_pressure_only(cpu_device):

@@ -39,8 +39,9 @@ repository root; this page tracks status.
      - **Done**
    * - M4
      - Preconditioners
-     - Block ILU(0), line-implicit
-     - Next
+     - Block ILU(0) (level-scheduled and fine-grained iterative; default),
+       line-implicit
+     - In progress
    * - M5
      - Laminar Navier-Stokes
      - Viscous terms, Sutherland, no-slip walls

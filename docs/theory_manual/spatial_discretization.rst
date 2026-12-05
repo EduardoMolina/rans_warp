@@ -130,18 +130,40 @@ second-order accuracy is kept (verified with manufactured solutions, see
 :math:`\nu_e` is set to zero, so that round-off in a uniform flow does not
 produce a viscosity.
 
-.. admonition:: Known limitation (M3)
+Regularization of the :math:`\beta = 1` term
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-   The :math:`\beta = 1` part is the ratio :math:`\|Y^{-1}Z\|/\|Y^{-1}\nabla U_h\|`.
-   In nearly uniform regions both norms are small and the ratio is not a
-   smooth function of the state. Newton then converges slowly, and the
-   Jacobian-free products no longer give a descent direction. On the
-   subsonic bump (no shock) with the default average of
-   :math:`\beta = 1` and 2, the iteration stalls after a reduction of about
-   :math:`4\times10^{-4}`; with :math:`\beta = 2` alone it converges to
-   :math:`10^{-10}` in 18 steps. The ONERA M6 and wedge cases are not
-   affected. A smooth regularization of the :math:`\beta = 1` term is an open
-   decision.
+Write :math:`d = (h/2)\,\|Y^{-1}\nabla U_h\|` for the scaled variation of the
+state across the element and :math:`\nu_2 = \|Y^{-1}Z\|\,(h/2)^2` for the
+:math:`\beta = 2` viscosity. The :math:`\beta = 1` viscosity of the formula
+above is then :math:`\nu_1 = \nu_2 / d`. Near a uniform flow,
+:math:`U_h = U_\infty + s\,\delta U`, both :math:`\|Z\|` and :math:`d` are
+proportional to :math:`s`. :math:`\nu_1` therefore stays finite as
+:math:`s \to 0`, and its value depends on the direction of the perturbation
+:math:`\delta U`, not on its size: :math:`\nu_1` is not a smooth function of
+the state there. In M3 this stalled Newton's method on smooth flows: on the
+subsonic bump the residual stopped decreasing near :math:`10^{-3}` of its
+initial value. The code uses instead
+
+.. math::
+
+   \nu_1 = \frac{\nu_2}{\sqrt{d^2 + \kappa^2}},
+
+with :math:`\kappa` = :attr:`~rans_warp.discretization.euler.EulerSettings.sc_smoothing`
+(default :math:`10^{-2}`).
+
+* Where :math:`d \gg \kappa` (shocks, where :math:`d` is of the order of
+  the scaled jump, 0.1 to 1), :math:`\nu_1` is the original term to a
+  relative :math:`\kappa^2/(2d^2)`.
+* Where :math:`d \ll \kappa` (near-uniform flow), :math:`\nu_1 \approx \nu_2/\kappa`.
+  This is smooth and vanishes linearly with the perturbation.
+* :math:`\nu_1` never exceeds the original term, so the order of accuracy of
+  smooth solutions is unchanged.
+
+:math:`\kappa = 0` restores the original term. Any :math:`\kappa` between
+:math:`10^{-3}` and :math:`10^{-1}` removes the stall of the bump case. The
+default :math:`10^{-2}` leaves the shock on the supersonic wedge
+practically unchanged (see :doc:`../verification/index`).
 
 Linearization
 -------------

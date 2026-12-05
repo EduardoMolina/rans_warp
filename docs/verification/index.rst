@@ -3,7 +3,8 @@ Verification and validation
 
 .. admonition:: Status
 
-   M1, M2 and M3 verification complete (see below); later items are planned.
+   M1, M2 and M3 verification complete; M4 (block ILU(0)) in progress (see
+   below); later items are planned.
 
 Results: mesh and geometry (M1)
 -------------------------------
@@ -139,7 +140,9 @@ in the number of PTC steps listed. The error is the discrete :math:`L_2` norm
 of the five mean-flow components, weighted by the lumped nodal volumes.
 All cell types converge at second order, with and without shock
 capturing: the YZ\ :math:`\beta` viscosity is proportional to the strong
-residual and does not spoil the accuracy of smooth solutions.
+residual and does not spoil the accuracy of smooth solutions. Since the regularization
+of the :math:`\beta = 1` term (M4), the errors with shock capturing are
+2–17 % smaller than with the original term (orders 2.1–2.4).
 
 .. image:: figures/euler_mms_light.png
    :class: only-light
@@ -191,10 +194,19 @@ isentropic, so the entropy error :math:`p\gamma/\rho^\gamma - 1` measures the
 discretization error. On :math:`24\times8`, :math:`48\times16` and
 :math:`96\times32` meshes the observed orders are 2.04 and 2.16 (the test
 checks the first two meshes).
-With the default shock capturing (average of :math:`\beta = 1` and 2) the
-bump solve stalls after a reduction of about :math:`4\times10^{-4}` (see the
-known limitation in :doc:`../theory_manual/spatial_discretization`); with
-:math:`\beta = 2` alone it converges.
+With the default shock capturing (average of :math:`\beta = 1` and 2) and
+the *unregularized* :math:`\beta = 1` term, the :math:`48\times16` solve
+stalled near :math:`10^{-3}` of the initial residual (60 steps), while
+:math:`\beta = 2` alone converged in 18 steps. With the regularization
+:math:`\kappa` (:doc:`../theory_manual/spatial_discretization`) it converges
+for every :math:`\kappa` tried between :math:`10^{-3}` and :math:`10^{-1}`, in
+15–17 steps with block-Jacobi preconditioning and in 9 steps with ILU(0);
+``test_subsonic_bump_converges_with_shock_capturing`` checks this. On the
+supersonic wedge the default :math:`\kappa = 10^{-2}` leaves the shock
+practically unchanged against :math:`\kappa = 0` (hexahedra: same width of
+four points between 10 % and 90 % of the jump, overshoot 7.6 % instead of
+7.1 %, mean :math:`p_2/p_1` within :math:`1.3\times10^{-4}`), and the
+tetrahedral solve takes 18 PTC steps instead of 45.
 
 ONERA M6 wing (inviscid)
 ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -204,16 +216,25 @@ the SU2 tutorials (108,396 nodes, 582,752 tetrahedra; slip walls on the wing
 and the symmetry plane, far field elsewhere), with shock capturing and the
 case file ``cases/onera_m6/case.toml``.
 
-* **Convergence**: :math:`\|R\|` drops from :math:`5.4\times10^{-3}` to
-  :math:`1.1\times10^{-11}` (8.7 orders) in 33 PTC steps, all with the full
-  update (:math:`\omega = 1`). It takes 18 minutes on the CPU device of the
-  development machine (Apple M4). For the first 13 steps the residual rises during the
-  start-up transient while the CFL number ramps from 5 by 1.2 per step
-  (``cfl_growth_min``). Then the residual falls, superlinearly once the CFL
-  number exceeds :math:`10^3`. The last five steps use JFNK. Plain SER cut
-  the CFL number during the transient (from 5 to 2.5 in 24 steps) and made
-  no progress; this led to the clean-step CFL floor
-  (:doc:`../theory_manual/temporal_nonlinear`).
+* **Convergence** (M4 defaults: ILU(0), regularized YZ\ :math:`\beta`):
+  :math:`\|R\|` drops from :math:`5.4\times10^{-3}` to
+  :math:`4.3\times10^{-11}` (8.1 orders) in 47 PTC steps with 738 GMRES
+  iterations, in 17.5 minutes on the CPU device of the development machine
+  (Apple M4). For the first 13 steps the residual rises during the start-up
+  transient while the CFL number ramps from 5 by 1.2 per step
+  (``cfl_growth_min``). It then falls, but only by about 12 % per step
+  between steps 28 and 36: the frozen shock-capturing coefficients make the
+  assembled Newton step inexact. The switch to JFNK at a relative residual
+  of :math:`10^{-3}` (step 37) gives a 74-fold reduction in one step. The
+  last steps crawl near :math:`2\times10^{-8}` relative, the noise level of
+  the finite-difference Jacobian-vector products. With block-Jacobi
+  preconditioning the same run needs 42 steps and 2,337 GMRES iterations
+  (21 minutes). In M3 (unregularized :math:`\beta = 1`, block Jacobi) it took
+  33 steps and 18 minutes. Plain SER cut the CFL number during the transient
+  (from 5 to 2.5 in 24 steps) and made no progress; this led to the
+  clean-step CFL floor (:doc:`../theory_manual/temporal_nonlinear`). The
+  regularization changes the surface :math:`C_p` by 0.005 on average and by
+  at most 0.065 at the shocks.
 * **Surface pressure**: the sections show the expected lambda shock on the
   upper surface. Inboard there are two shocks (near 10 % and 60 % of the chord at
   :math:`\eta = 0.20`). They approach each other along the span and merge
@@ -239,6 +260,58 @@ case file ``cases/onera_m6/case.toml``.
 
 Produced by ``rans-warp run cases/onera_m6/case.toml`` followed by
 ``python scripts/plot_onera_m6.py``.
+
+Results: preconditioners (M4)
+-----------------------------
+
+Tests in ``tests/linalg/test_ilu.py`` and ``tests/solver/test_ptc.py``;
+theory in :doc:`../theory_manual/linear_algebra`.
+
+* **Level schedule**: every row appears in exactly one level, and every row
+  depends only on rows of earlier levels (lower and upper), on a mixed mesh;
+  a chain gives one row per level.
+* **ILU(0) property**: on tetrahedral, hexahedral and mixed patterns with
+  random blocks, the computed factors satisfy :math:`(LU)_{ij} = A_{ij}` on
+  every stored block to :math:`10^{-12}`, the stored inverses invert the
+  diagonal blocks of :math:`U`, and the triangular solves equal a dense
+  solve with :math:`LU`; on every available device.
+* **Exactness**: on a block-tridiagonal matrix ILU(0) is the exact LU
+  factorization, and the preconditioner inverts the matrix to round-off.
+* **Iterative variant**: the fine-grained factorization error decreases
+  with every sweep and vanishes after a finite number (28 sweeps for 15
+  levels in the test); the Jacobi triangular solves become exact after as
+  many sweeps as there are levels.
+* **Operator**: :math:`z = \alpha M^{-1}x + \beta y`, and with
+  :math:`\beta = 0` a ``nan``-filled ``y`` is not read (same test for the
+  JFNK operator); PTC converges with each preconditioner.
+
+Iteration counts on one Newton system (pseudo-time Euler Jacobian of a
+smooth flow on a distorted mixed box, 825 nodes; FGMRES to :math:`10^{-8}`
+relative, restart 100; times on the CPU device of the development machine).
+ILU(0) needs 4–5 times fewer iterations than block Jacobi, and the gap
+grows with the CFL number:
+
+.. csv-table:: Preconditioned FGMRES on one Euler system (``levels``: lower levels of the schedule)
+   :file: data/preconditioners_linear.csv
+   :header-rows: 1
+
+Whole PTC solves (Euler manufactured solution on the same kind of mesh;
+subsonic bump :math:`48\times16` with shock capturing):
+
+.. csv-table:: PTC solves with each preconditioner
+   :file: data/preconditioners_ptc.csv
+   :header-rows: 1
+
+On the bump, ILU(0) cuts the GMRES iterations 16-fold and the run time
+10-fold, and the stronger linear solves let the CFL number grow faster (9
+steps instead of 15). ILU(0) is therefore the default from M4 on.
+The fine-grained variant with three sweeps each works on the single system,
+but inside PTC it is weaker than block Jacobi on the manufactured solution
+and fails on the bump. At large CFL numbers three Jacobi sweeps do not
+solve the triangular systems well enough. It remains an experimental option
+for GPUs, to be tuned there (sweeps, node ordering).
+
+Produced by ``python scripts/compare_preconditioners.py``.
 
 Verification (is the code solving the equations right?)
 -------------------------------------------------------

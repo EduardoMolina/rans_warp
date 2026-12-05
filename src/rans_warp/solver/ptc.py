@@ -55,10 +55,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import warp as wp
-from warp.optim.linear import LinearOperator, preconditioner
+from warp.optim.linear import LinearOperator
 from warp.utils import array_inner
 
 from rans_warp.linalg.krylov import KrylovResult, solve_gmres
+from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
+from rans_warp.linalg.precond import Preconditioner
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.types import mat66d, vec6d
 
@@ -104,7 +106,13 @@ class PTCSettings:
     linear_restart, linear_maxiter : int
         GMRES restart length and iteration limit.
     preconditioner : str
-        Warp preconditioner applied to the assembled matrix.
+        Preconditioner built from the assembled matrix, one of
+        :data:`rans_warp.linalg.precond.KINDS` (``"ilu0"``: block ILU(0);
+        ``"ilu0_iterative"``: its GPU-oriented variant;
+        ``"block_jacobi_direct"``: inverse diagonal blocks).
+    ilu_sweeps, ilu_trisolve_sweeps : int
+        Factorization sweeps and Jacobi sweeps per triangular solve of
+        ``"ilu0_iterative"``.
     jfnk : bool
         Use matrix-free Jacobian-vector products of the full residual once the
         residual has dropped below ``jfnk_below`` times the initial one.
@@ -132,10 +140,16 @@ class PTCSettings:
     linear_tol: float = 1.0e-3
     linear_restart: int = 30
     linear_maxiter: int = 300
-    preconditioner: str = "block_jacobi_direct"
+    preconditioner: str = "ilu0"
+    ilu_sweeps: int = 3
+    ilu_trisolve_sweeps: int = 3
     jfnk: bool = True
     jfnk_below: float = 1.0e-3
     verbose: bool = False
+
+    def __post_init__(self):
+        if self.preconditioner not in PRECONDITIONERS:
+            raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(PRECONDITIONERS)}")
 
 
 @dataclass
@@ -325,6 +339,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
     bad = wp.empty(1, dtype=wp.int32, device=dev)
     diag = disc.pattern.diagonal_blocks()
     A = disc.pattern.make_matrix(mat66d)
+    precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps)
 
     coeffs = disc.coefficients(U)
     disc.residual(U, coeffs, out=R)
@@ -348,7 +363,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
         wp.launch(_scaled_sum_kernel, dim=n, inputs=[R, R, wp.float64(-1.0), wp.float64(0.0)], outputs=[rhs],
                   device=dev)
         dU.zero_()
-        M = preconditioner(A, st.preconditioner)
+        M = precond.update(A)
         lin = None
         if st.jfnk and r <= st.jfnk_below * result.initial_residual:
             op = _jfnk_operator(disc, U, R, dts, cfl, n, dev)
@@ -418,7 +433,9 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
                       outputs=[Jv], device=dev)
         wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x], outputs=[Jv],
                   device=dev)
-        wp.launch(_scaled_sum_kernel, dim=n, inputs=[Jv, y, wp.float64(alpha), wp.float64(beta)], outputs=[z],
-                  device=dev)
+        # beta = 0: y is not read (Krylov solvers pass uninitialized buffers, and 0 * nan = nan)
+        wp.launch(_scaled_sum_kernel, dim=n,
+                  inputs=[Jv, Jv if beta == 0.0 else y, wp.float64(alpha), wp.float64(0.0 if beta == 0.0 else beta)],
+                  outputs=[z], device=dev)
 
     return LinearOperator(shape=(6 * n, 6 * n), dtype=wp.float64, device=dev, matvec=matvec)
