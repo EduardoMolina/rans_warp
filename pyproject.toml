@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rans-warp"
+dynamic = ["version"]
+description = "Node-centered SUPG finite-element RANS/URANS solver on NVIDIA Warp"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "warp-lang>=1.19,<2",
+    "numpy>=1.26",
+    "h5py>=3.10",
+    "pyvista>=0.43",
+    "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+docs = [
+    "sphinx>=7",
+    "pydata-sphinx-theme>=0.15",
+    "sphinxcontrib-bibtex>=2.6",
+]
+partition = ["pymetis"]
+
+[tool.setuptools.dynamic]
+version = { attr = "rans_warp.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    # warp 1.19 ctypes structures on Python >= 3.14 (upstream, harmless)
+    "ignore:Due to '_pack_':DeprecationWarning",
+]
+markers = [
+    "gpu: requires at least one CUDA device (skipped automatically otherwise)",
+    "multigpu: requires at least two CUDA devices (skipped automatically otherwise)",
+    "slow: long-running test (deselect with -m 'not slow')",
+    "validation: validation against reference data (long, run on demand)",
+]

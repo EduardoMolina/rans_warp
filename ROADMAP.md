@@ -1,0 +1,149 @@
+# rans_warp — Plan & Roadmap for a Node-Centered SUPG RANS/URANS Solver on NVIDIA Warp
+
+## Context
+
+Goal: a new compressible RANS/URANS CFD code in Python on NVIDIA Warp (`warp.fem` + raw `wp.kernel`s), single-node multi-GPU, reading CGNS (HDF5 natively, ADF via conversion), writing PyVista output, able to run **DPW-8** (CRM wing-body, Re sweep + shock buffet URANS) and **HLPW-6** (CRM-HL high lift).
+Numerics (FUN3D-SFE–like): NCFE P1 continuous Galerkin + SUPG + shock capturing on mixed meshes (tet/pyr/prism/hex), SA-neg + RC + QCR2000 + compressibility correction, PTC Newton–Krylov (GMRES; block ILU / line-implicit preconditioners), BDF2 for unsteady.
+Ground rules from the user: examine warp/warp.fem before every feature; ask when in doubt; every implementation gets tests; HTML docs (user manual, theory manual, full API reference) from day one. Always use the `pyvista` conda env.
+
+This session delivers **this plan only**. No code until the user approves and asks to start M0.
+
+### Environment facts (verified)
+- Workspace `/Users/eduardomolina/Documents/Codes/rans_warp` is empty (not a git repo).
+- Conda env `pyvista`: Python 3.14.7, warp 1.19.0, pyvista 0.49, vtk 9.7, h5py 3.16, numpy 2.5, scipy 1.18, pytest 9.1. **Missing:** sphinx (+theme), pyCGNS, pymetis.
+- Dev machine is Apple M4 → warp is **CPU-only**, a single `"cpu"` device (no `cpu:1`), and stream APIs raise on CPU. GPU / multi-GPU runs happen on the user's **AWS GPU machine**.
+
+### Key findings from the warp 1.19 survey (they drive the design)
+Real sources are in `warp/_src/...`; the public modules re-export them.
+- **Element support.** warp.fem geometries are single-element-type only: `Tetmesh`, `Hexmesh`, `Grid3D`, `Nanogrid`. The `Element` enum is closed (`_src/fem/geometry/element.py:15`), with no prism, pyramid or mixed type. → **User decision: the RANS element loops are raw warp kernels on our own mixed mesh.** warp.fem is used for verification/cross-checks on pure tet/hex meshes and for utilities.
+- **Cost of `fem.integrate` bilinear forms.** The integrand is evaluated once per (test dof, trial dof) pair (`_src/fem/integrate.py` ~968–1225). For 6×6 blocks that means recomputing flux Jacobians and τ ≥36× per point, and there is no per-element element-matrix API. This confirms raw kernels for the Jacobian.
+- **Sparse matrices** (`_src/sparse.py`):
+  - `BsrMatrix` supports 6×6 float64 blocks.
+  - `bsr_set_from_triplets(..., build_mapping=True)` builds a `BsrTripletMap`; `bsr_set_from_mapped_values` (l.1716) then refills values without symbolic work. This is the pattern-reuse path for Newton.
+  - Also: `bsr_mv` (l.5051), `bsr_get_diag` (l.3166).
+- **Krylov** (`_src/optim/linear.py`):
+  - `gmres` (l.2494, restarted, right-preconditioned) and `LinearOperator` with a custom matvec (l.33). Matrix-free J·v is possible.
+  - `preconditioner(A, "block_jacobi_direct")` (l.360) gives a QR inverse of non-symmetric 6×6 blocks.
+  - **No ILU, Gauss–Seidel, AMG or line solvers** → we write them.
+  - All solver vectors live on one device → **not usable for distributed multi-GPU**; we need our own distributed FGMRES.
+- **Multi-GPU example** (`examples/fem/example_diffusion_mgpu.py`): `LinearGeometryPartition` + per-device partial assembly + gather/scatter matvec on one main GPU, with the GPUs effectively serialized. It is a reference for `wp.copy` P2P, `ScopedDevice`, `ScopedStream`, `wait_stream`, `ScopedMempool`, but not a scalable design.
+- **Autodiff.** Reverse mode only; no JVP/forward mode; bilinear forms are not differentiable. → Jacobians are **hand-linearized** and verified against finite differences; FD J·v serves as a JFNK option.
+- **Dense small blocks.** `wp.inverse` handles only ≤4×4. Use `warp.fem.linalg.inverse_qr` (`_src/fem/linalg.py:308`) for 6×6, or hand-written block LU. There is no `tile_lu`.
+- **Useful warp.fem pieces to reuse:**
+  - `Tetmesh` / `Hexmesh(..., positions=vec3d)` for float64 cross-checks.
+  - `fem.BoundarySides`, `fem.Subdomain`.
+  - `fem.integrate(..., assembly="nodal")` for lumped mass.
+  - `example_kelvin_helmholtz.py:71–122`: Euler flux / wavespeed `wp.func`s, a reference for our flux functions.
+  - `fem.normalize_dirichlet_projector` / `project_linear_system`, but these rebuild the matrix pattern each call → write a cheap row-masking kernel for Newton.
+- **Wall distance.** Use warp's `wp.Mesh` BVH + `wp.mesh_query_point*` on the triangulated wall surface. Survey it in M6.
+
+---
+
+## Architecture (src layout, package `rans_warp`)
+
+```
+rans_warp/
+  pyproject.toml            # deps: warp-lang>=1.19, numpy, h5py, pyvista, scipy; [docs] sphinx extras; [partition] pymetis (optional)
+  src/rans_warp/
+    config/      case.py           # TOML case file (stdlib tomllib) -> frozen dataclasses; validation
+    io/
+      cgns/      hdf5_reader.py    # Base/Zone(Unstructured)/GridCoordinates/Elements_t (TETRA_4=10, PYRA_5=12, PENTA_6=14, HEXA_8=17,
+                                   #   TRI_3=5, QUAD_4=7, MIXED=20 with and without ElementStartOffset), ZoneBC/BC_t (PointList/PointRange,
+                                   #   GridLocation Vertex|FaceCenter), FamilyName/Family_t, multi-zone merge
+                 adf.py            # detect ADF magic bytes -> run `adf2hdf` (or `cgnsconvert`) to a temp file; clear error if missing
+                 element_codes.py
+      pyvista_writer.py            # VTK_TETRA/PYRAMID/WEDGE/HEXAHEDRON volume .vtu, wall surface .vtp, .pvd time series; CGNS->VTK node reorder
+      restart.py                   # HDF5 restart (solution, iteration, time levels n, n-1 for BDF2)
+    mesh/
+      reference_elements.py        # P1 shape functions & gradients + quadrature per type (tet 4-pt, pyramid Duffy/collapsed-hex rule
+                                   #   with rational P1 basis, prism 6-pt, hex 2x2x2) as wp.func; padded per-type tables
+      mesh.py        UnstructuredMesh  # host+device arrays: coords (vec3d), per-type cell connectivity, boundary faces (tri/quad) + tag ids
+      geometry.py                  # element Jacobians, volumes (orientation check/fix), dual (lumped) volumes, face normals, h-metrics
+      connectivity.py              # node->node CSR (element-based P1 stencil) -> BSR sparsity + per-element-slot map into BSR blocks
+      boundary.py                  # BC families -> boundary node/face sets; wall surface extraction
+      wall_distance.py             # wp.Mesh BVH query
+      partition.py                 # RCB (numpy, no dep) / pymetis optional; owned nodes, halo nodes, ghost elements, send/recv lists
+      lines.py                     # line construction for line-implicit preconditioner (strong-coupling chains from walls)
+      generators.py                # small analytic meshes for tests: box (hex/tet/prism/pyramid/mixed), bump, wedge, flat plate
+      warp_fem_bridge.py           # pure tet/hex UnstructuredMesh -> fem.Tetmesh/Hexmesh for cross-verification
+    physics/
+      gas.py           # ideal gas, Sutherland, nondimensionalization (rho_inf, a_inf, grid-unit Re), freestream state
+      inviscid.py      # flux F_j(U), Jacobians A_j(U), eigen-system for |A·k| (wp.func)
+      viscous.py       # stress, heat flux, QCR2000 nonlinear stress, viscous flux Jacobians
+      sa_neg.py        # SA-neg (Allmaras-Johnson-Spalart 2012): production/destruction/diffusion for neg branch,
+                       #   RC (Shur et al. 2000 SARC), compressibility correction (Spalart 2000), fv1/ft2 options
+    discretization/
+      residual.py      # element-loop kernels per element type: Galerkin + SUPG + shock capturing + viscous; scatter to nodes (atomic)
+      supg.py          # tau matrix (inverse of sum |A·grad phi| + viscous + time terms), per element
+      shock_capture.py # residual-based discontinuity-capturing viscosity (frozen in Jacobian, optional linearization)
+      bcs.py           # weak farfield (characteristic/Roe flux vs freestream), slip wall/symmetry (weak), no-slip adiabatic &
+                       #   isothermal (strong rows), nu_tilde=0 at wall
+      jacobian.py      # hand-linearized element Jacobians (frozen tau/nu_sc) -> mapped BSR values
+      mass.py          # lumped/consistent mass, local pseudo-time step
+    linalg/
+      bsr_tools.py     # mapped assembly, Dirichlet row masking, diagonal extraction
+      krylov.py        # single-device: wrap warp.optim.linear.gmres; distributed: own FGMRES (CGS2 Arnoldi, host Hessenberg)
+      precond/ block_jacobi.py (warp's block_jacobi_direct) | block_ilu0.py (level-scheduled, + fine-grained Chow–Patel option)
+               line_implicit.py (block-Thomas per line, block-Jacobi off-line)
+      distributed.py   # DistributedVector/Operator: per-device arrays, halo exchange (wp.copy P2P with streams on CUDA; plain
+                       #   copies on CPU), global dot/norm reduction
+    solver/
+      ptc.py           # pseudo-transient continuation: local tau, SER CFL growth/backtracking, nonlinear line search
+      newton.py        # Newton-Krylov step (assembled J or JFNK with assembled preconditioner)
+      bdf2.py          # BDF2 outer loop (BDF1 startup), PTC sub-iterations, dual-time convergence control
+      driver.py        # orchestration, monitors, checkpointing
+    post/ forces.py (CL, CD, CM, Cp, Cf by family), sections.py (pyvista slices for DPW sectional Cp), monitors.py
+    cli.py             # `rans-warp run case.toml`, `rans-warp mesh-info grid.cgns`
+  tests/   mirrors the src tree; conftest with markers: gpu, multigpu, slow, validation
+  docs/    Sphinx: user_manual/, theory_manual/, developer_guide/ (architecture, warp-usage notes, testing), api/ (autodoc), verification/
+  cases/   example TOML cases (wedge, bump, flat plate, NACA0012, ONERA M6, CRM DPW-8, CRM-HL HLPW-6)
+```
+
+**Cross-cutting design rules**
+- float64 everywhere for state and residual; allow float32 storage for preconditioner factors to save memory on big grids.
+- Unknowns are **conservative variables** U = (ρ, ρu, ρv, ρw, ρE, ρν̃) as `wp.types.vector(6, float64)`; Jacobian blocks are `mat66d`.
+- **Partition-aware from M1.** Every kernel operates on a `Partition` (owned + halo nodes, local element list); serial = 1 partition. Multi-GPU (M7) is then a driver change, not a rewrite.
+- Element loops: one kernel per element type (tet/pyr/prism/hex). Each computes its element residual (and Jacobian) and scatters to nodes. Atomic adds for the residual; precomputed element-slot → BSR-block map for the Jacobian, so no symbolic work after setup.
+- On a single device, use warp's `gmres` + `LinearOperator`. Distributed FGMRES is our own code, verified against warp's single-device solver.
+- **"Warp first" practice.** Each feature starts with a short survey of the relevant warp/warp.fem APIs, recorded in `docs/developer_guide/warp_usage.rst`. We reuse what exists and note why when we don't.
+- Every module comes with tests and NumPy-style docstrings (autodoc). `sphinx-build -W` (warnings = errors) keeps the API docs complete.
+
+---
+
+## Roadmap (milestones; each ends with tests green + docs updated)
+
+| # | Milestone | Main content | Key tests |
+|---|---|---|---|
+| M0 | Foundation | git init, pyproject, src layout, pytest config + markers, Sphinx skeleton (pydata or furo theme, autodoc, napoleon, mathjax, viewcode, sphinxcontrib-bibtex), `make docs`/`make test` scripts, warp-usage page | package imports; docs build with `-W` |
+| M1 | Mesh & I/O | CGNS/HDF5 reader (all section kinds incl. MIXED, BCs, families, multi-zone), ADF detection + `adf2hdf`, `UnstructuredMesh`, reference elements + quadrature, geometry (volumes, orientation), connectivity/BSR pattern, boundary tagging, PyVista writer, mesh generators, small CGNS fixtures written by a test helper | shape-function partition of unity & gradient exactness; quadrature exactness per type; volumes sum = analytic; CGNS round-trip of a mixed mesh; VTK cell volumes > 0 after reorder; BC face counts |
+| M2 | Scalar SUPG prototype | Linear advection–diffusion SUPG with raw kernels on mixed meshes; mapped BSR assembly; GMRES + block Jacobi; **cross-check against an identical warp.fem integrand on pure Tetmesh/Hexmesh** | matrix equality vs warp.fem (tet & hex); MMS O(h²) on tet/prism/pyr/hex/mixed |
+| M3 | Euler SUPG + PTC Newton | Inviscid flux/Jacobian, τ matrix, weak farfield/slip/symmetry BCs, shock capturing, hand Jacobian (frozen τ/ν_sc), PTC with SER CFL + line search, JFNK option | Jacobian vs FD (per element & global); freestream preservation; MMS O(h²); supersonic wedge oblique shock vs analytic; subsonic bump entropy convergence; ONERA M6 inviscid |
+| M4 | Preconditioners | Block ILU(0) (level scheduling; Chow–Patel iterative variant for GPU), line construction + line-implicit block-Thomas | ILU exact on block-tridiagonal; line solve exact on 1-D chains; GMRES iteration counts vs block Jacobi |
+| M5 | Laminar Navier–Stokes | Viscous fluxes + Jacobians, Sutherland, strong no-slip (adiabatic/isothermal) via row masking | viscous MMS O(h²); Blasius flat plate Cf; Couette exact |
+| M6 | SA-neg RANS | Wall distance (wp.Mesh BVH), SA-neg terms + Jacobian, then QCR2000, RC, CC as switchable options | SA MMS (Oliver/Eça manufactured solutions); NASA TMR 2D flat plate (extruded), bump-in-channel, NACA0012 vs CFL3D/FUN3D reference Cf/CL/CD; negative-ν̃ branch unit tests |
+| M7 | Multi-GPU | Partitioner (RCB default, pymetis optional), halo exchange, distributed residual/Jacobian/FGMRES, local (additive-Schwarz) preconditioners | **CPU simulated ranks on Mac**: partitioned residual/J·v/GMRES ≡ serial to round-off; `multigpu` marker tests + strong/weak scaling on AWS |
+| M8 | URANS BDF2 | BDF2 with PTC sub-iterations, BDF1 start, physical-time restart | temporal order O(Δt²) via time-MMS; convected vortex; oscillating-airfoil / cylinder shedding Strouhal |
+| M9 | Post & robustness | Forces/moments by family, Cp/Cf, sectional cuts, restart, convergence monitors, memory budget report | force integration on analytic surfaces; restart bitwise continuation |
+| M10 | Applications | DPW-8 CRM WB (Re sweep, buffet URANS) and HLPW-6 CRM-HL: grid ingestion, memory sizing, AWS run scripts, comparison with workshop data | ingest + 1-iteration smoke tests on coarse grids; full runs on AWS |
+
+**Memory / risk notes for the user**
+- **Jacobian memory.** A 6×6 float64 block is 288 B. P1 element stencils give ~15 blocks/row for tets and ~27 for hexes, i.e. ~4–8 KB/node for J plus a similar amount for ILU. 8×80 GB GPUs can then hold roughly 40–80 M nodes. Mitigations: float32 preconditioner storage, or JFNK with a lower-order preconditioner.
+- **Pyramid P1 basis.** It is rational, so a dedicated quadrature is needed; it is tested in M1.
+- **Line-implicit and ILU on GPU.** Both are inherently sequential. Level scheduling or iterative ILU are the GPU-friendly substitutes; quality vs CPU ILU is to be measured in M4.
+- **warp internal APIs.** We use public APIs only; pin `warp-lang>=1.19,<2`.
+
+## Packages to install in the `pyvista` env (will confirm before installing, at M0)
+- `sphinx`, a theme (`pydata-sphinx-theme` or `furo`), `sphinxcontrib-bibtex`, `myst-parser` (optional).
+- Later: `pymetis` (optional, M7).
+- The CGNS tools (`adf2hdf`) are only needed if ADF grids are used, via `conda install -c conda-forge cgns`.
+
+## Verification of the plan's execution (per milestone)
+- `conda activate pyvista && pytest -m "not gpu and not multigpu and not slow"` on the Mac (CPU).
+- `pytest -m "gpu or multigpu"` on the AWS machine.
+- `sphinx-build -W -b html docs docs/_build/html`: the docs build with no warnings, and the API pages cover every public class/function.
+- Order-of-accuracy scripts (MMS) produce a convergence table + plot, embedded in `docs/verification/`.
+
+## Open decisions to confirm at M0 (defaults in parentheses)
+- Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).
+- Variable set (conservative U; primitive-variable SUPG is the alternative).
+- AWS instance type for multi-GPU testing (e.g. p4d / g5.48xlarge).
