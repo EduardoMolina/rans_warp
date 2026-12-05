@@ -22,12 +22,21 @@ Device selection is already available through
    select_devices(["cuda:1"])  # a specific GPU
    select_devices("cpu")       # force the CPU
 
-Planned command line
---------------------
+Command line
+------------
+
+Available now (see :doc:`input_output`):
 
 .. code-block:: bash
 
-   rans-warp mesh-info grid.cgns        # summary of zones, element types, boundary families
+   rans-warp mesh-info grid.cgns        # sizes, markers, orientation and boundary checks
+   rans-warp convert grid.su2 grid.cgns # convert between CGNS, SU2 and VTK
+   rans-warp devices                    # list Warp devices
+
+Planned:
+
+.. code-block:: bash
+
    rans-warp run case.toml              # run a case
 
 Planned case file

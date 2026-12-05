@@ -19,6 +19,9 @@ Devices and runtime (M0)
 * On macOS Warp is CPU-only, with a single ``"cpu"`` device: ``"cpu:1"``
   does not exist and stream APIs raise on the CPU. Several partitions are
   therefore mapped onto the same device to test multi-device logic.
+* Messages (start-up banner, "Module ... load" timings) are controlled by
+  ``wp.config.log_level`` (``wp.LOG_WARNING`` silences them); the older
+  ``wp.config.quiet`` flag no longer has any effect in 1.19.
 * Warp 1.19 has no predefined length-6 vector or 6x6 matrix: they are built
   with ``wp.types.vector(length=6, dtype=wp.float64)`` and
   ``wp.types.matrix(shape=(6, 6), dtype=wp.float64)``
@@ -92,6 +95,40 @@ Multi-GPU
 GPUs run one after another. It is a reference for ``wp.copy`` between
 devices, ``wp.ScopedDevice``, ``wp.ScopedStream``, ``wp.wait_stream`` and
 ``wp.ScopedMempool``, not a design to copy.
+
+Mesh geometry and sparsity (M1)
+-------------------------------
+
+* **Element kernels are table driven**: shape-function values and reference
+  gradients at the quadrature points of each cell type are uploaded once per
+  device (:func:`rans_warp.mesh.geometry.device_reference`); one kernel with
+  dynamic loops over nodes and quadrature points serves all cell types.
+  ``wp.mat33d``, ``wp.outer``, ``wp.determinant`` and ``wp.inverse`` cover
+  the 3x3 Jacobian algebra in double precision.
+* ``warp.sparse.bsr_set_from_triplets`` with ``values=None`` and
+  ``prune_numerical_zeros=False`` builds a **compact** pattern (no
+  ``row_counts``) whose columns are **strictly sorted within each row**
+  (checked experimentally, and tested). This allows a binary search to find
+  each element slot's block (:func:`rans_warp.mesh.connectivity.find_block`).
+* ``BsrTripletMap`` + ``bsr_set_from_mapped_values`` were considered for
+  Jacobian refills but not used: they need a value array with one entry per
+  triplet (cell x local row x local column). For 6x6 float64 blocks on
+  hexahedra this is 18 KB per cell, more than the matrix itself. Our own
+  element-to-block map (one ``int32`` per slot) lets element kernels add into
+  ``matrix.values`` directly.
+* ``bsr_copy(..., block_shape=...)`` reinterprets the scalar layout instead
+  of keeping the block structure, so a 6x6 matrix with an existing pattern is
+  created by calling ``bsr_set_from_triplets`` again with the pattern's
+  (row, column) pairs (:meth:`rans_warp.mesh.connectivity.SparsityPattern.make_matrix`).
+* ``warp.fem`` cross-checks (tests): ``Tetmesh``/``Hexmesh`` volumes and
+  boundary areas (``fem.integrate`` over ``Cells``/``BoundarySides``) and
+  ``boundary_side_count`` agree with our kernels. Notes: ``warp.fem``
+  integrates :math:`|\det J|`, so it does not detect inverted cells, and
+  integrands must be defined in a source file (``inspect.getsource``).
+* Mesh topology (exterior faces, boundary matching) uses NumPy sorting on the
+  host; ``warp.utils`` (``radix_sort_pairs``, ``runlength_encode``,
+  ``array_scan``) can move this to the device later if host time becomes a
+  bottleneck (currently about 1 s per million cells).
 
 Wall distance (to survey in M6)
 -------------------------------

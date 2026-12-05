@@ -13,11 +13,20 @@ yet; the milestone that adds them is given in brackets.
      runtime.py            Warp initialization, device selection, peer access
      types.py              vec6d / mat66d types, variable layout
      config/               case file (TOML) -> dataclasses              (planned, M3)
-     io/cgns/              CGNS/HDF5 reader, ADF conversion             (planned, M1)
-     io/pyvista_writer.py  VTK output through PyVista                   (planned, M1)
-     mesh/                 mixed-element mesh, reference elements,
-                           geometry, connectivity, partitioning,
-                           wall distance, lines                         (planned, M1/M4/M6/M7)
+     cli.py                rans-warp command (mesh-info, convert, devices)
+     io/cgns/              CGNS/HDF5 reader and writer, ADF detection/conversion
+     io/su2.py             SU2 native mesh reader/writer
+     io/pyvista_io.py      PyVista/VTK output (.vtu, .vtp, .pvd)
+     io/mesh_io.py         read_mesh / write_mesh / inspect_mesh
+     mesh/elements.py      cell/face types, node ordering, local faces
+     mesh/reference.py     P1 shape functions and quadrature rules
+     mesh/mesh.py          UnstructuredMesh (host) and DeviceMesh
+     mesh/geometry.py      Jacobians, volumes, nodal volumes, gradients (Warp kernels)
+     mesh/topology.py      exterior faces, boundary checks and orientation
+     mesh/connectivity.py  Jacobian sparsity pattern, element-to-block map
+     mesh/merge.py         multi-zone merging
+     mesh/generators.py    analytic test meshes (all cell types, mixed)
+     mesh/                 partitioning, wall distance, lines            (planned, M4/M6/M7)
      physics/              gas model, inviscid/viscous fluxes, SA-neg   (planned, M3/M5/M6)
      discretization/       residual and Jacobian kernels, SUPG tau,
                            shock capturing, boundary conditions         (planned, M2/M3)

@@ -2,7 +2,7 @@
 
 ## Context
 
-Goal: a new compressible RANS/URANS CFD code in Python on NVIDIA Warp (`warp.fem` + raw `wp.kernel`s), single-node multi-GPU, reading CGNS (HDF5 natively, ADF via conversion), writing PyVista output, able to run **DPW-8** (CRM wing-body, Re sweep + shock buffet URANS) and **HLPW-6** (CRM-HL high lift).
+Goal: a new compressible RANS/URANS CFD code in Python on NVIDIA Warp (`warp.fem` + raw `wp.kernel`s), single-node multi-GPU, reading CGNS (HDF5 natively, ADF via conversion) and SU2 (native ASCII `.su2`) meshes, writing PyVista output, able to run **DPW-8** (CRM wing-body, Re sweep + shock buffet URANS) and **HLPW-6** (CRM-HL high lift).
 Numerics (FUN3D-SFE–like): NCFE P1 continuous Galerkin + SUPG + shock capturing on mixed meshes (tet/pyr/prism/hex), SA-neg + RC + QCR2000 + compressibility correction, PTC Newton–Krylov (GMRES; block ILU / line-implicit preconditioners), BDF2 for unsteady.
 Ground rules from the user: examine warp/warp.fem before every feature; ask when in doubt; every implementation gets tests; HTML docs (user manual, theory manual, full API reference) from day one. Always use the `pyvista` conda env.
 
@@ -52,7 +52,9 @@ rans_warp/
                                    #   GridLocation Vertex|FaceCenter), FamilyName/Family_t, multi-zone merge
                  adf.py            # detect ADF magic bytes -> run `adf2hdf` (or `cgnsconvert`) to a temp file; clear error if missing
                  element_codes.py
-      pyvista_writer.py            # VTK_TETRA/PYRAMID/WEDGE/HEXAHEDRON volume .vtu, wall surface .vtp, .pvd time series; CGNS->VTK node reorder
+      su2.py                       # SU2 native ASCII mesh reader/writer (NDIME/NELEM/NPOIN/NMARK, VTK type ids, multi-zone NZONE/IZONE)
+      mesh_io.py                   # read_mesh(): format dispatch by extension / file signature (CGNS-HDF5, CGNS-ADF, SU2)
+      pyvista_writer.py            # VTK_TETRA/PYRAMID/WEDGE/HEXAHEDRON volume .vtu, wall surface .vtp, .pvd time series (CGNS order == VTK order, verified)
       restart.py                   # HDF5 restart (solution, iteration, time levels n, n-1 for BDF2)
     mesh/
       reference_elements.py        # P1 shape functions & gradients + quadrature per type (tet 4-pt, pyramid Duffy/collapsed-hex rule
@@ -115,7 +117,7 @@ rans_warp/
 | # | Milestone | Main content | Key tests |
 |---|---|---|---|
 | M0 | Foundation | git init, pyproject, src layout, pytest config + markers, Sphinx skeleton (pydata or furo theme, autodoc, napoleon, mathjax, viewcode, sphinxcontrib-bibtex), `make docs`/`make test` scripts, warp-usage page | package imports; docs build with `-W` |
-| M1 | Mesh & I/O | CGNS/HDF5 reader (all section kinds incl. MIXED, BCs, families, multi-zone), ADF detection + `adf2hdf`, `UnstructuredMesh`, reference elements + quadrature, geometry (volumes, orientation), connectivity/BSR pattern, boundary tagging, PyVista writer, mesh generators, small CGNS fixtures written by a test helper | shape-function partition of unity & gradient exactness; quadrature exactness per type; volumes sum = analytic; CGNS round-trip of a mixed mesh; VTK cell volumes > 0 after reorder; BC face counts |
+| M1 | Mesh & I/O | CGNS/HDF5 reader (all section kinds incl. MIXED, BCs, families, multi-zone), ADF detection + `adf2hdf`, **SU2 ASCII reader/writer (added on user request)**, minimal CGNS/HDF5 writer (fixtures, SU2→CGNS conversion), `mesh-info`/`convert` CLI, `UnstructuredMesh`, reference elements + quadrature, geometry (volumes, orientation), connectivity/BSR pattern, boundary tagging, PyVista writer, mesh generators, small CGNS fixtures written by a test helper | shape-function partition of unity & gradient exactness; quadrature exactness per type; volumes sum = analytic; CGNS and SU2 round-trips of a mixed mesh; same mesh read from CGNS and SU2 is identical; VTK cell volumes > 0 after reorder; BC face counts |
 | M2 | Scalar SUPG prototype | Linear advection–diffusion SUPG with raw kernels on mixed meshes; mapped BSR assembly; GMRES + block Jacobi; **cross-check against an identical warp.fem integrand on pure Tetmesh/Hexmesh** | matrix equality vs warp.fem (tet & hex); MMS O(h²) on tet/prism/pyr/hex/mixed |
 | M3 | Euler SUPG + PTC Newton | Inviscid flux/Jacobian, τ matrix, weak farfield/slip/symmetry BCs, shock capturing, hand Jacobian (frozen τ/ν_sc), PTC with SER CFL + line search, JFNK option | Jacobian vs FD (per element & global); freestream preservation; MMS O(h²); supersonic wedge oblique shock vs analytic; subsonic bump entropy convergence; ONERA M6 inviscid |
 | M4 | Preconditioners | Block ILU(0) (level scheduling; Chow–Patel iterative variant for GPU), line construction + line-implicit block-Thomas | ILU exact on block-tridiagonal; line solve exact on 1-D chains; GMRES iteration counts vs block Jacobi |
@@ -142,6 +144,10 @@ rans_warp/
 - `pytest -m "gpu or multigpu"` on the AWS machine.
 - `sphinx-build -W -b html docs docs/_build/html`: the docs build with no warnings, and the API pages cover every public class/function.
 - Order-of-accuracy scripts (MMS) produce a convergence table + plot, embedded in `docs/verification/`.
+
+## Change log
+- 2026-12-05: M0 done. SU2 native mesh format added to M1 scope (user request).
+- 2026-12-05: M1 done (mesh, CGNS/SU2/VTK I/O, geometry, sparsity, CLI). Element-to-block map via binary search instead of warp's BsrTripletMap (memory).
 
 ## Open decisions to confirm at M0 (defaults in parentheses)
 - Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).

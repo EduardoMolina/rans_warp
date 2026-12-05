@@ -6,6 +6,7 @@ import inspect
 import pkgutil
 
 import pytest
+from warp._src.context import Function as WarpFunction
 
 import rans_warp
 
@@ -19,12 +20,13 @@ def _public_modules():
 
 
 def _public_members(module):
-    """Public functions/classes defined in ``module`` itself."""
+    """Public functions, classes and ``@wp.func`` device functions defined in ``module`` itself."""
     for name, obj in vars(module).items():
         if name.startswith("_"):
             continue
-        if (inspect.isfunction(obj) or inspect.isclass(obj)) and obj.__module__ == module.__name__:
-            yield name, obj
+        is_api = inspect.isfunction(obj) or inspect.isclass(obj) or isinstance(obj, WarpFunction)
+        if is_api and getattr(obj, "__module__", None) == module.__name__:
+            yield name, (obj.func if isinstance(obj, WarpFunction) else obj)
 
 
 @pytest.mark.parametrize("modname", _public_modules())

@@ -22,14 +22,15 @@ repository root; this page tracks status.
    * - M1
      - Mesh and I/O
      - CGNS/HDF5 reader (mixed sections, BCs, families), ADF conversion,
-       mixed-element mesh, reference elements and quadrature, geometry,
-       connectivity and BSR pattern, PyVista writer, test mesh generators
-     - Next
+       SU2 native mesh reader/writer, mixed-element mesh, reference elements and quadrature, geometry,
+       connectivity and BSR pattern, PyVista writer, test mesh generators,
+       ``rans-warp`` command (mesh-info, convert)
+     - **Done**
    * - M2
      - Scalar SUPG prototype
      - Advection-diffusion SUPG on mixed meshes with raw kernels, mapped BSR
        assembly, GMRES; cross-check with ``warp.fem``; MMS order 2
-     - Planned
+     - Next
    * - M3
      - Euler + PTC Newton
      - Inviscid fluxes, :math:`\tau`, weak BCs, shock capturing, hand Jacobian,

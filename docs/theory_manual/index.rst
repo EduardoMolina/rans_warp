@@ -15,6 +15,7 @@ The formulation follows the stabilized finite-element approach of
    :maxdepth: 2
 
    governing_equations
+   elements
    turbulence_model
    spatial_discretization
    temporal_nonlinear

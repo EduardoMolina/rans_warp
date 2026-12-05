@@ -25,6 +25,9 @@ docs = [
 ]
 partition = ["pymetis"]
 
+[project.scripts]
+rans-warp = "rans_warp.cli:main"
+
 [tool.setuptools.dynamic]
 version = { attr = "rans_warp.__version__" }
 

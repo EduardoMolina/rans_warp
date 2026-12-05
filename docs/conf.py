@@ -8,7 +8,7 @@ import warp as wp
 
 sys.path.insert(0, os.path.abspath("../src"))
 
-wp.config.quiet = True
+wp.config.log_level = wp.LOG_WARNING
 
 import rans_warp  # noqa: E402
 
@@ -40,6 +40,9 @@ autodoc_default_options = {
     "undoc-members": True,
     "show-inheritance": True,
     "member-order": "bysource",
+    # Document each object only in the module that defines it (package
+    # __init__ files re-export names through __all__).
+    "ignore-module-all": True,
 }
 autodoc_typehints = "description"
 autodoc_typehints_format = "short"
@@ -84,3 +87,34 @@ html_theme_options = {
     "navbar_align": "left",
     "secondary_sidebar_items": ["page-toc", "sourcelink"],
 }
+
+
+# -- Warp functions in the API reference ---------------------------------------
+# ``@wp.func`` objects are warp Function instances, which autodoc does not
+# recognize as functions. Document them through the wrapped Python function.
+# Custom documenters need Sphinx's class-based autodoc (Sphinx >= 9).
+autodoc_use_legacy_class_based = True
+from sphinx.ext.autodoc import FunctionDocumenter  # noqa: E402
+from warp._src.context import Function as _WarpFunction  # noqa: E402
+
+
+class WarpFunctionDocumenter(FunctionDocumenter):
+    """Autodoc documenter for ``@wp.func`` device functions."""
+
+    objtype = "warpfunction"
+    directivetype = "function"
+    priority = FunctionDocumenter.priority + 10
+
+    @classmethod
+    def can_document_member(cls, member, membername, isattr, parent):
+        return isinstance(member, _WarpFunction)
+
+    def import_object(self, raiseerror=False):
+        ok = super().import_object(raiseerror)
+        if ok and isinstance(self.object, _WarpFunction):
+            self.object = self.object.func
+        return ok
+
+
+def setup(app):
+    app.add_autodocumenter(WarpFunctionDocumenter)

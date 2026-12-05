@@ -45,9 +45,15 @@ def initialize(quiet: bool = True) -> None:
     ----------
     quiet : bool, optional
         If ``True`` (default), suppress Warp's start-up banner and
-        kernel-compilation messages by setting ``warp.config.quiet``.
+        module-load messages by raising ``warp.config.log_level`` to
+        ``warp.LOG_WARNING``; if ``False``, use Warp's default (``LOG_INFO``).
+
+    Notes
+    -----
+    Warp 1.19 controls its messages with ``warp.config.log_level``; the
+    older ``warp.config.quiet`` flag no longer has any effect.
     """
-    wp.config.quiet = quiet
+    wp.config.log_level = wp.LOG_WARNING if quiet else wp.LOG_INFO
     wp.init()
 
 

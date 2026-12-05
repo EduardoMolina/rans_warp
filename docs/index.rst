@@ -27,7 +27,7 @@ one or more GPUs.
    * - Linear solver
      - Preconditioned GMRES (block Jacobi, block ILU, line-implicit)
    * - Input / output
-     - CGNS grids (HDF5; ADF via conversion) / PyVista (VTK) files
+     - CGNS grids (HDF5; ADF via conversion) or SU2 meshes / PyVista (VTK) files
 
 Target applications are the 8th AIAA Drag Prediction Workshop (DPW-8) and the
 6th AIAA High Lift Prediction Workshop (HLPW-6).
