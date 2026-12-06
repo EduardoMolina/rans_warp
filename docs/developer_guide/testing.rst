@@ -33,7 +33,7 @@ Fixtures
    Parametrized over the CPU and every CUDA device present, so kernel tests
    run on every available device.
 ``cpu_device``
-   The Warp CPU device.
+   The Warp CPU device, or the device named by ``RANS_WARP_TEST_DEVICE``.
 
 Kinds of tests
 --------------
@@ -74,3 +74,34 @@ GPU machines
 The development machine (macOS) runs Warp on the CPU only. GPU and multi-GPU
 tests run on a separate Linux GPU machine (AWS) with the same command; tests
 marked ``gpu``/``multigpu`` then execute instead of being skipped.
+
+Most discretization and solver tests use the ``cpu_device`` fixture. Set
+``RANS_WARP_TEST_DEVICE`` to run them on a GPU instead:
+
+.. code-block:: bash
+
+   RANS_WARP_TEST_DEVICE=cuda:0 python -m pytest -m "not slow"
+
+``scripts/gpu_check.py`` compares a GPU with the CPU device and times it. It
+writes ``results/gpu_check/gpu_check.json``; every item records its own
+error, so one failure does not stop the run. Its stages (``--stages``):
+
+* ``info`` and ``bench``: Warp, CUDA and device properties; FP64 and FP32
+  throughput and memory bandwidth (the FP64/FP32 ratio is 1/64 on an L40S).
+* ``consistency``: coefficients, residual, Jacobian, time scale and wall
+  distance of every discretization (both variable sets, both shock-capturing
+  methods, every cell type) against the CPU, and the run-to-run spread of
+  the atomic sums on the GPU.
+* ``linalg``: setup time, GMRES iterations and time of every preconditioner
+  on one RANS Newton system.
+* ``ptc``: complete Euler and RANS manufactured-solution solves on both
+  devices.
+* ``cases``: the DPW-8 OAT15A (Levels 1-3) and W1 cases on the GPU, with the
+  time per phase (coefficients, residual, Jacobian, preconditioner setup,
+  GMRES) and the force coefficients against the CPU reference values
+  (``--cpu-baseline`` repeats them on the CPU). The grids are not in git.
+
+.. code-block:: bash
+
+   python scripts/gpu_check.py --quick --stages info,bench,consistency   # minutes
+   python scripts/gpu_check.py                                            # everything

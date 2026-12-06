@@ -4,7 +4,12 @@
 * Skips tests marked ``gpu`` when no CUDA device exists, and tests marked
   ``multigpu`` when fewer than two CUDA devices exist, so the same suite runs
   on a CPU-only laptop and on a multi-GPU node.
+* ``RANS_WARP_TEST_DEVICE`` (e.g. ``cuda:0``) redirects the ``cpu_device``
+  fixture, used by most discretization and solver tests, to that device, so
+  the whole suite can be run on a GPU.
 """
+
+import os
 
 import pytest
 import warp as wp
@@ -28,8 +33,8 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture(scope="session")
 def cpu_device():
-    """The Warp CPU device."""
-    return wp.get_device("cpu")
+    """The Warp CPU device, or ``$RANS_WARP_TEST_DEVICE`` when set."""
+    return wp.get_device(os.environ.get("RANS_WARP_TEST_DEVICE") or "cpu")
 
 
 @pytest.fixture(scope="session", params=["cpu"] + [d.alias for d in wp.get_cuda_devices()])
