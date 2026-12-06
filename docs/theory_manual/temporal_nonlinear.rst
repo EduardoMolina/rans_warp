@@ -105,6 +105,33 @@ value at every node. The step is then accepted if the new state is physical
 :attr:`~rans_warp.solver.ptc.PTCSettings.max_backtracks` times, after which the
 step is rejected.
 
+Turbulence scaling
+^^^^^^^^^^^^^^^^^^
+
+Every decision above uses the :math:`L_2` norm of the residual over all
+equations. In RANS runs the turbulence equation can dominate that norm (on
+the OAT15A Level-3 grid its rows at the far-field nodes did, see
+:doc:`../verification/index`). Following FUN3D's stabilized finite
+elements :cite:p:`anderson2018`, the turbulence unknown can be scaled,
+:math:`\tilde\nu = C\eta` (:math:`\rho\tilde\nu = C\eta` with conservative
+unknowns), and its residual divided by :math:`C`
+(:attr:`~rans_warp.solver.ptc.PTCSettings.turbulence_scale`; FUN3D uses
+100–1000). With :math:`D = \operatorname{diag}(1, 1, 1, 1, 1, C)` per node,
+each step solves
+
+.. math::
+
+   D^{-1} \Big(\frac{V}{\sigma\Delta t} M + J\Big) D\ \delta\hat X = -D^{-1} R,
+   \qquad \delta X = D\,\delta\hat X.
+
+This similarity transform leaves the exact Newton step unchanged, and block
+ILU(0) commutes with it. What changes is every norm: the CFL control, the
+line search, the convergence test and the GMRES tolerance weight the
+turbulence residual by :math:`1/C`, and the reported residuals are the
+scaled norms. In the matrix, the coupling of the turbulence equation to the
+mean flow (row 6, columns 1–5) shrinks by :math:`C` and the reverse coupling
+grows by :math:`C` (still small).
+
 Jacobian: assembled and Jacobian-free
 -------------------------------------
 

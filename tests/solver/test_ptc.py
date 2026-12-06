@@ -188,3 +188,36 @@ def test_ptc_primitive_limiter(cpu_device):
                     PTCSettings(cfl_initial=1e4, max_change=0.1, max_iterations=80))
     assert res.converged
     assert any(h.relaxation < 1.0 for h in res.history)
+
+
+@pytest.mark.parametrize("jfnk", [False, True])
+def test_turbulence_scaling_keeps_the_newton_step(jfnk, cpu_device):
+    """D^{-1} J D dX = -D^{-1} R gives the same Newton update when solved accurately."""
+    disc, _ = _mms_problem("mixed", 3, cpu_device)
+    U0 = disc.freestream_state()
+    # finite-difference Jacobian-vector products are accurate to about 1e-8
+    st = dict(max_iterations=1, linear_tol=1e-6 if jfnk else 1e-12, linear_maxiter=500, rel_tol=1e-30, abs_tol=0.0,
+              jfnk=jfnk, jfnk_below=10.0)
+    a = solve_ptc(disc, U0, PTCSettings(**st))
+    b = solve_ptc(disc, U0, PTCSettings(turbulence_scale=1000.0, **st))
+    assert a.history[0].relaxation == b.history[0].relaxation > 0
+    assert a.history[0].operator == b.history[0].operator == ("jfnk" if jfnk else "assembled")
+    dA = a.U.numpy() - U0.numpy()
+    dB = b.U.numpy() - U0.numpy()
+    assert np.abs(dA[:, 5]).max() > 0
+    np.testing.assert_allclose(dB, dA, atol=(1e-6 if jfnk else 1e-10) * np.abs(dA).max())
+    # residuals are reported in the scaled norm
+    R = disc.residual(U0).numpy()
+    np.testing.assert_allclose(a.initial_residual, np.linalg.norm(R), rtol=1e-12)
+    R[:, 5] /= 1000.0
+    np.testing.assert_allclose(b.initial_residual, np.linalg.norm(R), rtol=1e-12)
+
+
+def test_turbulence_scaling_converges_to_the_same_solution(cpu_device):
+    disc, _ = _mms_problem("tet", 3, cpu_device)
+    a = solve_ptc(disc, disc.freestream_state(), PTCSettings(rel_tol=1e-10))
+    b = solve_ptc(disc, disc.freestream_state(), PTCSettings(rel_tol=1e-10, turbulence_scale=100.0))
+    assert a.converged and b.converged
+    np.testing.assert_allclose(b.U.numpy(), a.U.numpy(), atol=1e-8)
+    with pytest.raises(ValueError, match="turbulence_scale"):
+        PTCSettings(turbulence_scale=0.0)

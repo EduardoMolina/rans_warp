@@ -54,8 +54,9 @@ repository root; this page tracks status.
      - Wall distance, SA-neg, RC, QCR2000, CC; TMR verification
      - In progress: wall distance, SA-neg with hand Jacobian, forces, ADF
        reader, MMS and TMR flat plate done; pressure-primitive unknowns
-       converge DPW-8 OAT15A Level 1; OAT15A Level 3, W1 and shock capturing
-       in RANS open (see Known risks); RC, QCR2000, CC to do
+       converge DPW-8 OAT15A Level 1; turbulence scaling and Larsson shock
+       capturing added; OAT15A Level 3, W1 and shock-capturing convergence
+       open (see Known risks); RC, QCR2000, CC to do
    * - M7
      - Multi-GPU
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS
@@ -85,16 +86,15 @@ Known risks
   iterative ILU are the GPU-friendly substitutes and their quality must be
   measured.
 * **Shock capturing in viscous layers**: the YZ\ :math:`\beta` length scale
-  follows the density gradient and stalls the nonlinear solver in a low-Mach
-  boundary layer, so subsonic viscous runs turn it off. Transonic RANS cases
-  (M6, M10) need a sensor that stays quiet in boundary layers. On the OAT15A
-  grid it switches on right after an impulsive start and every step is
-  rejected; started from a solution without it, it nearly doubles the drag
-  (:math:`C_D` 0.0214 to 0.0389) and is largest in the far-field cells
-  (:math:`\nu \propto h^2/\kappa`). Candidates: a pressure-based sensor like
-  the default ``metric_pressure`` smoother of FUN3D's stabilized finite
-  element solver, ramped in after start-up, or a sensor switched off where
-  the wall distance is inside the boundary layer.
+  follows the density gradient, so the viscosity is large in boundary layers
+  (it nearly doubled the OAT15A drag) and in far-field cells. The Larsson
+  dilatation-vorticity sensor of FUN3D's stabilized finite elements
+  (``sc_method = "larsson"``, M6) stays off in boundary layers and removes
+  the shock oscillations on OAT15A Level 3, but the nonlinear solver stalls
+  at 0.4 of the initial residual with it, and it switches on in large cells
+  of smooth compression (coarse grids). To try: Jacobian-free steps while
+  the switch moves (its viscosity is frozen in the assembled Jacobian), the
+  CFL-ramped start-up smoothing of :cite:t:`anderson2018`, and finer grids.
 * **Wall-node density** (found on DPW-8 OAT15A and W1, M6): with conservative
   unknowns and :math:`\rho\mathbf u = 0` imposed at no-slip nodes, the
   density of a wall node enters neither the Galerkin mass flux nor the wall
@@ -105,12 +105,14 @@ Known risks
   OAT15A Level-1 case converges with the wall at the recovery temperature.
   On the W1 wing the wall cools to :math:`T_w = 0.52` during the first
   steps and then recovers; a full W1 run is pending.
-* **Turbulence model on coarse transonic grids**: on OAT15A Level 3 the
-  residual grows while lift builds up and stalls about 30 times above its
-  initial value; :math:`\tilde\nu` reaches :math:`-67` above the near wake
-  and the update limiter acts at the stagnation and trailing-edge nodes.
-  The global norm is dominated by the far-field cells (not scaled by
-  volume), so a volume-scaled monitor would show the near field better.
+* **Turbulence equation convergence** (OAT15A Level 3): without scaling,
+  the turbulence rows of the large far-field cells dominated the residual
+  norm and the run stalled 30 times above its initial residual. A
+  turbulence scale of 1000 (:attr:`~rans_warp.solver.ptc.PTCSettings.turbulence_scale`)
+  removes the stall (mean flow 2.5 orders down, forces steady), but the
+  turbulence residual still converges slowly and ILU(0) reaches the GMRES
+  iteration limit at CFL :math:`\approx 3000`; a stronger preconditioner
+  (ILU(k), as FUN3D uses ILU(2)) may be needed.
 * **SUPG on coarse boundary layers**: in wall cells whose wall-normal spacing
   grows by a factor of 1.5–2, the SUPG term is as large as the Galerkin
   viscous term and cancels it, because the reconstructed viscous divergence

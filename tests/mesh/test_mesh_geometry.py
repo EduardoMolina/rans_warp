@@ -7,7 +7,7 @@ import warp as wp
 from rans_warp.mesh.elements import CELL_INFO, CellType, FaceType
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.geometry import (
-    boundary_face_area_vectors, cell_volumes, cell_volumes_numpy, device_reference, fix_orientation,
+    boundary_face_area_vectors, cell_volume_to_surface, cell_volumes, cell_volumes_numpy, device_reference, fix_orientation,
     nodal_volumes, quadrature_gradients, quadrature_points,
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
@@ -134,3 +134,24 @@ def test_device_reference_center_gradients(ct, device):
     assert ref.dN_center.shape == (1, CELL_INFO[ct].n_nodes, 3)
     np.testing.assert_allclose(ref.dN_center.numpy(), expected, atol=1e-15)
     np.testing.assert_allclose(ref.N_center.numpy(), shape_functions(ct, REFERENCE_CENTROID[ct][None, :]), atol=1e-15)
+
+
+def test_cell_volume_to_surface():
+    """V/S: h/6 for a cube of side h, h/(6 sqrt 6) for a regular tetrahedron; invariant to translation."""
+    m = box_mesh("hex", 4, lengths=(2.0, 2.0, 2.0), origin=(3.0, -1.0, 7.0))
+    np.testing.assert_allclose(cell_volume_to_surface(m.coords, m.cells[CellType.HEX], CellType.HEX), 0.5 / 6, rtol=1e-12)
+    h = 0.3
+    tet = h * np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]) / np.sqrt(8.0)  # edge h
+    conn = np.array([[0, 1, 2, 3]])
+    if cell_volumes_numpy(tet, conn, CellType.TET)[0][0] < 0:
+        conn = conn[:, [0, 2, 1, 3]]
+    np.testing.assert_allclose(cell_volume_to_surface(tet, conn, CellType.TET), h / (6 * np.sqrt(6.0)), rtol=1e-12)
+    # an affine prism: compare with the exact volume and face areas
+    A = np.diag([2.0, 1.0, 0.5])
+    one = _single_cell(CellType.PRISM, A, np.zeros(3))
+    x = one.coords
+    tri = 0.5 * np.linalg.norm(np.cross(x[1] - x[0], x[2] - x[0]))
+    quads = [np.linalg.norm(x[b] - x[a]) * np.linalg.norm(x[3] - x[0]) for a, b in ((0, 1), (1, 2), (2, 0))]
+    expected = tri * np.linalg.norm(x[3] - x[0]) / (2 * tri + sum(quads))
+    np.testing.assert_allclose(cell_volume_to_surface(x, one.cells[CellType.PRISM], CellType.PRISM), expected,
+                               rtol=1e-12)

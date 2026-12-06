@@ -37,7 +37,7 @@ moment_center = [6.0726, 0.0, 0.0]
 
 [discretization]
 variables = "primitive"                # (p, u, T, nu_tilde): the wall density is well determined
-shock_capturing = false                # the YZbeta viscosity is not small in boundary layers (M6 finding)
+shock_capturing = false                # sc_method = "larsson" removes the shock oscillations but stalls (M6)
 viscous_strong_residual = true
 
 [solver]
@@ -47,6 +47,7 @@ cfl_initial = 10.0
 cfl_growth_min = 1.2
 cfl_floor_above = 1e-8
 preconditioner = "ilu0"
+turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no longer dominates the norms
 
 [output]
 directory = "output"

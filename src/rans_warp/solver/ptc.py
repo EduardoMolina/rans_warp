@@ -55,6 +55,17 @@ pseudo-time term is :math:`V_i/(\\sigma\\Delta t_i)\\, M(Q_i)\\,\\delta Q_i`
 with :math:`M = \\partial U/\\partial Q` (``disc.time_matrix``), so that the
 step sizes mean the same as with conservative unknowns; the update limiter and
 the admissibility test act on :math:`p` and :math:`T` directly.
+
+With :attr:`PTCSettings.turbulence_scale` :math:`C \\ne 1` the turbulence
+unknown is replaced by :math:`\\eta = \\tilde\\nu/C` (:math:`\\rho\\tilde\\nu/C`
+with conservative unknowns) and its residual is divided by :math:`C`, as in
+FUN3D's stabilized finite elements :cite:p:`anderson2018`: the Newton system
+becomes :math:`D^{-1} J D\\,\\delta\\hat X = -D^{-1}R` with
+:math:`D = \\operatorname{diag}(1, 1, 1, 1, 1, C)`. With an exact linear solve
+the Newton direction is unchanged (and block ILU(0) is invariant under this
+scaling), but every residual norm (CFL control, line search, convergence
+test, GMRES tolerance) weights the turbulence equation by :math:`1/C`, and
+the reported residuals are these scaled norms.
 """
 
 from __future__ import annotations
@@ -133,6 +144,10 @@ class PTCSettings:
         residual has dropped below ``jfnk_below`` times the initial one.
     jfnk_below : float
         Relative residual at which JFNK takes over from the assembled Jacobian.
+    turbulence_scale : float
+        Scale :math:`C` of the turbulence unknown, :math:`\\tilde\\nu = C\\eta`;
+        the turbulence residual counts :math:`1/C` times in every norm
+        (FUN3D uses 100 to 1000 for RANS). ``1`` leaves the system unscaled.
     verbose : bool
         Print one line per step.
     """
@@ -162,11 +177,14 @@ class PTCSettings:
     line_sweeps: int = 1
     jfnk: bool = True
     jfnk_below: float = 1.0e-3
+    turbulence_scale: float = 1.0
     verbose: bool = False
 
     def __post_init__(self):
         if self.preconditioner not in PRECONDITIONERS:
             raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(PRECONDITIONERS)}")
+        if not self.turbulence_scale > 0:
+            raise ValueError("turbulence_scale must be positive")
 
 
 @dataclass
@@ -341,8 +359,52 @@ def _scaled_sum_kernel(a: wp.array(dtype=vec6d), b: wp.array(dtype=vec6d), alpha
     out[i] = alpha * a[i] + beta * b[i]
 
 
+@wp.kernel
+def _cw_scale_kernel(x: wp.array(dtype=vec6d), s: vec6d, out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = wp.cw_mul(s, x[i])
+
+
+@wp.kernel
+def _similarity_scale_kernel(values: wp.array(dtype=mat66d), d: vec6d):
+    """B <- D^{-1} B D for every block."""
+    k = wp.tid()
+    B = values[k]
+    for r in range(6):
+        for c in range(6):
+            B[r, c] = B[r, c] * d[c] / d[r]
+    values[k] = B
+
+
 def _norm(R: wp.array) -> float:
     return math.sqrt(float(array_inner(R, R)))
+
+
+class _Scaling:
+    """Diagonal scaling :math:`D = \\operatorname{diag}(1, 1, 1, 1, 1, C)` of the turbulence unknown."""
+
+    def __init__(self, scale: float, n: int, dev):
+        self.active = scale != 1.0
+        self.d = vec6d(1.0, 1.0, 1.0, 1.0, 1.0, scale)
+        self.w = vec6d(1.0, 1.0, 1.0, 1.0, 1.0, 1.0 / scale)
+        self.n = n
+        self.dev = dev
+        self._tmp = wp.empty(n, dtype=vec6d, device=dev) if self.active else None
+
+    def apply(self, x: wp.array, s: vec6d, out: wp.array) -> wp.array:
+        wp.launch(_cw_scale_kernel, dim=self.n, inputs=[x, s], outputs=[out], device=self.dev)
+        return out
+
+    def norm(self, R: wp.array) -> float:
+        """Norm of :math:`D^{-1}R`."""
+        if not self.active:
+            return _norm(R)
+        return _norm(self.apply(R, self.w, self._tmp))
+
+    def matrix(self, A) -> None:
+        """:math:`A \\leftarrow D^{-1} A D` in place."""
+        if self.active:
+            wp.launch(_similarity_scale_kernel, dim=A.values.shape[0], inputs=[A.values, self.d], device=self.dev)
 
 
 # ----------------------------------------------------------------------------
@@ -427,9 +489,10 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                              coords=disc.mesh.coords if st.preconditioner.startswith("line") else None,
                              line_aspect=st.line_aspect, line_sweeps=st.line_sweeps)
 
+    scaling = _Scaling(st.turbulence_scale, n, dev)
     coeffs = disc.coefficients(U)
     disc.residual(U, coeffs, out=R)
-    r = _norm(R)
+    r = scaling.norm(R)
     result = PTCResult(U, False, r)
     target = max(st.rel_tol * r, st.abs_tol)
     cfl = st.cfl_initial
@@ -455,8 +518,11 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         else:  # no pseudo-time term in equations replaced by strong boundary conditions
             wp.launch(_add_pseudo_time_masked_kernel, dim=n,
                       inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask], outputs=[A.values], device=dev)
+        scaling.matrix(A)
         wp.launch(_scaled_sum_kernel, dim=n, inputs=[R, R, wp.float64(-1.0), wp.float64(0.0)], outputs=[rhs],
                   device=dev)
+        if scaling.active:
+            scaling.apply(rhs, scaling.w, rhs)
         dU.zero_()
         M = precond.update(A)
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
@@ -465,7 +531,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
-                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev, mask, Tm)
+                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev, mask, Tm, scaling)
                 dU.zero_()
                 _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
@@ -475,7 +541,10 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 dU.zero_()
                 _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
-            accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs)
+            if scaling.active:  # back to the unscaled unknowns: dU = D dU_hat
+                scaling.apply(dU, scaling.d, dU)
+            accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs,
+                                                         scaling.norm)
             if accepted:
                 break
             # a rejected JFNK step is retried with the assembled Jacobian before the CFL number is cut
@@ -511,7 +580,8 @@ def _variable_set(disc) -> int:
     return int(getattr(disc, "variables", "conservative") == "primitive")
 
 
-def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int = 0):
+def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int = 0,
+                 norm=_norm):
     """Limit and backtrack the update; return (accepted, omega, new residual norm, new coefficients)."""
     omega_arr.fill_(1.0)
     wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[omega_arr], device=dev)
@@ -522,7 +592,7 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
         if int(bad.numpy()[0]) == 0:
             coeffs_t = disc.coefficients(Ut)
             disc.residual(Ut, coeffs_t, out=Rt)
-            rt = _norm(Rt)
+            rt = norm(Rt)
             if math.isfinite(rt) and rt <= st.ls_growth * r:
                 return True, omega, rt, coeffs_t
         omega *= 0.5
@@ -530,14 +600,18 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
 
 
 def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev, mask=None,
-                   Tm=None) -> LinearOperator:
-    """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,M v + (R(U + \\epsilon v) - R(U))/\\epsilon`."""
+                   Tm=None, scaling: _Scaling | None = None) -> LinearOperator:
+    """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,M v + (R(U + \\epsilon v) - R(U))/\\epsilon`,
+    or :math:`D^{-1}(\\ldots)(Dv)` with a turbulence scaling."""
     Up = wp.empty_like(U)
     Rp = wp.empty_like(U)
     Jv = wp.empty_like(U)
+    xs = wp.empty_like(U) if scaling is not None and scaling.active else None
     unorm = _norm(U)
 
     def matvec(x, y, z, alpha, beta):
+        if xs is not None:
+            x = scaling.apply(x, scaling.d, xs)
         xn = _norm(x)
         if xn == 0.0:
             Jv.zero_()
@@ -557,6 +631,8 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
         else:
             wp.launch(_pseudo_time_mv_masked_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, x],
                       outputs=[Jv], device=dev)
+        if xs is not None:
+            scaling.apply(Jv, scaling.w, Jv)
         # beta = 0: y is not read (Krylov solvers pass uninitialized buffers, and 0 * nan = nan)
         wp.launch(_scaled_sum_kernel, dim=n,
                   inputs=[Jv, Jv if beta == 0.0 else y, wp.float64(alpha), wp.float64(0.0 if beta == 0.0 else beta)],

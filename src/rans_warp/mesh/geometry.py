@@ -31,6 +31,7 @@ __all__ = [
     "OrientationReport",
     "boundary_face_area_vectors",
     "cell_jacobian",
+    "cell_volume_to_surface",
     "cell_volumes",
     "cell_volumes_numpy",
     "device_face_reference",
@@ -473,6 +474,44 @@ def cell_volumes_numpy(
     J = np.einsum("eai,qaj->eqij", X, ref.dN)
     det = np.linalg.det(J)
     return det @ ref.weights, det.min(axis=1)
+
+
+def cell_volume_to_surface(coords: np.ndarray, conn: np.ndarray, cell_type: CellType, degree: int = 2) -> np.ndarray:
+    """Ratio of cell volume to cell surface area, a cell length scale.
+
+    The surface area sums the magnitudes of the face area vectors
+    (:math:`\\tfrac12 \\mathbf d_1 \\times \\mathbf d_2` with the diagonals of
+    a quadrilateral, the exact vector area of a bilinear face). A cube of side
+    :math:`h` gives :math:`h/6`, a regular tetrahedron of edge :math:`h` gives
+    :math:`h/(6\\sqrt 6)`.
+
+    Parameters
+    ----------
+    coords : numpy.ndarray
+        Node coordinates ``(n_nodes, 3)``.
+    conn : numpy.ndarray
+        Connectivity ``(n_cells, n_nodes_per_cell)``.
+    cell_type : CellType
+        Element type.
+    degree : int, optional
+        Quadrature exactness degree of the volume (default 2).
+
+    Returns
+    -------
+    numpy.ndarray
+        :math:`V_e / S_e`, shape ``(n_cells,)``.
+    """
+    conn = np.asarray(conn)
+    vol = np.abs(cell_volumes_numpy(coords, conn, cell_type, degree)[0])
+    area = np.zeros(len(conn))
+    for ft, nodes in CELL_INFO[cell_type].faces:
+        x = coords[conn[:, list(nodes)]]
+        if ft == FaceType.TRI:
+            a = 0.5 * np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0])
+        else:
+            a = 0.5 * np.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 1])
+        area += np.linalg.norm(a, axis=1)
+    return vol / area
 
 
 @dataclass

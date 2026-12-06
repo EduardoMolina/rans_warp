@@ -160,11 +160,17 @@ unsteady solver; the viscous term is described in :ref:`sec-viscous-terms`.
 
 .. _sec-shock-capturing:
 
-Shock capturing (YZ\ :math:`\beta`)
------------------------------------
+Shock capturing
+---------------
 
-SUPG alone does not keep the solution monotone across shocks. The
-YZ\ :math:`\beta` discontinuity-capturing viscosity of :cite:t:`tezduyar2006`
+SUPG alone does not keep the solution monotone across shocks. Both options
+add an isotropic term :math:`\nu_e\,\nabla\phi_i\cdot\nabla U_h` to every
+equation, with a viscosity :math:`\nu_e` per element chosen by
+:attr:`~rans_warp.discretization.euler.EulerSettings.sc_method`:
+``"yzbeta"`` (default, below) or ``"larsson"``
+(:ref:`sec-larsson-sensor`, for viscous flows).
+
+The YZ\ :math:`\beta` discontinuity-capturing viscosity of :cite:t:`tezduyar2006`
 adds an isotropic diffusion that scales with the local strong residual:
 
 .. math::
@@ -236,6 +242,52 @@ with :math:`\kappa` = :attr:`~rans_warp.discretization.euler.EulerSettings.sc_sm
 :math:`10^{-3}` and :math:`10^{-1}` removes the stall of the bump case. The
 default :math:`10^{-2}` leaves the shock on the supersonic wedge
 practically unchanged (see :doc:`../verification/index`).
+
+.. _sec-larsson-sensor:
+
+Larsson sensor (viscous flows)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+YZ\ :math:`\beta` follows the strong residual and the density gradient, and
+both are large in boundary layers: on the OAT15A airfoil it nearly doubled
+the drag (:doc:`../verification/index`). FUN3D's stabilized finite elements
+:cite:p:`anderson2018` use instead the dilatation-vorticity sensor of
+:cite:t:`larsson2011`, which switches on only in compression that is not
+accompanied by vorticity:
+
+.. math::
+
+   \nu_e = C\,(|\mathbf u| + c)\,h_s\,\psi(\xi;\ 0.05,\ 0.1),
+   \qquad
+   \xi = \frac{\psi(-h_s\nabla\cdot\mathbf u;\ 0,\ 10^{-3})\,(-h_s\nabla\cdot\mathbf u)}
+              {\operatorname{smax}(1.5\,|\boldsymbol\omega|\,h_s,\ 0.05\,c)},
+
+* :math:`h_s = V_e/S_e`, the element volume over its surface area
+  (:func:`~rans_warp.mesh.geometry.cell_volume_to_surface`): the shock is
+  spread over about one element, :math:`h_s\,\Delta u/\nu \approx 1` with the
+  velocity jump approximated by :math:`|\mathbf u| + c`.
+* :math:`\psi(x;\ x_s,\ x_e)` is the smooth ramp, 0 below :math:`x_s`,
+  :math:`(\sin\theta + 1)/2` with
+  :math:`\theta = \tfrac{\pi}{2}(2x - x_s - x_e)/(x_e - x_s)` in between and 1
+  above :math:`x_e`. The inner ramp replaces the sign test on the
+  divergence (velocities in units of :math:`a_\infty`); the outer one keeps the
+  switch off in smooth flow (:math:`\xi < 0.05`), which would otherwise make the
+  scheme first order.
+* :math:`\operatorname{smax}(a, b) = \tfrac12(a + b + \langle a - b\rangle)`
+  with the smoothed absolute value
+  :math:`\langle x\rangle = |x|` for :math:`|x| \ge \epsilon` and
+  :math:`\tfrac12(x^2/\epsilon + \epsilon)` below, :math:`\epsilon = 0.01\,c`.
+  The vorticity term turns the switch off in boundary layers; the
+  :math:`0.05\,c` floor keeps :math:`\xi` bounded in irrotational flow.
+
+The velocity gradient, :math:`|\mathbf u|` and :math:`c` are evaluated at the
+element centroid. Unlike YZ\ :math:`\beta`, :math:`\nu_e` is bounded by the
+element size even in the large far-field elements, and it is zero in
+uniform flow, in expansions and in shear layers. FUN3D applies the
+same viscosity to the gradient of its unknowns
+:math:`(\rho, \mathbf u, T, \tilde\nu)`; here it acts on the conservative
+gradient, like YZ\ :math:`\beta`, so that both options share one term and
+its linearization.
 
 Linearization
 -------------

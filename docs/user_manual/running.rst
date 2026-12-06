@@ -169,6 +169,7 @@ DPW-8 (``cases/Oat15a``; the grid is in millimetres):
    [solver]
    cfl_growth_min = 1.2
    cfl_floor_above = 1e-8
+   turbulence_scale = 1000.0           # nu_tilde = 1000 eta (as in FUN3D)
 
 Sections
 ^^^^^^^^
@@ -214,7 +215,9 @@ Sections
    rest).
 ``[discretization]``
    Any field of :class:`~rans_warp.discretization.euler.EulerSettings`:
-   ``shock_capturing``, ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
+   ``shock_capturing``, ``sc_method`` (``"yzbeta"``, default, or
+   ``"larsson"``, the dilatation-vorticity sensor that stays off in boundary
+   layers), ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
    or omitted for the average), ``sc_smoothing`` (regularization
    :math:`\kappa` of the :math:`\beta = 1` term, default 0.01; 0 for the
    original term), ``entropy_fix``, ``degree``, and for viscous runs
@@ -227,10 +230,12 @@ Sections
    ``"primitive"`` for RANS runs on airfoils and wings: with conservative
    unknowns the density of wall nodes is only weakly determined, and on the
    OAT15A airfoil the wall cooled and a wall node collapsed (see
-   :doc:`../verification/index`). Turn shock capturing off in viscous runs
-   for now: the YZ\ :math:`\beta` viscosity is not small in boundary layers.
-   It can stall the nonlinear solver and, on the OAT15A airfoil, nearly
-   doubled the drag.
+   :doc:`../verification/index`). Do not use the YZ\ :math:`\beta`
+   shock capturing in viscous runs: its viscosity is not small in boundary
+   layers, and on the OAT15A airfoil it nearly doubled the drag. The
+   ``"larsson"`` sensor stays off in boundary layers and removes shock
+   oscillations, but the nonlinear solver does not yet converge with it on
+   the OAT15A grids.
 ``[solver]``
    Any field of :class:`~rans_warp.solver.ptc.PTCSettings`. The ones most often
    changed:
@@ -277,6 +282,11 @@ Sections
       * - ``jfnk``, ``jfnk_below``
         - true, 1e-3
         - Switch to Jacobian-free Newton below this relative residual.
+      * - ``turbulence_scale``
+        - 1
+        - RANS: scale :math:`C` of the turbulence unknown; its residual counts
+          :math:`1/C` times in every norm (FUN3D uses 100–1000). Reported
+          residuals are the scaled norms.
       * - ``preconditioner``
         - ``"ilu0"``
         - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_iterative"``

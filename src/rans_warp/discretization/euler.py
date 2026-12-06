@@ -71,6 +71,7 @@ and the Jacobian is taken with respect to :math:`Q`.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum
@@ -83,7 +84,8 @@ from warp.fem.linalg import inverse_qr
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity, find_block
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.geometry import (
-    cell_jacobian, device_face_reference, device_reference, face_area_vector, nodal_volumes, quadrature_points,
+    cell_jacobian, cell_volume_to_surface, device_face_reference, device_reference, face_area_vector, nodal_volumes,
+    quadrature_points,
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import FreeStream
@@ -137,6 +139,27 @@ CGNS_BC_KINDS: dict[str, BCKind] = {
 (viscous walls become slip walls in inviscid runs)."""
 
 
+SC_METHODS = {"yzbeta": 0, "larsson": 1}
+"""Shock-capturing viscosities (:attr:`EulerSettings.sc_method`) and their kernel ids."""
+
+#: Larsson sensor: the switch :math:`\\psi` ramps from 0 to 1 between these values of :math:`\\xi`.
+LARSSON_XI = (0.05, 0.1)
+#: Larsson sensor: compression :math:`-h_s\\nabla\\cdot\\mathbf u` over which the dilatation switch ramps to 1
+#: (velocities in units of the free-stream speed of sound).
+LARSSON_COMPRESSION = 1.0e-3
+#: Larsson sensor: denominator :math:`\\max(a\\,|\\omega|,\\ b\\,c/h_s)` (vorticity weight, floor).
+LARSSON_DENOMINATOR = (1.5, 0.05)
+#: Larsson sensor: width of the smoothed maximum, as a fraction of the speed of sound.
+LARSSON_SMOOTHING = 0.01
+_XI_ON = wp.constant(wp.float64(LARSSON_XI[0]))
+_XI_FULL = wp.constant(wp.float64(LARSSON_XI[1]))
+_COMPRESSION = wp.constant(wp.float64(LARSSON_COMPRESSION))
+_W_VORT = wp.constant(wp.float64(LARSSON_DENOMINATOR[0]))
+_W_SOUND = wp.constant(wp.float64(LARSSON_DENOMINATOR[1]))
+_SMOOTHING = wp.constant(wp.float64(LARSSON_SMOOTHING))
+_HALF_PI = wp.constant(wp.float64(0.5 * math.pi))
+
+
 @dataclass(frozen=True)
 class EulerSettings:
     """Numerical settings of the Euler discretization.
@@ -146,7 +169,12 @@ class EulerSettings:
     stabilization : {"supg", "galerkin"}
         ``"galerkin"`` drops the SUPG term (for testing only).
     shock_capturing : bool
-        Add the YZ\\ :math:`\\beta` discontinuity-capturing term.
+        Add a shock-capturing term :math:`\\nu_e\\,\\nabla\\phi_i\\cdot\\nabla U_h`.
+    sc_method : {"yzbeta", "larsson"}
+        Viscosity :math:`\\nu_e`: the YZ\\ :math:`\\beta` discontinuity-capturing
+        viscosity (default), or :math:`(|\\mathbf u| + c)\\,h_s\\,\\psi(\\xi)` with the
+        Larsson dilatation-vorticity sensor :math:`\\xi` as in FUN3D's stabilized
+        finite elements (quiet in boundary layers).
     sc_coefficient : float
         Multiplier :math:`C` of the shock-capturing viscosity.
     sc_beta : int or None
@@ -171,6 +199,7 @@ class EulerSettings:
 
     stabilization: str = "supg"
     shock_capturing: bool = True
+    sc_method: str = "yzbeta"
     sc_coefficient: float = 1.0
     sc_beta: int | None = None
     sc_smoothing: float = 0.01
@@ -183,6 +212,8 @@ class EulerSettings:
         variable_set_id(self.variables)
         if self.stabilization not in ("supg", "galerkin"):
             raise ValueError(f"stabilization must be 'supg' or 'galerkin', got {self.stabilization!r}")
+        if self.sc_method not in SC_METHODS:
+            raise ValueError(f"sc_method must be one of {list(SC_METHODS)}, got {self.sc_method!r}")
         if self.sc_beta not in (None, 1, 2):
             raise ValueError("sc_beta must be 1, 2 or None")
         if self.sc_coefficient < 0 or self.entropy_fix < 0 or self.sc_smoothing < 0:
@@ -309,6 +340,48 @@ def _boundary_flux_jacobian(kind: int, U: vec6d, Ub: vec6d, n: wp.vec3d) -> mat6
     return flux_jacobian(U, n)
 
 
+@wp.func
+def _ramp(x: wp.float64, xs: wp.float64, xe: wp.float64) -> wp.float64:
+    """Smooth ramp: 0 below ``xs``, :math:`(\\sin\\theta + 1)/2` between, 1 above ``xe``."""
+    if x <= xs:
+        return wp.float64(0.0)
+    if x >= xe:
+        return wp.float64(1.0)
+    th = _HALF_PI * (wp.float64(2.0) * x - (xs + xe)) / (xe - xs)
+    return wp.float64(0.5) * (wp.sin(th) + wp.float64(1.0))
+
+
+@wp.func
+def _smooth_abs(x: wp.float64, eps: wp.float64) -> wp.float64:
+    if wp.abs(x) >= eps:
+        return wp.abs(x)
+    return wp.float64(0.5) * (x * x / eps + eps)
+
+
+@wp.func
+def _larsson_switch(Uc: vec6d, gx: vec6d, gy: vec6d, gz: vec6d, c: wp.float64, hs: wp.float64) -> wp.float64:
+    """:math:`\\psi(\\xi)` with :math:`\\xi = -\\nabla\\cdot\\mathbf u / \\max(1.5|\\omega|, 0.05\\,c/h_s)` (compression only)."""
+    rho = Uc[0]
+    # velocity gradient D[i, j] = du_i/dx_j from the conservative gradient
+    D = wp.mat33d()
+    for i in range(3):
+        ui = Uc[1 + i] / rho
+        D[i, 0] = (gx[1 + i] - ui * gx[0]) / rho
+        D[i, 1] = (gy[1 + i] - ui * gy[0]) / rho
+        D[i, 2] = (gz[1 + i] - ui * gz[0]) / rho
+    div = D[0, 0] + D[1, 1] + D[2, 2]
+    w = wp.vec3d(D[2, 1] - D[1, 2], D[0, 2] - D[2, 0], D[1, 0] - D[0, 1])
+    comp = -hs * div  # compression across the cell (velocity units)
+    sq = _ramp(comp, wp.float64(0.0), _COMPRESSION)
+    if sq == wp.float64(0.0):
+        return wp.float64(0.0)
+    a = _W_VORT * wp.length(w) * hs
+    b = _W_SOUND * c
+    den = wp.float64(0.5) * (a + b + _smooth_abs(a - b, _SMOOTHING * c))
+    xi = sq * comp / den
+    return _ramp(xi, _XI_ON, _XI_FULL)
+
+
 # ----------------------------------------------------------------------------
 # Kernels
 # ----------------------------------------------------------------------------
@@ -327,6 +400,8 @@ def _coefficients_kernel(
     sc_coef: wp.float64,
     sc_beta: int,
     sc_kappa: wp.float64,
+    sc_method: int,
+    hs: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     wd: wp.array(dtype=wp.float64),
     tau: wp.array(dtype=mat66d),
@@ -398,7 +473,9 @@ def _coefficients_kernel(
     dt[e] = wp.float64(1.0) / s_dt
 
     nu[e] = wp.float64(0.0)
-    if sc_coef > wp.float64(0.0):
+    if sc_coef > wp.float64(0.0) and sc_method == 1:
+        nu[e] = sc_coef * (wp.length(u) + c) * hs[e] * _larsson_switch(Uc, gx, gy, gz, c, hs[e])
+    elif sc_coef > wp.float64(0.0):
         grho = wp.vec3d(gx[0], gy[0], gz[0])
         lg = wp.length(grho)
         g2 = _flow_norm2(Yinv, gx) + _flow_norm2(Yinv, gy) + _flow_norm2(Yinv, gz)
@@ -691,6 +768,18 @@ class EulerDiscretization:
         """
         return None
 
+    def _shock_width(self, ct: CellType) -> wp.array:
+        """Cell length scale :math:`h_s = V_e/S_e` of the Larsson shock capturing (a dummy array otherwise)."""
+        if not hasattr(self, "_hs"):
+            self._hs = {}
+        if ct not in self._hs:
+            if self.settings.sc_method == "larsson":
+                h = cell_volume_to_surface(self.mesh.coords, self.mesh.cells[ct], ct, self.settings.degree)
+            else:
+                h = np.zeros(1)
+            self._hs[ct] = wp.array(h, dtype=wp.float64, device=self.device)
+        return self._hs[ct]
+
     def _strong_source(self, coeffs: CellCoefficients, ct: CellType) -> wp.array:
         if coeffs.strong_source is not None:
             return coeffs.strong_source[ct]
@@ -849,7 +938,8 @@ class EulerDiscretization:
                 _coefficients_kernel, dim=ne,
                 inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._vs, Sc, self._Yinv,
                         wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta,
-                        wp.float64(st.sc_smoothing), *self._viscous_coefficient_args()],
+                        wp.float64(st.sc_smoothing), SC_METHODS[st.sc_method], self._shock_width(ct),
+                        *self._viscous_coefficient_args()],
                 outputs=[tau[ct], nu[ct], dt[ct]], device=self.device,
             )
         return CellCoefficients(tau, nu, dt, None if extra is None else extra[1])

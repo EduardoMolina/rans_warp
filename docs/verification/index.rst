@@ -662,27 +662,43 @@ RANS cases. Findings so far:
   :math:`C_D = 0.02140`, :math:`T_w = 1.077`–:math:`1.110`. With
   conservative unknowns the same run stops after 150 steps with
   :math:`\rho_{\min} = 2\times10^{-8}`.
-* **Shock capturing is not usable in RANS yet**: from the free stream the
-  YZ\ :math:`\beta` viscosity switches on in the boundary layer after one
-  step and every step is rejected, with either variable set. Started from
-  the converged solution without it, the steps are accepted but the
-  residual falls by only two orders in 150 steps and stalls, and the
-  viscosity in the boundary layer (nondimensional, up to about 0.8) nearly
-  doubles the drag: :math:`C_D = 0.0389` and :math:`C_L = 0.677`, against
-  0.0214 and 0.792 without it. It also reaches several hundred in the large
-  far-field cells, because the regularized length scale grows like
-  :math:`h^2/\kappa`. A sensor that stays quiet in boundary layers is
-  needed (see :doc:`../developer_guide/roadmap`); the case files turn shock
-  capturing off.
-* **OAT15A Level 3** (19,302 nodes): the residual grows by a factor of 30
-  while lift builds up and does not come back down in 300 steps
-  (:math:`C_L \approx 0.81`, :math:`C_D \approx 0.016`). The norm is
-  dominated by the turbulence rows at the far-field nodes, whose cells are
-  :math:`10^{10}` times larger than the wall cells (the residual is not
-  scaled by volume), so the far field hides the near-field behaviour.
-  Near the airfoil, :math:`\tilde\nu` reaches :math:`-67` above the near
-  wake (:math:`-9` on Level 1), and the update limiter cuts the steps at
-  the leading-edge stagnation nodes and at the trailing edge. Open.
+* **YZ**\ :math:`\beta` **shock capturing is not usable in RANS**: from the
+  free stream it switches on in the boundary layer after one step and every
+  step is rejected, with either variable set. Started from the converged
+  solution without it, the steps are accepted but the residual falls by only
+  two orders in 150 steps and stalls, and the viscosity in the boundary layer
+  (nondimensional, up to about 0.8) nearly doubles the drag:
+  :math:`C_D = 0.0389` and :math:`C_L = 0.677`, against 0.0214 and 0.792
+  without it. It also reaches several hundred in the large far-field cells,
+  because the regularized length scale grows like :math:`h^2/\kappa`.
+* **Turbulence scaling** (``turbulence_scale = 1000``, as in FUN3D's
+  stabilized finite elements :cite:p:`anderson2018`) gives the same Level-1
+  solution and reaches the round-off floor (about :math:`10^{-8}` of the
+  initial residual; the far-field cells are :math:`10^{10}` times larger
+  than the wall cells) by step 80 instead of past step 100. On **OAT15A
+  Level 3** (19,302 nodes) it removes the stall: without it the residual
+  grew 30-fold while lift built up and stayed there for 300 steps, dominated
+  by the turbulence rows at the far-field nodes; with it the mean-flow
+  residuals fall 2.5 orders below the free-stream ones in 300 steps
+  (:math:`C_L = 0.8131`, :math:`C_D = 0.01549`, steady to four digits). The
+  turbulence residual is still converging slowly (18 times below the
+  unscaled run, 1.6 times its free-stream value), and GMRES with ILU(0)
+  reaches its 300-iteration limit in some steps. :math:`\tilde\nu` reaches
+  :math:`-67` above the near wake in both runs, a feature of the discrete
+  solution on this grid.
+* **Larsson shock capturing** (:ref:`sec-larsson-sensor`) stays off in the
+  boundary layer and is accepted from the free stream. On OAT15A Level 3
+  (with turbulence scaling) it removes the node-to-node :math:`C_p`
+  oscillations that the solution without shock capturing has ahead of and
+  behind the shock (:math:`x/c \approx 0.5`–0.75), as in
+  :cite:t:`anderson2018`. :math:`C_L = 0.796`, :math:`C_D = 0.0171`. But the
+  residual stalls at 0.4 of its initial value from step 100, and the sensor
+  also switches on in the large smooth-flow cells above the airfoil
+  (:math:`z/c` = 0.4–0.8, :math:`\nu` up to 8 in units of
+  :math:`a_\infty\,\text{mm}`), where a smooth compression spans more than
+  0.25 % of the speed of sound across one cell. On the coarse Level-1 grid
+  this covers the whole supersonic region and lowers :math:`C_L` by 7 %
+  (0.737). The case files keep shock capturing off for now.
 * **W1 wing with primitive unknowns** (30 steps, 49 minutes on the CPU
   device): the wall still cools during the first steps (:math:`T_w` down to
   0.52 at step 12, :math:`\rho_{\min} = 0.19`) but then recovers

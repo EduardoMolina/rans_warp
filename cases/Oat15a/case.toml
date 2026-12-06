@@ -3,7 +3,8 @@
 # far field at 1000 chords. The grid is in millimetres (chord 230, span 23, one cell thick).
 # The workshop asks for periodic side walls; symmetry planes give the same 2-D solution.
 # Status (M6): Level-1 converges with primitive unknowns (8 orders in 150 steps, CL 0.792,
-# CD 0.0214); Level-3 stalls. See docs/verification (airfoil and wing cases).
+# CD 0.0214); Level-3 drops the mean-flow residuals 2.5 orders with turbulence_scale (CL 0.813).
+# See docs/verification (airfoil and wing cases).
 
 [mesh]
 file = "ONERA-OAT15A_HeldenMesh_Unstrucred_REV02_Level-1.cgns"
@@ -38,7 +39,7 @@ moment_center = [57.5, 0.0, 0.0]       # quarter chord
 
 [discretization]
 variables = "primitive"                # (p, u, T, nu_tilde): the wall density is well determined
-shock_capturing = false                # the YZbeta viscosity is not small in boundary layers (M6 finding)
+shock_capturing = false                # sc_method = "larsson" removes the shock oscillations but stalls (M6)
 viscous_strong_residual = true
 
 [solver]
@@ -48,6 +49,7 @@ cfl_initial = 10.0
 cfl_growth_min = 1.2
 cfl_floor_above = 1e-8
 preconditioner = "ilu0"
+turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no longer dominates the norms
 
 [output]
 directory = "output"

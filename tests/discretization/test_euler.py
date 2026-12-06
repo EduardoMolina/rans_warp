@@ -203,6 +203,77 @@ def test_beta1_regularization(cpu_device):
     np.testing.assert_allclose(big_reg, big_raw, rtol=1e-4)
 
 
+
+def _ramp(x, xs, xe):
+    t = np.clip((2 * x - (xs + xe)) / (xe - xs), -1.0, 1.0)
+    return np.where(x <= xs, 0.0, np.where(x >= xe, 1.0, 0.5 * (np.sin(0.5 * np.pi * t) + 1.0)))
+
+
+def _larsson_numpy(disc, U, ct):
+    """Reference Larsson viscosity: centroid state, exact gradient of a linear velocity field."""
+    from rans_warp.discretization.euler import LARSSON_COMPRESSION, LARSSON_DENOMINATOR, LARSSON_SMOOTHING, LARSSON_XI
+    from rans_warp.mesh.geometry import cell_volume_to_surface
+
+    conn = disc.mesh.cells[ct]
+    Uc = U[conn].mean(axis=1)  # centroid shape functions of hexahedra are 1/8
+    rho = Uc[:, 0]
+    u = Uc[:, 1:4] / rho[:, None]
+    p = 0.4 * (Uc[:, 4] - 0.5 * rho * np.sum(u * u, 1))
+    c = np.sqrt(1.4 * p / rho)
+    hs = cell_volume_to_surface(disc.mesh.coords, conn, ct)
+    return u, c, hs, LARSSON_XI, LARSSON_COMPRESSION, LARSSON_DENOMINATOR, LARSSON_SMOOTHING
+
+
+def _larsson_case(m, G, u0, cpu_device, coef=1.0):
+    vel = u0 + m.coords @ G.T
+    U = primitive_to_conservative(np.ones(m.n_nodes), vel, np.full(m.n_nodes, 1 / 1.4), np.ones(m.n_nodes))
+    disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_method="larsson", sc_coefficient=coef),
+                               device=cpu_device)
+    ct = list(disc.dmesh.cells)[0]
+    nu = disc.coefficients(wp.array(U, dtype=vec6d, device=cpu_device)).nu[ct].numpy()
+    u, c, hs, xi_r, comp_r, (wv, wc), sm = _larsson_numpy(disc, U, ct)
+    div = np.trace(G)
+    w = np.linalg.norm([G[2, 1] - G[1, 2], G[0, 2] - G[2, 0], G[1, 0] - G[0, 1]])
+    comp = -hs * div
+    a, b = wv * w * hs, wc * c
+    d = np.abs(a - b)
+    den = 0.5 * (a + b + np.where(d >= sm * c, d, 0.5 * (d * d / (sm * c) + sm * c)))
+    xi = _ramp(comp, 0.0, comp_r) * comp / den
+    ref = coef * (np.linalg.norm(u, axis=1) + c) * hs * _ramp(xi, *xi_r)
+    return nu, ref, hs, u, c
+
+
+def test_larsson_shock_capturing(cpu_device):
+    """Larsson sensor: on in compression, off in expansion, shear and boundary-layer-like vorticity."""
+    m = box_mesh("hex", 4, perturb=0.2, seed=2)
+    u0 = np.array([0.6, 0.1, 0.0])
+    # strong compression: full switch, nu = (|u| + c) h_s
+    nu, ref, hs, u, c = _larsson_case(m, np.diag([-0.5, 0.0, 0.0]), u0, cpu_device)
+    np.testing.assert_allclose(nu, ref, rtol=1e-12)
+    np.testing.assert_allclose(nu, (np.linalg.norm(u, axis=1) + c) * hs, rtol=1e-12)
+    nu3 = _larsson_case(m, np.diag([-0.5, 0.0, 0.0]), u0, cpu_device, coef=3.0)[0]
+    np.testing.assert_allclose(nu3, 3.0 * nu, rtol=1e-12)
+    # expansion, uniform flow and pure shear: off
+    for G in (np.diag([0.5, 0.2, 0.0]), np.zeros((3, 3)), np.array([[0, 0, 40.0], [0, 0, 0], [0, 0, 0]])):
+        assert not np.any(_larsson_case(m, G, u0, cpu_device)[0])
+    # the same compression inside strong shear (a boundary layer): the vorticity turns it off
+    G = np.diag([-0.5, 0.0, 0.0])
+    G[0, 2] = 40.0
+    assert not np.any(_larsson_case(m, G, u0, cpu_device)[0])
+    # partial switches match the reference formula: a sweep of the compression through both ramps
+    # (h_s ~ 0.04, c ~ 1), and of the vorticity through the smoothed maximum (1.5 |w| h_s ~ 0.05 c)
+    seen = set()
+    for k in (0.01, 0.02, 0.06, 0.09, 0.12, 0.3):
+        for wz in (0.0, 0.6, 0.85, 1.1):
+            G = np.diag([-k, 0.0, 0.0])
+            G[0, 1] = wz
+            nu, ref, hs, u, c = _larsson_case(m, G, u0, cpu_device)
+            np.testing.assert_allclose(nu, ref, rtol=1e-10, atol=1e-15)
+            full = (np.linalg.norm(u, axis=1) + c) * hs
+            seen |= {"partial" if 0 < r < 0.999 * f else ("full" if r > 0 else "off") for r, f in zip(ref, full)}
+    assert seen == {"off", "partial", "full"}
+
+
 def test_boundary_condition_resolution(cpu_device):
     m = box_mesh("hex", 2)
     m.markers[0] = Marker(m.markers[0].name, "BCFarfield")
@@ -228,6 +299,8 @@ def test_settings_validation():
         EulerSettings(entropy_fix=-1.0)
     with pytest.raises(ValueError):
         EulerSettings(sc_smoothing=-1e-3)
+    with pytest.raises(ValueError, match="sc_method"):
+        EulerSettings(sc_method="jst")
 
 
 def test_slip_wall_flux_is_pressure_only(cpu_device):
