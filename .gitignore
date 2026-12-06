@@ -16,3 +16,4 @@ results/
 cases/**/*.su2
 cases/**/*.cgns
 cases/**/output/
+cases/**/*.zip

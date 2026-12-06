@@ -99,6 +99,8 @@ with :math:`\epsilon` = :attr:`~rans_warp.discretization.euler.EulerSettings.ent
 :cite:t:`anderson2018` without the time-step term, which arrives with the
 unsteady solver; the viscous term is described in :ref:`sec-viscous-terms`.
 
+.. _sec-shock-capturing:
+
 Shock capturing (YZ\ :math:`\beta`)
 -----------------------------------
 
@@ -130,7 +132,16 @@ second-order accuracy is kept (verified with manufactured solutions, see
 :doc:`../verification/index`). When the scaled state varies by less than
 :math:`10^{-10}` across the element (:math:`h_{\rho}\,\|Y^{-1}\nabla U_h\| < 10^{-10}`),
 :math:`\nu_e` is set to zero, so that round-off in a uniform flow does not
-produce a viscosity.
+produce a viscosity. The same holds when the density varies by less than
+:math:`10^{-8}` of its value across the element
+(:math:`|\nabla\rho_h| \le 10^{-8}\rho \max_k|\nabla\phi_k|`): then
+:math:`\mathbf j` is the direction of round-off and :math:`h` would be an
+arbitrary element length, up to the longest edge of a high-aspect-ratio cell.
+This happens in an impulsive start with no-slip walls, where :math:`Z` is
+large at the wall but the density is still uniform (on the OAT15A grid the
+initial residual was :math:`3\times10^6` times larger than without shock
+capturing). Shocks always carry a density jump, so they are not
+affected.
 
 Regularization of the :math:`\beta = 1` term
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

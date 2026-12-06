@@ -65,12 +65,20 @@ def test_parse_case(tmp_path):
     ({"mesh": {"file": "m.su2"}, "bogus": {}}, "Unknown section"),
     ({"flow": {}}, "needs a 'file'"),
     ({"mesh": {"file": "m.su2", "scale": 2}}, r"Unknown key\(s\) in \[mesh\]"),
-    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans"}}, "Unsupported equations"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "k-epsilon"}}, "Unsupported equations"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans"}}, "needs 'reynolds'"),
+    ({"mesh": {"file": "m.su2"}, "turbulence": {"chi_inf": 3.0}}, r"\[turbulence\] needs equations"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6}, "turbulence": {"model": "sst"}},
+     "Unknown turbulence model"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6}, "turbulence": {"cb1": 0.2}},
+     r"Unknown key\(s\) in \[turbulence\]"),
+    ({"mesh": {"file": "m.su2"}, "reference": {"area": -1.0}}, r"Invalid \[reference\]"),
+    ({"mesh": {"file": "m.su2"}, "output": {"force_interval": -1}}, "force_interval"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes"}}, "needs 'reynolds'"),
     ({"mesh": {"file": "m.su2"}, "flow": {"reynolds": 1e6}}, "only used with"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1e6, "viscosity_law": "x"}},
      r"Invalid \[flow\]"),
-    ({"mesh": {"file": "m.su2"}, "walls": {"w": {"temperature": 1.0}}}, "needs equations"),
+    ({"mesh": {"file": "m.su2"}, "walls": {"w": {"temperature": 1.0}}}, "needs viscous equations"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1.0},
       "walls": {"w": {"speed": 1.0}}}, r"Unknown key\(s\) in \[walls.w\]"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1.0},
@@ -117,7 +125,7 @@ def test_run_case_writes_output(tmp_path, capsys):
     result = run_case(load_case(_write_case(tmp_path)))
     assert result.solution.converged
     files = result.files
-    assert set(files) == {"volume", "walls", "history"}
+    assert set(files) == {"volume", "walls", "history", "summary"}
     grid = pv.read(files["volume"])
     assert grid.n_points == result.mesh.n_nodes
     for name in ("density", "velocity", "pressure", "mach", "cp", "entropy"):
@@ -193,3 +201,51 @@ def test_navier_stokes_case(tmp_path):
     assert "skin_friction" in walls.point_data
     cf = walls.point_data["skin_friction"]
     assert np.nanmax(cf[:, 0]) > 0.0  # the flow drags the plate downstream
+
+
+RANS_CASE = NS_CASE.replace('equations = "navier_stokes"', 'equations = "rans"').replace(
+    "reynolds = 500.0", "reynolds = 2.0e5\nsutherland_temperature = 110.33").replace(
+    'viscosity_law = "constant"', 'viscosity_law = "sutherland"').replace(
+    'plate = "no_slip_isothermal"', 'plate = "no_slip_adiabatic"').replace(
+    "[walls.plate]\ntemperature = 1.05\nvelocity = [0.0, 0.0, 0.0]\n", "").replace(
+    "max_iterations = 40\nrel_tol = 1e-6", "max_iterations = 4\nrel_tol = 1e-12") + """
+[turbulence]
+model = "SA-neg"
+chi_inf = 3.0
+ft2 = false
+
+[reference]
+area = 0.05
+length = 1.0
+moment_center = [0.25, 0.0, 0.0]
+"""
+
+
+def test_rans_case(tmp_path):
+    """A few RANS steps on a flat plate: discretization, outputs, forces in the history and summary."""
+    import json
+
+    from rans_warp.discretization.rans import RANSDiscretization
+    from rans_warp.mesh.generators import flat_plate_mesh
+
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 8), beta_y=4.0))
+    (tmp_path / "case.toml").write_text(RANS_CASE)
+    case = load_case(tmp_path / "case.toml")
+    assert case.flow.equations == "rans" and case.turbulence.ft2 is False and case.turbulence.chi_inf == 3.0
+    assert case.flow.gas().sutherland_temperature == 110.33
+    assert case.reference.moment_center == (0.25, 0.0, 0.0) and case.discretization.viscous_strong_residual
+    result = run_case(case, verbose=False)
+    disc = result.discretization
+    assert isinstance(disc, RANSDiscretization) and disc.viscous_strong_residual
+    assert len(result.solution.history) == 4
+    vol = pv.read(result.files["volume"])
+    for name in ("nut", "eddy_viscosity", "wall_distance"):
+        assert name in vol.point_data
+    assert np.all(vol.point_data["nut"][disc.wall_nodes] == 0.0)
+    with open(result.files["history"]) as fh:
+        rows = list(csv.DictReader(fh))
+    assert {"CL", "CD", "CM"} <= set(rows[0]) and rows[-1]["CD"] != ""
+    summary = json.loads(result.files["summary"].read_text())
+    assert summary["equations"] == "rans" and summary["forces"]["CD"] > 0.0
+    assert summary["forces"]["CD_viscous"] > 0.0  # skin friction drags the plate
+    assert result.forces.CD == pytest.approx(summary["forces"]["CD"])

@@ -1,0 +1,55 @@
+# DPW-8 scatter test case 1c: ONERA OAT15A airfoil, steady RANS, SA-neg (all terms)
+# M 0.73, Re_c 3e6, T 271 K, alpha 1.5 deg, chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic wall,
+# far field at 1000 chords. The grid is in millimetres (chord 230, span 23, one cell thick).
+# The workshop asks for periodic side walls; symmetry planes give the same 2-D solution.
+# Status (M6): does not converge yet; see docs/verification (airfoil and wing cases).
+
+[mesh]
+file = "ONERA-OAT15A_HeldenMesh_Unstrucred_REV02_Level-1.cgns"
+
+[flow]
+equations = "rans"
+mach = 0.73
+alpha = 1.5
+reynolds = 13043.478260869566          # 3e6 per 230 mm chord
+reference_temperature = 271.0
+sutherland_temperature = 110.333       # 198.6 R
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true
+
+[boundaries]
+Quad-4-Bndry = "no_slip_adiabatic"     # airfoil
+Quad-1-Bndry = "farfield"
+Tria-2-Bndry = "slip_wall"             # side wall y = 0
+Quad-2-Bndry = "slip_wall"
+Tria-3-Bndry = "slip_wall"             # side wall y = -23
+Quad-3-Bndry = "slip_wall"
+
+[reference]
+area = 5290.0                          # chord x span (mm^2)
+length = 230.0
+moment_center = [57.5, 0.0, 0.0]       # quarter chord
+
+[discretization]
+shock_capturing = true
+viscous_strong_residual = true
+
+[solver]
+max_iterations = 400
+rel_tol = 1e-10
+cfl_initial = 10.0
+cfl_growth_min = 1.2
+cfl_floor_above = 1e-8
+preconditioner = "ilu0"
+
+[output]
+directory = "output"
+name = "oat15a_L1"
+
+[runtime]
+device = "cpu"

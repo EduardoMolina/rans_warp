@@ -1,0 +1,130 @@
+"""Tests of the SA-neg RANS discretization (milestone M6).
+
+* free-stream preservation without walls;
+* exact Jacobian (finite differences, coefficients frozen) with every boundary
+  condition, for positive and for sign-changing :math:`\\tilde\\nu`;
+* strong :math:`\\rho\\tilde\\nu = 0` at no-slip walls and the free-stream :math:`\\chi_\\infty`;
+* the turbulence couples into the mean flow (eddy viscosity) and the
+  Galerkin source integrates the pointwise source.
+"""
+
+import numpy as np
+import pytest
+import warp as wp
+
+from rans_warp.discretization.euler import EulerSettings
+from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
+from rans_warp.discretization.rans import RANSDiscretization
+from rans_warp.mesh.generators import box_mesh, flat_plate_mesh
+from rans_warp.physics.gas import FreeStream, primitive_to_conservative
+from rans_warp.physics.sa_neg import SAModel
+from rans_warp.physics.viscous import ViscousGas
+from rans_warp.types import vec6d
+
+from test_euler import _dense_jacobian, _fd_jacobian
+
+KINDS = ["tet", "hex", "prism", "pyramid", "mixed"]
+FS = FreeStream(mach=0.7, alpha=5.0, beta=3.0)
+GAS = ViscousGas(reynolds=5.0)
+
+
+def _state(x, nut_offset=4.0):
+    rho = 1 + 0.2 * np.sin(3 * x[:, 0])
+    vel = np.stack([0.7 + 0.4 * x[:, 1] ** 2, 0.1 * np.cos(2 * x[:, 2]), -0.3 * x[:, 0] * x[:, 1]], 1)
+    p = (1 + 0.3 * x[:, 2] ** 2) / 1.4
+    nut = nut_offset + 8.0 * (x[:, 1] - 0.4) + 3.0 * np.sin(2 * x[:, 0])
+    return primitive_to_conservative(rho, vel, p, nut)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_freestream_preservation(kind, device):
+    m = box_mesh(kind, 3, perturb=0.25, seed=2)
+    disc = RANSDiscretization(m, FS, GAS, bcs={mk.name: "farfield" for mk in m.markers}, device=device)
+    assert np.all(np.isinf(disc.wall_distance))
+    U = disc.freestream_state()
+    assert U.numpy()[0, 5] == pytest.approx(3.0)  # rho nut = chi_inf mu_inf
+    R = disc.residual(U).numpy()
+    assert np.abs(R).max() < 1e-14
+
+
+def _all_bcs_disc(device, settings=None, turbulence=None):
+    m = box_mesh("mixed", 2, perturb=0.2, seed=3)
+    kinds = ["farfield", "supersonic_outflow", "no_slip_isothermal", "no_slip_adiabatic", "slip_wall",
+             "pressure_outlet"]
+    bcs = {mk.name: k for mk, k in zip(m.markers, kinds)}
+    disc = RANSDiscretization(m, FS, GAS, turbulence, bcs, settings, wall_temperature=1.2,
+                              wall_velocity={m.markers[3].name: (0.3, 0.0, -0.1)}, device=device)
+    return m, disc
+
+
+@pytest.mark.parametrize("nut_offset,ft2", [(4.0, True), (0.5, True), (4.0, False)],
+                         ids=["positive", "sign-change", "noft2"])
+def test_jacobian_matches_finite_differences(nut_offset, ft2, device):
+    m, disc = _all_bcs_disc(device, turbulence=SAModel(ft2=ft2))
+    U0 = _state(m.coords, nut_offset)
+    if nut_offset < 1:
+        assert np.any(U0[:, 5] < 0) and np.any(U0[:, 5] > 0)
+    U = wp.array(U0, dtype=vec6d, device=device)
+    coeffs = disc.coefficients(U)
+    J = _dense_jacobian(disc.jacobian(U, coeffs), m.n_nodes)
+    Jfd = _fd_jacobian(disc, U0, coeffs, h=1e-6)
+    err = np.abs(J - Jfd)
+    scale = np.abs(Jfd).max()
+    assert err.max() < 1e-7 * scale
+    # the turbulence row and its coupling are there
+    rows5 = J[5::6]
+    assert np.abs(rows5).max() > 1e-3 * scale
+    assert np.abs(J[1::6, 5::6]).max() > 0.0  # momentum depends on rho nut (eddy viscosity)
+
+
+def test_strong_wall_conditions(cpu_device):
+    m, disc = _all_bcs_disc(cpu_device)
+    walls = m.boundary_nodes([m.markers[2].name, m.markers[3].name])
+    assert set(disc.wall_nodes) == set(walls)
+    U = disc.freestream_state()
+    Un = U.numpy()
+    assert np.all(Un[walls, 5] == 0.0)
+    mask = disc.pseudo_time_mask.numpy()
+    assert np.all(mask[walls, 5] == 0.0)
+    U2 = wp.array(_state(m.coords), dtype=vec6d, device=cpu_device)
+    R = disc.residual(U2).numpy()
+    np.testing.assert_allclose(R[walls, 5], U2.numpy()[walls, 5])
+    assert np.all(disc.wall_distance[walls] == 0.0) and np.all(disc.wall_distance >= 0.0)
+
+
+def test_laminar_limit(cpu_device):
+    """With rho nut = 0 everywhere and no walls, the mean-flow residual equals the laminar one."""
+    m = box_mesh("mixed", 2, perturb=0.2, seed=4)
+    bcs = {mk.name: "farfield" for mk in m.markers}
+    rans = RANSDiscretization(m, FS, GAS, bcs=bcs, device=cpu_device)
+    lam = NavierStokesDiscretization(m, FS, GAS, bcs, device=cpu_device)
+    U0 = _state(m.coords)
+    U0[:, 5] = 0.0
+    U = wp.array(U0, dtype=vec6d, device=cpu_device)
+    Ub = U0.copy()
+    rans.set_boundary_state(Ub)
+    lam.set_boundary_state(Ub)
+    np.testing.assert_allclose(rans.residual(U).numpy()[:, :5], lam.residual(U).numpy()[:, :5], rtol=1e-12,
+                               atol=1e-14)
+
+
+def test_eddy_viscosity_output(cpu_device):
+    m = flat_plate_mesh("hex", n=(2, 4, 4))
+    disc = RANSDiscretization(m, FreeStream(mach=0.2), ViscousGas(reynolds=1e6), device=cpu_device)
+    mut = disc.eddy_viscosity(disc.freestream_state())
+    chi = 3.0
+    fv1 = chi**3 / (chi**3 + 7.1**3)
+    away = np.setdiff1d(np.arange(m.n_nodes), disc.wall_nodes)
+    np.testing.assert_allclose(mut[away], chi * fv1)
+    assert np.all(mut[disc.wall_nodes] == 0.0)
+    assert np.all(disc.wall_distance[disc.wall_nodes] == 0.0)
+    with pytest.raises(ValueError):
+        RANSDiscretization(m, FreeStream(mach=0.2), ViscousGas(reynolds=1e6), wall_distance=np.ones(3))
+
+
+def test_settings_are_shared(cpu_device):
+    m = box_mesh("tet", 2)
+    disc = RANSDiscretization(m, FS, GAS, bcs={mk.name: "farfield" for mk in m.markers},
+                              settings=EulerSettings(shock_capturing=False), device=cpu_device)
+    assert disc.turbulent and disc.viscous_params.turb == 1 and disc.viscous_params.ft2 == 1
+    assert disc.freestream.nut == pytest.approx(3.0)

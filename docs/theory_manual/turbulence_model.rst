@@ -3,9 +3,11 @@ Turbulence model
 
 .. admonition:: Status
 
-   Model definition. Implementation planned for milestone M6. The
-   reference definitions are those of the NASA Turbulence Modeling Resource
-   :cite:p:`tmr`; the code will be verified against them term by term.
+   SA-neg (with the :math:`f_{t2}` terms, "all terms") is implemented in
+   :mod:`rans_warp.physics.sa_neg` and :mod:`rans_warp.discretization.rans`
+   (milestone M6, part 1). RC, QCR2000 and CC are the second part of M6. The
+   definitions are those of the NASA Turbulence Modeling Resource
+   :cite:p:`tmr`.
 
 Spalart-Allmaras, negative variant (SA-neg)
 -------------------------------------------
@@ -34,8 +36,9 @@ with :math:`f_n = 1` for :math:`\tilde\nu \ge 0`. The eddy viscosity is
 
 .. math::
 
-   P = c_{b1}\,\tilde S\,\tilde\nu, \qquad
-   D = c_{w1} f_w \left(\frac{\tilde\nu}{d}\right)^2,
+   P = c_{b1}(1 - f_{t2})\,\tilde S\,\tilde\nu, \qquad
+   D = \Big(c_{w1} f_w - \frac{c_{b1}}{\kappa^2} f_{t2}\Big) \left(\frac{\tilde\nu}{d}\right)^2,
+   \qquad f_{t2} = c_{t3}\, e^{-c_{t4}\chi^2},
 
    f_{v1} = \frac{\chi^3}{\chi^3 + c_{v1}^3}, \quad
    f_{v2} = 1 - \frac{\chi}{1 + \chi f_{v1}}, \quad
@@ -70,7 +73,52 @@ spoil Newton convergence.
 :math:`\kappa = 0.41`, :math:`c_{w1} = c_{b1}/\kappa^2 + (1 + c_{b2})/\sigma`,
 :math:`c_{w2} = 0.3`, :math:`c_{w3} = 2`, :math:`c_{v1} = 7.1`,
 :math:`c_{v2} = 0.7`, :math:`c_{v3} = 0.9`, :math:`c_{t3} = 1.2`,
-:math:`c_{n1} = 16`.
+:math:`c_{t4} = 0.5`, :math:`c_{n1} = 16`. ``ft2 = false``
+(:class:`~rans_warp.physics.sa_neg.SAModel`) drops the :math:`f_{t2}` terms
+(SA-neg-noft2).
+
+Nondimensional form
+-------------------
+
+With the scales of :doc:`governing_equations`, :math:`\tilde\nu` is measured
+in units of :math:`\nu_\infty = \mu_\infty/\rho_\infty`, so that
+:math:`\chi = \rho\tilde\nu/\mu` and the free-stream value is
+:math:`\rho\tilde\nu = \chi_\infty` (3 in DPW-8 and the TMR). Every term
+that carries :math:`\nu_\infty` gets the factor :math:`c_\mu = M_\infty/Re`:
+the diffusion and cross-diffusion terms,
+:math:`\bar S = c_\mu\tilde\nu f_{v2}/(\kappa^2 d^2)`,
+:math:`r = c_\mu\tilde\nu/(\tilde S\kappa^2 d^2)` and the destruction
+:math:`D = c_\mu(\dots)(\tilde\nu/d)^2`, with :math:`\Omega` in units of
+:math:`a_\infty/L` and :math:`d` in grid units. The eddy viscosity
+:math:`\mu_t = \rho\tilde\nu f_{v1}` (units :math:`\mu_\infty`) enters the
+stress as :math:`c_\mu(\mu + \mu_t)` and the heat flux as
+:math:`c_\mu/(\gamma-1)\,(\mu/Pr + \mu_t/Pr_t)`, :math:`Pr_t = 0.9`.
+
+Discretization
+--------------
+
+The SA equation is the sixth row of the coupled SUPG system
+(:doc:`spatial_discretization`):
+
+* convection :math:`\rho\mathbf u\tilde\nu` is part of the Euler flux, so it
+  is upwinded by the SUPG term and the characteristic far-field flux;
+* the diffusion :math:`(c_\mu/\sigma)(\mu + \rho\tilde\nu f_n)\nabla\tilde\nu`
+  is the sixth component of the viscous flux (Galerkin form, and part of the
+  reconstructed :math:`\nabla\cdot F^v` in the strong residual);
+* the source (production, destruction, :math:`c_{b2}` and density
+  cross terms) enters as :math:`-\int\phi_i S(U_h, \nabla U_h, d_h)\,d\Omega`
+  with the nodal wall distance interpolated linearly, and as :math:`-S` in the
+  SUPG strong residual;
+* :math:`\tau_e` gets the SA diffusivity and the source stiffness
+  :math:`|\partial S/\partial(\rho\tilde\nu)|` at the cell center in its last
+  diagonal entry;
+* no-slip walls impose :math:`\rho\tilde\nu = 0` strongly.
+
+The Jacobian of the Galerkin source and of the turbulent viscous flux is
+exact (hand-written forward mode, checked against complex-step derivatives);
+the source in the SUPG strong residual is frozen with :math:`\tau_e`, as is
+the reconstructed viscous flux. No clipping or limiting of :math:`\tilde\nu`
+is applied: the negative branch handles undershoots.
 
 Rotation/curvature correction (SA-RC)
 -------------------------------------
@@ -132,5 +180,8 @@ Model options
 
 The corrections are independent switches, so the model names combine, e.g.
 ``SA-neg-RC-QCR2000`` or ``SA-neg-QCR2000-CC``. Wall distance :math:`d` is
-the exact distance to the no-slip wall surface (planned with a Warp BVH query,
-see :doc:`../developer_guide/warp_usage`).
+the exact distance to the no-slip wall surface
+(:func:`rans_warp.mesh.wall_distance.wall_distance`): a Warp BVH query on the
+triangulated wall selects the nearest face in single precision, and the
+distance to it and its neighbors is then evaluated in double precision (see
+:doc:`../developer_guide/warp_usage`).

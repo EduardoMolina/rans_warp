@@ -101,8 +101,11 @@ def read_csv(path: Path) -> list[dict]:
 
 
 def plot(rows: list[dict], path: Path, mode: str = "light", titles: dict | None = None, group: str = "regime",
-         ylabel: str = "discrete L₂ error") -> None:
-    """Log-log error vs mesh size, one panel per group (``titles`` order), one line per cell type."""
+         ylabel: str = "discrete L₂ error", sharey: bool = True) -> None:
+    """Log-log error vs mesh size, one panel per group (``titles`` order), one line per cell type.
+
+    ``sharey=False`` gives each panel its own error range (groups of very different magnitude).
+    """
     titles = titles or REGIME_TITLES
     import matplotlib
 
@@ -114,7 +117,7 @@ def plot(rows: list[dict], path: Path, mode: str = "light", titles: dict | None 
     regimes = [g for g in titles if any(r[group] == g for r in rows)]
     kinds = [k for k in KINDS if any(r["kind"] == k for r in rows)]
     plt.rcParams.update({"font.size": 10, "axes.titlesize": 11})
-    fig, axes = plt.subplots(1, len(regimes), figsize=(4.4 * len(regimes), 4.2), sharey=True, squeeze=False)
+    fig, axes = plt.subplots(1, len(regimes), figsize=(4.4 * len(regimes), 4.2), sharey=sharey, squeeze=False)
     fig.patch.set_facecolor(th["surface"])
     e_floor = 0.45 * 0.35 * min(r["error"] for r in rows if r[group] in regimes)  # shared y axis
     for ax, regime in zip(axes[0], regimes, strict=True):
@@ -137,7 +140,7 @@ def plot(rows: list[dict], path: Path, mode: str = "light", titles: dict | None 
         ax.plot([h1, h0, h0, h1], [e1, e1, e0, e1], color=th["ink2"], lw=1.0, zorder=2)
         ax.text(h0 * 1.06, np.sqrt(e0 * e1), "2", color=th["ink2"], va="center", ha="left")
         ax.text(np.sqrt(h0 * h1), e1 * 0.82, "1", color=th["ink2"], va="top", ha="center")
-        ax.set_ylim(bottom=e_floor)
+        ax.set_ylim(bottom=e_floor if sharey else 0.45 * 0.35 * e_all.min())
         ax.xaxis.set_major_locator(FixedLocator([0.02, 0.03, 0.05, 0.1, 0.2, 0.3]))
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.xaxis.set_minor_formatter(NullFormatter())

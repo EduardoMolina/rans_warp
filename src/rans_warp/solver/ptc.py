@@ -184,6 +184,8 @@ class PTCStep:
     operator : str
         Krylov operator of the last attempt: ``"jfnk"`` or ``"assembled"``
         (a JFNK step that failed is retried with the assembled Jacobian).
+    extra : dict of str to float
+        Values recorded by the ``callback`` of :func:`solve_ptc` (e.g. force coefficients).
     """
 
     iteration: int
@@ -193,6 +195,7 @@ class PTCStep:
     linear: KrylovResult
     seconds: float
     operator: str = "assembled"
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -344,7 +347,7 @@ def next_cfl(settings: PTCSettings, cfl: float, r_old: float, r_new: float | Non
     return min(max(cfl * factor, st.cfl_min), st.cfl_max)
 
 
-def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCResult:
+def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=None) -> PTCResult:
     """Drive the steady residual of a discretization to zero with PTC Newton-Krylov.
 
     Parameters
@@ -355,6 +358,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
         Initial state (``vec6d`` per node); not modified.
     settings : PTCSettings, optional
         Solver controls.
+    callback : callable, optional
+        ``callback(iteration, U) -> dict or None`` after every step; a returned
+        dict is stored in :attr:`PTCStep.extra` (and printed when verbose).
 
     Returns
     -------
@@ -435,10 +441,14 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
         else:
             omega = 0.0
             new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
-        result.history.append(PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt))
+        step = PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt)
+        if callback is not None:
+            step.extra = dict(callback(it, U) or {})
+        result.history.append(step)
         if st.verbose:
+            extra = "".join(f"  {k} {v:.6g}" for k, v in step.extra.items())
             print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f} {lin.iterations:7d} {lin.residual:9.2e}"
-                  f"{'  jfnk' if attempt == 'jfnk' else ''}", flush=True)
+                  f"{'  jfnk' if attempt == 'jfnk' else ''}{extra}", flush=True)
         if not accepted and cfl <= st.cfl_min:
             break
         cfl = new_cfl

@@ -3,17 +3,22 @@
 import os
 import stat
 import sys
+from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 
 from rans_warp.io.cgns import CGNSError, read_cgns, write_cgns_hdf5
-from rans_warp.io.cgns.adf import ADFConversionError, convert_adf_to_hdf5, detect_cgns_format, find_adf_converter
+from rans_warp.io.cgns.adf import (
+    ADFConversionError, adf_to_hdf5, convert_adf_to_hdf5, detect_cgns_format, find_adf_converter, read_adf,
+)
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.mesh import Marker
 from rans_warp.mesh.topology import check_boundary
+
+from adf_writer import hdf5_to_adf  # tests/io helper (rootdir-relative import)
 
 
 def assert_same_mesh(a, b, markers=True):
@@ -174,6 +179,7 @@ def test_writer_rejects_bad_options(tmp_path, mixed_mesh):
 
 # -- ADF ----------------------------------------------------------------------
 ADF_HEADER = b"@(#)ADF Database Version A02011>" + b"\0" * 64
+OAT15A = Path(__file__).resolve().parents[2] / "cases/Oat15a/ONERA-OAT15A_HeldenMesh_Unstrucred_REV02_Level-1.cgns"
 
 
 def _fake_converter(tmp_path, source, exit_code=0):
@@ -185,25 +191,70 @@ def _fake_converter(tmp_path, source, exit_code=0):
     return script
 
 
+@pytest.mark.parametrize("high_bit", [True, False])
+def test_adf_signature(tmp_path, high_bit):
+    adf = tmp_path / "grid.cgns"
+    prefix = b"\xc0\xa8\xa3\xa9" if high_bit else b"@(#)"
+    adf.write_bytes(prefix + ADF_HEADER[4:])
+    assert detect_cgns_format(adf) == "adf"
+
+
+@pytest.mark.parametrize("endian,chunks,mixed", [("<", 1, False), (">", 1, True), ("<", 3, True)])
+def test_adf_round_trip(tmp_path, mixed_mesh, monkeypatch, endian, chunks, mixed):
+    monkeypatch.delenv("RANS_WARP_ADF2HDF", raising=False)
+    hdf = tmp_path / "ref.cgns"
+    write_cgns_hdf5(hdf, mixed_mesh, mixed=mixed)
+    adf = tmp_path / "grid_adf.cgns"
+    hdf5_to_adf(hdf, adf, endian=endian, chunks=chunks)
+    assert detect_cgns_format(adf) == "adf"
+    assert_same_mesh(mixed_mesh, read_cgns(adf))
+    root = read_adf(adf)
+    assert root.child("Base") is not None and root.child("Base").label == "CGNSBase_t"
+
+
+def test_adf_tree_matches_hdf5(tmp_path, mixed_mesh):
+    hdf = tmp_path / "ref.cgns"
+    write_cgns_hdf5(hdf, mixed_mesh)
+    adf = tmp_path / "grid_adf.cgns"
+    hdf5_to_adf(hdf, adf, endian=">", chunks=2)
+    back = tmp_path / "back.cgns"
+    adf_to_hdf5(adf, back)
+    with h5py.File(hdf) as a, h5py.File(back) as b:
+        def walk(ga, gb):
+            assert sorted(k for k in ga if k != " data") == sorted(k for k in gb if k != " data")
+            for k, v in ga.items():
+                if k == " data":
+                    np.testing.assert_array_equal(v[()], gb[k][()])
+                    assert v.shape == gb[k].shape
+                elif isinstance(v, h5py.Group):
+                    assert v.attrs["label"] == gb[k].attrs["label"]
+                    walk(v, gb[k])
+        walk(a, b)
+
+
+def test_adf_corrupt(tmp_path):
+    adf = tmp_path / "grid.cgns"
+    adf.write_bytes(ADF_HEADER)
+    with pytest.raises(ADFConversionError):
+        read_cgns(adf)
+
+
+@pytest.mark.skipif(not OAT15A.exists(), reason="OAT15A grid not present (not in git)")
+def test_adf_real_file():
+    mesh = read_cgns(OAT15A)
+    assert mesh.n_nodes == 2340
+    assert mesh.cell_counts() == {CellType.PRISM: 242, CellType.HEX: 1014}
+    assert check_boundary(mesh).n_unmarked == 0
+
+
 @pytest.mark.skipif(os.name == "nt", reason="shebang scripts")
-def test_adf_file_is_converted(tmp_path, mixed_mesh, monkeypatch):
+def test_adf_external_converter(tmp_path, mixed_mesh, monkeypatch):
     hdf = tmp_path / "ref.cgns"
     write_cgns_hdf5(hdf, mixed_mesh)
     adf = tmp_path / "grid_adf.cgns"
     adf.write_bytes(ADF_HEADER)
-    assert detect_cgns_format(adf) == "adf"
     monkeypatch.setenv("RANS_WARP_ADF2HDF", str(_fake_converter(tmp_path, hdf)))
     assert_same_mesh(mixed_mesh, read_cgns(adf))
-
-
-def test_adf_without_converter(tmp_path, monkeypatch):
-    adf = tmp_path / "grid.cgns"
-    adf.write_bytes(ADF_HEADER)
-    monkeypatch.delenv("RANS_WARP_ADF2HDF", raising=False)
-    monkeypatch.setattr("rans_warp.io.cgns.adf.shutil.which", lambda name: None)
-    assert find_adf_converter() is None
-    with pytest.raises(ADFConversionError, match="conda install"):
-        read_cgns(adf)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="shebang scripts")
@@ -215,10 +266,8 @@ def test_adf_converter_failure(tmp_path, monkeypatch):
         convert_adf_to_hdf5(adf, tmp_path)
 
 
-def test_find_converter_prefers_env_then_tools(monkeypatch):
+def test_find_converter_env_only(monkeypatch):
     monkeypatch.setenv("RANS_WARP_ADF2HDF", "/opt/tools/adf2hdf")
     assert find_adf_converter() == ["/opt/tools/adf2hdf"]
     monkeypatch.delenv("RANS_WARP_ADF2HDF")
-    monkeypatch.setattr("rans_warp.io.cgns.adf.shutil.which",
-                        lambda name: "/usr/bin/cgnsconvert" if name == "cgnsconvert" else None)
-    assert find_adf_converter() == ["/usr/bin/cgnsconvert", "-h"]
+    assert find_adf_converter() is None

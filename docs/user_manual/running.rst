@@ -3,10 +3,11 @@ Running a case
 
 .. admonition:: Status
 
-   Inviscid (Euler) steady cases run with ``rans-warp run`` (M3). Viscous,
-   RANS and unsteady inputs are added in later milestones; unknown keys in
-   a case file are reported as errors, so a case written for a later
-   version fails clearly instead of being half-understood.
+   Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
+   (M6) cases run with ``rans-warp run``. Unsteady inputs and the SA
+   options (QCR2000, rotation and compressibility corrections) come in later
+   milestones; unknown keys in a case file are reported as errors, so a case
+   written for a later version fails clearly instead of being half-understood.
 
 Quick start: ONERA M6
 ---------------------
@@ -23,7 +24,8 @@ The inviscid ONERA M6 wing (:math:`M_\infty = 0.8395`,
 
 Each step prints one line: the residual norm after the step, the CFL number
 used, the relaxation :math:`\omega` (1 = full Newton update, 0 = rejected
-step), and the GMRES iterations and final linear residual:
+step), the GMRES iterations and final linear residual, and, when the case
+has walls, the force coefficients (see ``force_interval`` below):
 
 .. code-block:: text
 
@@ -49,7 +51,17 @@ Output files
    The slip-wall surfaces with the same fields, for surface :math:`C_p` plots.
 ``<name>_history.csv``
    Convergence history (one row per step: residual, CFL, relaxation,
-   linear iterations and residual, wall time).
+   linear iterations and residual, wall time, and ``CL``, ``CD``, ``CM``
+   when recorded).
+``<name>_summary.json``
+   Final state: convergence flag, steps, initial and final residual norms,
+   wall time, node count, equations, whether the reconstructed viscous flux
+   was used, and the force coefficients (total, pressure and viscous parts;
+   :class:`~rans_warp.post.forces.ForceCoefficients`).
+
+RANS runs add the volume fields ``nut`` (:math:`\tilde\nu` in units of
+:math:`\nu_\infty`), ``eddy_viscosity`` (:math:`\mu_t/\mu_\infty`) and
+``wall_distance``.
 
 Case file
 ---------
@@ -125,18 +137,60 @@ the flat plate of the validation suite:
    [solver]
    preconditioner = "line_gs"
 
+A RANS case (SA-neg) sets ``equations = "rans"``, the free-stream turbulence
+and, for force coefficients, the reference values. The OAT15A airfoil of
+DPW-8 (``cases/Oat15a``; the grid is in millimetres):
+
+.. code-block:: toml
+
+   [flow]
+   equations = "rans"
+   mach = 0.73
+   alpha = 1.5
+   reynolds = 13043.478                # 3e6 per 230 mm chord
+   reference_temperature = 271.0
+   sutherland_temperature = 110.333
+
+   [turbulence]
+   model = "sa-neg"
+   chi_inf = 3.0                       # nu_tilde_inf / nu_inf
+   prandtl_turbulent = 0.9
+   ft2 = true
+
+   [reference]
+   area = 5290.0                       # chord x span
+   length = 230.0
+   moment_center = [57.5, 0.0, 0.0]
+
+   [solver]
+   cfl_growth_min = 1.2
+   cfl_floor_above = 1e-8
+
 Sections
 ^^^^^^^^
 
 ``[flow]``
-   ``equations`` (``"euler"`` or ``"navier_stokes"``), free-stream Mach number
+   ``equations`` (``"euler"``, ``"navier_stokes"`` or ``"rans"``), free-stream Mach number
    and flow angles. States are nondimensional (:math:`\rho_\infty = 1`,
    :math:`p_\infty = 1/\gamma`, see
    :doc:`../theory_manual/governing_equations`). Laminar Navier-Stokes runs
    also need ``reynolds``, the Reynolds number *per grid unit* based on the
    free-stream speed, and accept ``prandtl`` (0.72), ``viscosity_law``
-   (``"sutherland"``, the default, or ``"constant"``) and
-   ``reference_temperature`` (288.15 K, for Sutherland's law).
+   (``"sutherland"``, the default, or ``"constant"``),
+   ``reference_temperature`` (:math:`T_\infty`, 288.15 K) and
+   ``sutherland_temperature`` (110.4 K). RANS runs need the same keys.
+``[turbulence]``
+   RANS runs only (:class:`~rans_warp.physics.sa_neg.SAModel`): ``model``
+   (``"sa-neg"``), ``chi_inf`` (free-stream :math:`\tilde\nu/\nu`, default 3),
+   ``prandtl_turbulent`` (0.9) and ``ft2`` (keep the :math:`f_{t2}` term,
+   default true). See :doc:`../theory_manual/turbulence_model`.
+``[reference]``
+   Reference ``area``, ``length`` and ``moment_center`` of the force and
+   moment coefficients (:class:`~rans_warp.post.forces.ReferenceValues`,
+   defaults 1, 1 and the origin), in grid units. Lift is normal to the free
+   stream in the :math:`x`-:math:`z` plane, drag along it, and ``CM`` is the
+   pitching moment about :math:`y`. Forces are integrated over all wall
+   markers (slip and no-slip).
 ``[boundaries]``
    One entry per mesh marker: ``farfield``, ``slip_wall`` (also symmetry
    planes), ``supersonic_inflow``, ``supersonic_outflow`` or
@@ -159,9 +213,13 @@ Sections
    ``shock_capturing``, ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
    or omitted for the average), ``sc_smoothing`` (regularization
    :math:`\kappa` of the :math:`\beta = 1` term, default 0.01; 0 for the
-   original term), ``entropy_fix``, ``degree``. Turn shock capturing off in
+   original term), ``entropy_fix``, ``degree``, and for viscous runs
+   ``viscous_strong_residual`` (include the divergence of the reconstructed
+   viscous flux in the SUPG strong residual, default true; false gives the
+   cheaper but less accurate inconsistent scheme, see
+   :doc:`../theory_manual/spatial_discretization`). Turn shock capturing off in
    subsonic viscous runs: it can stall the nonlinear solver in boundary
-   layers (see :doc:`../theory_manual/spatial_discretization`).
+   layers.
 ``[solver]``
    Any field of :class:`~rans_warp.solver.ptc.PTCSettings`. The ones most often
    changed:
@@ -180,7 +238,9 @@ Sections
         - 1
         - CFL factor after a clean step even if the residual rose. ``1``
           holds the CFL number during transients; 1.1–1.5 ramps it (used for
-          ONERA M6).
+          ONERA M6). RANS runs need the ramp (1.2 with ``cfl_floor_above``
+          1e-7 or lower): the residual rises while the turbulent boundary
+          layer develops, and holding the CFL number there stalls the run.
       * - ``cfl_floor_above``
         - 1e-2
         - ``cfl_growth_min`` applies only while the residual is above this
@@ -223,6 +283,8 @@ Sections
    Output directory (created if needed) and base name of the files. The
    wall surface file holds, in viscous runs, the field ``skin_friction``:
    the viscous traction on the wall divided by :math:`q_\infty`.
+   ``force_interval`` (default 1) records the force coefficients in the
+   history every this many steps (0: only at the end).
 ``[runtime]``
    ``device``: a Warp device alias (``"cpu"``, ``"cuda:0"``).
 
@@ -240,7 +302,8 @@ Running from Python
 :func:`~rans_warp.solver.driver.run_case` accepts an already loaded mesh
 (``mesh=...``) to skip reading the grid. Lower-level use goes through
 :class:`~rans_warp.discretization.euler.EulerDiscretization` (or
-:class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`)
+:class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`,
+:class:`~rans_warp.discretization.rans.RANSDiscretization`)
 and :func:`~rans_warp.solver.ptc.solve_ptc` directly (see the tests in
 ``tests/validation`` for examples).
 

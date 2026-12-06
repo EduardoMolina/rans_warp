@@ -38,7 +38,9 @@ the diagonal of free-stream reference values (:math:`\\rho_\\infty`,
 :math:`\\rho_\\infty\\max(M_\\infty, 1)` for momentum, :math:`(\\rho E)_\\infty`) and
 the norms run over the five mean-flow components. The viscosity is set to
 zero where the scaled state varies by less than :math:`10^{-10}` across the
-cell (uniform flow up to round-off). :math:`\\tau_e`
+cell (uniform flow up to round-off), and where the density varies by less than
+:math:`10^{-8}` of its value across the cell (no direction for :math:`h`;
+shocks always carry a density jump). :math:`\\tau_e`
 and :math:`\\nu_e` are evaluated once per cell at the centroid state
 :math:`U_c` and are *frozen* in the Jacobian; everything else is linearized
 exactly.
@@ -80,8 +82,9 @@ from rans_warp.mesh.geometry import (
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.inviscid import GAMMA1, abs_jacobian, abs_jacobian_apply, flux, flux_jacobian, flux_jacobian_dir
-from rans_warp.physics.viscous import viscosity
-from rans_warp.types import mat66d, vec6d
+from rans_warp.physics.sa_neg import SIGMA, sa_eddy_viscosity, sa_fn, sa_source_tangent
+from rans_warp.physics.viscous import ViscousParams, viscosity, viscous_params
+from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = [
     "BCKind",
@@ -148,6 +151,10 @@ class EulerSettings:
         Harten entropy-fix fraction of the speed of sound used in :math:`\\tau`.
     degree : int
         Quadrature exactness degree for cells and faces.
+    viscous_strong_residual : bool
+        Viscous discretizations only: include the divergence of the
+        reconstructed viscous flux in the SUPG strong residual (default; needed
+        for second-order accuracy where viscous terms matter).
     """
 
     stabilization: str = "supg"
@@ -157,6 +164,7 @@ class EulerSettings:
     sc_smoothing: float = 0.01
     entropy_fix: float = 0.1
     degree: int = 2
+    viscous_strong_residual: bool = True
 
     def __post_init__(self):
         if self.stabilization not in ("supg", "galerkin"):
@@ -304,10 +312,8 @@ def _coefficients_kernel(
     sc_coef: wp.float64,
     sc_beta: int,
     sc_kappa: wp.float64,
-    c_mu: wp.float64,
-    k_visc: wp.float64,
-    mu_law: int,
-    mu_S: wp.float64,
+    vp: ViscousParams,
+    wd: wp.array(dtype=wp.float64),
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
     dt: wp.array(dtype=wp.float64),
@@ -322,11 +328,37 @@ def _coefficients_kernel(
     p = GAMMA1 * (Uc[4] - wp.float64(0.5) * rho * wp.dot(u, u))
     c = wp.sqrt((GAMMA1 + wp.float64(1.0)) * p / rho)
 
-    # viscous diffusivity c_mu mu / rho * max(4/3, gamma/Pr) (zero for inviscid flow)
+    # viscous diffusivity c_mu max(4/3 mu_e, gamma (mu/Pr + mu_t/Pr_t)) / rho (zero for inviscid flow), SA
+    # diffusivity c_mu (mu + rho nut f_n) / (sigma rho) and SA source stiffness |dS/d(rho nut)|
     nu_v = wp.float64(0.0)
-    if c_mu > wp.float64(0.0):
-        T = (GAMMA1 + wp.float64(1.0)) * p / rho
-        nu_v = c_mu * viscosity(T, mu_law, mu_S) / rho * k_visc
+    nu_sa = wp.float64(0.0)
+    src = wp.float64(0.0)
+    if vp.c_mu > wp.float64(0.0):
+        gam = GAMMA1 + wp.float64(1.0)
+        T = gam * p / rho
+        mu = viscosity(T, vp.law, vp.S)
+        mut = wp.float64(0.0)
+        if vp.turb != 0:
+            mut = sa_eddy_viscosity(Uc[5], mu)
+        kq = gam * GAMMA1 * (vp.c_q * mu + vp.c_qt * mut) / vp.c_mu
+        nu_v = vp.c_mu * wp.max(wp.float64(4.0) / wp.float64(3.0) * (mu + mut), kq) / rho
+        nu_sa = nu_v
+        if vp.turb != 0:
+            nu_sa = wp.max(vp.c_mu / SIGMA * (mu + Uc[5] * sa_fn(Uc[5] / mu)) / rho, wp.float64(0.0))
+            dc = wp.float64(0.0)
+            for k in range(nv):
+                dc += Nc[0, k] * wd[conn[e, k]]
+            G = mat36d()
+            for k in range(nv):
+                g = _grad_n(jinv_t, dNc, 0, k)
+                Uk = U[conn[e, k]]
+                for j in range(3):
+                    for m in range(6):
+                        G[j, m] = G[j, m] + g[j] * Uk[m]
+            e5 = vec6d()
+            e5[5] = wp.float64(1.0)
+            src = wp.abs(sa_source_tangent(Uc, G, wp.max(dc, wp.float64(1.0e-30)), mu, e5, mat36d(), wp.float64(0.0),
+                                           vp.c_mu, vp.ft2)[1])
     tinv = mat66d()
     s_dt = wp.float64(0.0)
     s_v = wp.float64(0.0)
@@ -336,9 +368,11 @@ def _coefficients_kernel(
             tinv += abs_jacobian(Uc, g, eps)
         s_dt += wp.abs(wp.dot(u, g)) + c * wp.length(g)
         s_v += wp.dot(g, g)
-    s_dt += nu_v * s_v
+    s_dt += wp.max(nu_v, nu_sa) * s_v
     if supg != 0:
-        tinv += (nu_v * s_v) * wp.identity(n=6, dtype=wp.float64)
+        for m in range(5):
+            tinv[m, m] = tinv[m, m] + nu_v * s_v
+        tinv[5, 5] = tinv[5, 5] + nu_sa * s_v + src
         tau[e] = inverse_qr(tinv)
     else:
         tau[e] = mat66d()
@@ -353,7 +387,12 @@ def _coefficients_kernel(
         lg = wp.length(grho)
         g2 = _flow_norm2(Yinv, gx) + _flow_norm2(Yinv, gy) + _flow_norm2(Yinv, gz)
         h2 = wp.float64(0.0)  # h / 2
-        if lg > wp.float64(0.0):
+        # direction of the density gradient, unless it changes the density by less than 1e-8 across the cell
+        # (round-off of a uniform density, e.g. an impulsive start: a random direction would give a huge h)
+        gmax = wp.float64(0.0)
+        for k in range(nv):
+            gmax = wp.max(gmax, wp.length(_grad_n(jinv_t, dNc, 0, k)))
+        if lg > wp.float64(1.0e-8) * rho * gmax:
             jdir = grho / lg
             sj = wp.float64(0.0)
             for k in range(nv):
@@ -586,8 +625,17 @@ class EulerDiscretization:
     viscous: bool = False
 
     def _viscous_coefficient_args(self) -> list:
-        """Kernel arguments of the viscous part of tau and of the time-step scale (none here)."""
-        return [wp.float64(0.0), wp.float64(0.0), 0, wp.float64(0.0)]
+        """Kernel arguments of the viscous part of tau and of the time-step scale.
+
+        Returns
+        -------
+        list
+            ``[ViscousParams, wall distance per node]`` (zero coefficients and a
+            dummy array here).
+        """
+        if not hasattr(self, "_no_wall_distance"):
+            self._no_wall_distance = wp.zeros(1, dtype=wp.float64, device=self.device)
+        return [viscous_params(None), self._no_wall_distance]
 
     def _strong_source_terms(self, U: wp.array):
         """Extra strong-residual terms at the cell centers and quadrature points (none here).

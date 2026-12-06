@@ -292,8 +292,35 @@ Laminar Navier-Stokes (M5)
   the diagonal block. The launches run in order on one stream, so no
   synchronization with the assembly kernels is needed.
 
-Wall distance (to survey in M6)
--------------------------------
+SA-neg RANS and wall distance (M6)
+----------------------------------
 
-``wp.Mesh`` (BVH over a triangle surface) with ``wp.mesh_query_point*`` is
-the candidate for exact wall distance.
+* **Wall distance.** ``wp.Mesh(points, indices)`` builds a BVH over a
+  triangle surface; ``wp.mesh_query_point_no_sign(id, p, max_dist)`` returns
+  the closest face and barycentric coordinates (the sign queries need a
+  watertight surface, which a wall with a symmetry plane is not). Warp meshes
+  accept only ``wp.vec3`` (single precision) points, which cannot represent
+  first-cell heights of :math:`10^{-6}` of the coordinate magnitude, so
+  :func:`~rans_warp.mesh.wall_distance.wall_distance` uses the BVH only to pick
+  a candidate face and re-evaluates the distance in double precision to it
+  and to every face sharing one of its vertices (a vertex-to-face CSR), with
+  coordinates shifted to the wall's center. Nearly degenerate triangles are
+  skipped by the query; quadrilaterals are split into two triangles. The
+  tests check :math:`10^{-7}` first-cell distances at coordinates of
+  :math:`10^3` to round-off.
+* **Kernel parameters as a struct.** The viscous coefficients
+  (:math:`c_\mu`, :math:`c_q`, :math:`c_{qt}`, viscosity law, Sutherland
+  constant, turbulence switches) travel in a ``@wp.struct``
+  (:class:`~rans_warp.physics.viscous.ViscousParams`) built on the host, so the
+  same kernels serve laminar and RANS runs; ``wp.func`` code branches on
+  ``vp.turb`` at run time.
+* **Forward mode by hand, again.** The SA source returns its value and its
+  directional derivative as a ``wp.vec2d`` from one function
+  (:func:`~rans_warp.physics.sa_neg.sa_source_tangent`), so the residual and
+  Jacobian kernels share the code; the derivative of :math:`\mu(T)` is passed
+  in by the caller. Branches (:math:`\tilde S` modification, the :math:`r`
+  limiter, the sign of :math:`\tilde\nu`) are taken on the base state,
+  matching the complex-step reference.
+* A Warp kernel variable keeps the type of its first assignment: reusing a
+  name (``c`` as a float, then as a loop index) is a compile error, not a
+  shadowing.

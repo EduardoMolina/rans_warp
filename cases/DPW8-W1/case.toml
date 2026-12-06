@@ -1,0 +1,55 @@
+# DPW-8 scatter test case 1d: DPW-III wing W1, steady RANS, SA-neg (all terms)
+# M 0.76, Re 5e6 on Cref = 7.7778 in, T 322.22 K (580 R), alpha 0.5 deg, chi_inf 3,
+# Pr 0.72, Pr_t 0.9, adiabatic wall. Grid in inches (semispan 30), symmetry plane y = 0.
+# Status (M6): does not converge yet; see docs/verification (airfoil and wing cases).
+
+[mesh]
+file = "L1.cgns"
+
+[flow]
+equations = "rans"
+mach = 0.76
+alpha = 0.5
+reynolds = 642857.1428571428           # 5e6 per 7.7778 in
+reference_temperature = 322.22
+sutherland_temperature = 110.333       # 198.6 R
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true
+
+[boundaries]
+1_Box = "farfield"
+2_POS = "slip_wall"                    # symmetry plane
+3_WING_LOWER = "no_slip_adiabatic"
+4_WING_UPPER = "no_slip_adiabatic"
+5_WING_TE = "no_slip_adiabatic"
+6_WING_TIP = "no_slip_adiabatic"
+
+[reference]
+area = 225.0                           # semispan (in^2)
+length = 7.7778
+moment_center = [6.0726, 0.0, 0.0]
+
+[discretization]
+shock_capturing = true
+viscous_strong_residual = true
+
+[solver]
+max_iterations = 400
+rel_tol = 1e-10
+cfl_initial = 10.0
+cfl_growth_min = 1.2
+cfl_floor_above = 1e-8
+preconditioner = "ilu0"
+
+[output]
+directory = "output"
+name = "w1_L1"
+force_interval = 5
+
+[runtime]
+device = "cpu"

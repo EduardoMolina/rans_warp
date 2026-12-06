@@ -519,6 +519,167 @@ Two findings shaped the setup:
 Produced by ``python scripts/verify_navier_stokes.py`` (all three studies,
 about 20 minutes on the CPU device).
 
+Results: SA-neg RANS (M6, part 1)
+---------------------------------
+
+Tests in ``tests/physics/test_sa_neg.py``,
+``tests/physics/test_viscous.py``, ``tests/mesh/test_wall_distance.py``,
+``tests/discretization/test_rans.py``, ``tests/verification/test_rans_mms.py``,
+``tests/post/test_forces.py`` and ``tests/validation/test_rans_cases.py``;
+theory in :doc:`../theory_manual/turbulence_model`.
+
+* **SA-neg source**: the Warp source term equals an independent NumPy
+  evaluation, and its hand-written tangent agrees with complex-step
+  derivatives (with and without :math:`f_{t2}`); the samples cover both
+  branches of the :math:`\tilde S` modification and the negative branch,
+  which is also checked against a hand calculation. Zero :math:`\tilde\nu`
+  gives zero source, and in the log layer
+  (:math:`\tilde\nu = \kappa u_\tau d`) the source equals its exact value.
+* **Turbulent viscous flux**: :math:`\mu_t`, the turbulent heat flux and the
+  SA diffusion flux, and their tangent, agree with NumPy and complex-step
+  evaluations.
+* **Wall distance**: exact on planar walls, equal to a brute-force search on
+  curved walls of every cell type, and accurate for thin layers far from the
+  origin (where the single-precision BVH alone is not).
+* **Jacobian**: the assembled RANS Jacobian equals central differences of
+  the residual for a positive :math:`\tilde\nu` field and for one that changes
+  sign, with and without :math:`f_{t2}`.
+* **Free-stream preservation** with :math:`\chi_\infty = 3` on every cell
+  type, strong :math:`\tilde\nu = 0` at no-slip walls, and the laminar limit
+  (:math:`\chi = 0` reproduces the Navier-Stokes residual).
+* **Forces**: pressure forces on planar faces are integrated exactly, and the
+  lift, drag and pitching-moment axes follow the free stream.
+* **Initial state**: the impulsive start keeps the free-stream pressure at
+  adiabatic walls, and shock capturing gives no viscosity where the density
+  is uniform (see :ref:`sec-shock-capturing` and the airfoil and wing
+  cases below).
+
+Order of accuracy (manufactured solution)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The manufactured solution
+(:class:`~rans_warp.verification.rans_mms.RANSManufacturedSolution`) adds a
+:math:`\tilde\nu` field and an analytic wall distance to the Navier-Stokes
+one, at Re = 100. Two fields are used: a positive one
+(:math:`\tilde\nu/\nu_\infty = 6 + 4\sin(x + y + z)`), and one that is
+negative on about 35 % of the box
+(:math:`0.5 + 2\sin(2(x + y + z))`), which exercises the SA-neg branch.
+The error norm covers all six variables (:math:`\tilde\nu` scaled by its
+mean); all boundaries are Dirichlet conditions.
+
+With the reconstructed viscous strong residual every cell type converges at
+second order for both fields (2.06–2.10 on the finest pair for the positive
+field, 2.10–2.20 for the sign-changing one). Without it the order drops to
+1.71 on hexahedra and 1.81 on mixed meshes, which is why the reconstruction
+stays on by default.
+
+.. image:: figures/rans_mms_light.png
+   :class: only-light
+   :alt: Discrete L2 error against mesh size for the RANS manufactured
+         solution on every cell type: positive nu-tilde with and without
+         the viscous strong residual, and a nu-tilde field that changes sign.
+
+.. image:: figures/rans_mms_dark.png
+   :class: only-dark
+   :alt: Discrete L2 error against mesh size for the RANS manufactured
+         solution on every cell type: positive nu-tilde with and without
+         the viscous strong residual, and a nu-tilde field that changes sign.
+
+.. csv-table:: MMS study of the RANS discretization (``steps``: PTC steps to convergence)
+   :file: data/rans_mms.csv
+   :header-rows: 1
+
+Turbulent flat plate (NASA TMR)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The zero-pressure-gradient plate of the NASA Turbulence Modeling Resource
+:cite:p:`tmr` (:func:`~rans_warp.verification.turbulent_plate.turbulent_plate_case`):
+:math:`M_\infty = 0.2`, :math:`Re = 5\times10^6` per unit length,
+:math:`T_\infty = 300` K, :math:`\chi_\infty = 3`, a plate of length 2
+behind a symmetry plane of length 0.33, hexahedra (12 cells upstream, 48
+along the plate, 48 across with a geometric wall spacing of
+:math:`2\times10^{-6}`, 5978 nodes). The run converges to :math:`10^{-9}`
+relative in 102 PTC steps (33 minutes on the CPU device). The skin friction at
+:math:`x = 0.97` is 0.002669, 1.5 % below the TMR SA value of about 0.00271 on
+its finest grids, with :math:`y^+ = 0.37` at the first node. Between
+:math:`x = 0.3` and 1.9 the skin friction is 6–9 % below the correlation
+:math:`0.455/\ln^2(0.06\,Re_x)`, as is SA on the TMR grids.
+
+.. image:: figures/turbulent_plate_light.png
+   :class: only-light
+   :alt: Skin friction along the turbulent flat plate, slightly below the
+         turbulent correlation and on top of the TMR SA value at x = 0.97.
+
+.. image:: figures/turbulent_plate_dark.png
+   :class: only-dark
+   :alt: Skin friction along the turbulent flat plate, slightly below the
+         turbulent correlation and on top of the TMR SA value at x = 0.97.
+
+Two solver settings were needed:
+
+* **CFL ramp through the transient**: the residual rises by more than an order of
+  magnitude while the turbulent boundary layer develops. With the default
+  CFL control (hold the CFL number while the residual rises) the CFL number
+  fell to 80 and the run stalled with the skin friction still 58 % high;
+  ramping by 1.2 per clean step (``cfl_growth_min = 1.2``,
+  ``cfl_floor_above = 1e-7``) passes the transient.
+* **Node order**: with the generator's plane-by-plane numbering, GMRES
+  preconditioned by ILU(0) or line Gauss-Seidel hit its iteration limit at
+  CFL numbers around :math:`10^3` and the residual dropped only
+  :math:`10^{-5}`–:math:`10^{-6}` in 200–300 steps. Reverse Cuthill-McKee
+  ordering (:func:`~rans_warp.mesh.ordering.rcm_order`) with ILU(0) and
+  GMRES(80) converges.
+
+Airfoil and wing cases (DPW-8 OAT15A, W1)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The DPW-8 scatter cases ``cases/Oat15a`` (test case 1c: OAT15A airfoil,
+:math:`M_\infty = 0.73`, :math:`Re_c = 3\times10^6`,
+:math:`\alpha = 1.5^\circ`, Level-1 grid, 2340 nodes, symmetry planes
+instead of periodic side walls) and ``cases/DPW8-W1`` (test case 1d: wing
+W1, :math:`M_\infty = 0.76`, :math:`Re = 5\times10^6`,
+:math:`\alpha = 0.5^\circ`, L1 grid, 150,292 nodes) **do not converge
+yet**. Findings so far:
+
+* **Shock capturing at the impulsive start**: with the free stream as the
+  initial state, the strong residual at the wall is large while the density
+  is uniform, so :math:`h` followed the round-off direction of
+  :math:`\nabla\rho` and the initial residual was :math:`3\times10^6` times
+  larger than without shock capturing. Fixed (:ref:`sec-shock-capturing`),
+  and adiabatic wall nodes now start at the free-stream pressure. After one
+  step, however, the viscosity switches on in the boundary layer and every
+  step is rejected, even at CFL 0.1.
+* **Without shock capturing** the residual rises during the start-up
+  transient (lift and the wake develop over the 1000-chord far field) while
+  the CFL number ramps. The wall becomes cold and dense (:math:`T_w` down to
+  0.4, against a recovery temperature of 1.09), and a wall node next to the
+  blunt trailing edge of the OAT15A collapses (:math:`\rho \to 0`), which
+  stops the solver. Holding the CFL number at 2 avoids the collapse but the
+  wall still cools. The W1 wing shows the same cooling within six steps.
+  An inviscid run on the OAT15A grid also stalls, with a near-vacuum at
+  the trailing-edge corner.
+* **Diagnosis**: the density of a no-slip wall node enters neither the
+  Galerkin mass flux nor the wall pressure (both depend on
+  :math:`\rho\mathbf u = 0` and :math:`\rho E` only); only heat conduction
+  and SUPG determine it, a weakly controlled mode. On the OAT15A boundary
+  layer (about eight points, growth ratio 1.5–2) the SUPG term at the first
+  node off the wall is as large as the viscous term and cancels it: the first
+  node keeps :math:`u \approx 0.89`, above the edge velocity. The
+  reconstructed viscous divergence does not change this (residuals within
+  10 %), and a laminar flat plate on a similar wall-normal grid shows the
+  same SUPG error (skin friction 32 % low at mid-plate) while its wall
+  temperature stays correct.
+* **Checks that pass**: the adiabatic recovery temperature on a laminar
+  flat plate at :math:`M_\infty = 0.73` is exact (1.0902–1.0906 against
+  1.0904), and the linear solves converge on the OAT15A Jacobian with every
+  preconditioner.
+
+The OAT15A Level-1 grid has 64 faces around the airfoil; workshop results
+need the finer levels in any case.
+
+Produced by ``python scripts/verify_rans.py`` (MMS and flat plate, about
+an hour on the CPU device).
+
 Verification (is the code solving the equations right?)
 -------------------------------------------------------
 
@@ -539,6 +700,6 @@ Validation (are we solving the right equations?)
 * Supersonic wedge (oblique shock relations), subsonic bump, ONERA M6
   (inviscid) (M3).
 * Laminar flat plate (Blasius) (M5).
-* NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate,
-  bump-in-channel, NACA 0012 (M6).
+* NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate (M6,
+  done), bump-in-channel, NACA 0012 (M6).
 * DPW-8 CRM wing-body and HLPW-6 CRM-HL against workshop results (M10).

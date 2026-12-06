@@ -50,6 +50,28 @@ default to no-slip), and moving or isothermal walls take per-marker values::
     temperature = 1.0                    # T_w / T_inf (isothermal walls)
     velocity = [0.0, 0.0, 0.0]           # wall velocity / a_inf
 
+RANS runs set ``equations = "rans"`` (Spalart-Allmaras SA-neg) and may tune
+the model in ``[turbulence]``; ``[reference]`` sets the reference values of the
+force coefficients (grid units)::
+
+    [flow]
+    equations = "rans"
+    mach = 0.76
+    reynolds = 642857.0                  # per grid unit
+    reference_temperature = 322.22       # K
+    sutherland_temperature = 110.33      # K
+
+    [turbulence]                         # SAModel fields
+    model = "sa-neg"
+    chi_inf = 3.0
+    prandtl_turbulent = 0.9
+    ft2 = true
+
+    [reference]
+    area = 225.0
+    length = 7.7778
+    moment_center = [6.0726, 0.0, 0.0]
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -61,15 +83,20 @@ from pathlib import Path
 
 from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
+from rans_warp.physics.sa_neg import SAModel
+from rans_warp.post.forces import ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
 __all__ = [
-    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "WallConfig", "load_case",
-    "parse_case",
+    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "TURBULENCE_MODELS",
+    "WallConfig", "load_case", "parse_case",
 ]
 
-EQUATIONS = ("euler", "navier_stokes")
+EQUATIONS = ("euler", "navier_stokes", "rans")
 """Governing equations a case can select."""
+
+TURBULENCE_MODELS = ("sa-neg",)
+"""Turbulence models of ``equations = "rans"``."""
 
 
 class CaseError(ValueError):
@@ -103,13 +130,15 @@ class FlowConfig:
     mach, alpha, beta : float
         Free-stream Mach number, angle of attack and sideslip (degrees).
     reynolds : float or None
-        Reynolds number per grid unit (Navier-Stokes only, required there).
+        Reynolds number per grid unit (viscous equations only, required there).
     prandtl : float
         Laminar Prandtl number.
     viscosity_law : str
         ``"sutherland"`` or ``"constant"``.
     reference_temperature : float
         Free-stream temperature in kelvin (Sutherland's law).
+    sutherland_temperature : float
+        Sutherland's temperature in kelvin.
     """
 
     equations: str = "euler"
@@ -120,11 +149,12 @@ class FlowConfig:
     prandtl: float = 0.72
     viscosity_law: str = "sutherland"
     reference_temperature: float = 288.15
+    sutherland_temperature: float = 110.4
 
     @property
     def viscous(self) -> bool:
         """bool: Whether the equations have viscous terms."""
-        return self.equations == "navier_stokes"
+        return self.equations in ("navier_stokes", "rans")
 
     def gas(self):
         """Transport properties of a viscous run.
@@ -137,7 +167,8 @@ class FlowConfig:
         from rans_warp.physics.viscous import ViscousGas
 
         return ViscousGas(reynolds=self.reynolds, prandtl=self.prandtl, viscosity_law=self.viscosity_law,
-                          reference_temperature=self.reference_temperature)
+                          reference_temperature=self.reference_temperature,
+                          sutherland_temperature=self.sutherland_temperature)
 
     def freestream(self) -> FreeStream:
         """Free-stream conditions.
@@ -183,10 +214,14 @@ class OutputConfig:
         Output directory, absolute.
     name : str
         Base name of the output files.
+    force_interval : int
+        Record the force coefficients in the history every this many steps
+        (0: only at the end).
     """
 
     directory: Path
     name: str = "solution"
+    force_interval: int = 1
 
 
 @dataclass(frozen=True)
@@ -212,6 +247,10 @@ class CaseConfig:
         Output files.
     device : str or None
         Warp device alias (``None`` for the default device).
+    turbulence : SAModel or None
+        Turbulence model options (``equations = "rans"`` only).
+    reference : ReferenceValues
+        Reference values of the force coefficients.
     """
 
     mesh: MeshConfig
@@ -222,9 +261,12 @@ class CaseConfig:
     solver: PTCSettings = field(default_factory=PTCSettings)
     output: OutputConfig = field(default_factory=lambda: OutputConfig(Path("output").resolve()))
     device: str | None = None
+    turbulence: SAModel | None = None
+    reference: ReferenceValues = field(default_factory=ReferenceValues)
 
 
-_SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime"}
+_SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
+             "reference"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -272,13 +314,24 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
         raise CaseError(f"Unsupported equations {flow.equations!r} (available: {list(EQUATIONS)})")
     if flow.viscous:
         if flow.reynolds is None:
-            raise CaseError("[flow] needs 'reynolds' for equations = 'navier_stokes'")
+            raise CaseError(f"[flow] needs 'reynolds' for equations = {flow.equations!r}")
         try:
             flow.gas()
         except ValueError as exc:
             raise CaseError(f"Invalid [flow]: {exc}") from exc
     elif flow.reynolds is not None:
-        raise CaseError("[flow] 'reynolds' is only used with equations = 'navier_stokes'")
+        raise CaseError("[flow] 'reynolds' is only used with equations = 'navier_stokes' or 'rans'")
+
+    turbulence = None
+    if "turbulence" in data and flow.equations != "rans":
+        raise CaseError("[turbulence] needs equations = 'rans'")
+    if flow.equations == "rans":
+        tdata = dict(data.get("turbulence", {}))
+        model = str(tdata.pop("model", "sa-neg")).lower()
+        if model not in TURBULENCE_MODELS:
+            raise CaseError(f"Unknown turbulence model {model!r} (available: {list(TURBULENCE_MODELS)})")
+        turbulence = _build(SAModel, tdata, "turbulence")
+    reference = _build(ReferenceValues, data.get("reference", {}), "reference")
 
     walls = {}
     for name, values in data.get("walls", {}).items():
@@ -286,7 +339,7 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
             raise CaseError(f"[walls.{name}] must be a table")
         walls[name] = _build(WallConfig, values, f"walls.{name}")
     if walls and not flow.viscous:
-        raise CaseError("[walls] needs equations = 'navier_stokes'")
+        raise CaseError("[walls] needs viscous equations ('navier_stokes' or 'rans')")
 
     boundaries = {}
     for name, kind in data.get("boundaries", {}).items():
@@ -304,7 +357,10 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     unknown = set(runtime) - {"device"}
     if unknown:
         raise CaseError(f"Unknown key(s) in [runtime]: {sorted(unknown)}; allowed: ['device']")
-    return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"))
+    if out_cfg.force_interval < 0:
+        raise CaseError("Invalid [output]: force_interval must be non-negative")
+    return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
+                      reference)
 
 
 def load_case(path: str | Path) -> CaseConfig:

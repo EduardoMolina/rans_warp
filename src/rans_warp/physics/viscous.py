@@ -18,8 +18,16 @@ free stream). The viscous flux in direction :math:`x_j` is
 with :math:`c_\mu = M_\infty/Re` and :math:`c_q = c_\mu/((\gamma-1)Pr)`. The
 viscosity follows Sutherland's law,
 :math:`\mu = T^{3/2}(1 + S)/(T + S)` with :math:`S = 110.4\,\mathrm K/T_\infty`,
-or is constant (:math:`\mu = 1`). The turbulence component is zero here
-(milestone M6 adds it).
+or is constant (:math:`\mu = 1`).
+
+In RANS runs (:attr:`ViscousParams.turb` = 1) the Spalart-Allmaras eddy
+viscosity :math:`\mu_t` (:func:`rans_warp.physics.sa_neg.sa_eddy_viscosity`)
+is added: :math:`\mu \to \mu + \mu_t` in the stress and
+:math:`c_q\mu \to c_q\mu + c_{qt}\mu_t` in the heat flux, with
+:math:`c_{qt} = c_\mu/((\gamma-1)Pr_t)`, and the sixth component carries the
+SA diffusion flux
+:math:`F^v_{j,6} = (c_\mu/\sigma)(\mu + \rho\tilde\nu f_n)\,\partial_j\tilde\nu`.
+Kernels receive the coefficients in a :class:`ViscousParams` struct.
 
 The flux is a function of the state and its gradient,
 :math:`F^v(U, \nabla U)`, and the code needs its exact linearization. Warp
@@ -42,10 +50,15 @@ import numpy as np
 import warp as wp
 
 from rans_warp.physics.gas import GAMMA as _GAMMA
+from rans_warp.physics.sa_neg import (
+    SA_CONSTANTS, SIGMA, sa_eddy_viscosity, sa_eddy_viscosity_tangent, sa_fn, sa_fn_dchi,
+)
 from rans_warp.types import mat36d, vec6d
 
 __all__ = [
     "ViscousGas",
+    "ViscousParams",
+    "viscous_params",
     "viscosity",
     "viscosity_dT",
     "viscous_flux",
@@ -57,6 +70,37 @@ GAMMA = wp.constant(wp.float64(_GAMMA))
 GAMMA1 = wp.constant(wp.float64(_GAMMA - 1.0))
 
 _LAWS = {"constant": 0, "sutherland": 1}
+
+
+@wp.struct
+class ViscousParams:
+    """Coefficients of the viscous flux passed to kernels.
+
+    Attributes
+    ----------
+    c_mu : float64
+        :math:`M_\\infty/Re` (0 for inviscid flow).
+    c_q : float64
+        Laminar heat-flux factor :math:`c_\\mu/((\\gamma-1)Pr)`.
+    c_qt : float64
+        Turbulent heat-flux factor :math:`c_\\mu/((\\gamma-1)Pr_t)`.
+    law : int32
+        0: constant viscosity, 1: Sutherland's law.
+    S : float64
+        Nondimensional Sutherland constant.
+    turb : int32
+        1 for Spalart-Allmaras RANS (eddy viscosity and SA diffusion), 0 for laminar flow.
+    ft2 : int32
+        1 to include the :math:`f_{t2}` terms of the SA source.
+    """
+
+    c_mu: wp.float64
+    c_q: wp.float64
+    c_qt: wp.float64
+    law: wp.int32
+    S: wp.float64
+    turb: wp.int32
+    ft2: wp.int32
 
 
 @dataclass(frozen=True)
@@ -144,7 +188,39 @@ class ViscousGas:
         return T**1.5 * (1.0 + S) / (T + S)
 
 
-def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: float) -> np.ndarray:
+def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -> ViscousParams:
+    """Build the kernel struct of the viscous coefficients.
+
+    Parameters
+    ----------
+    gas : ViscousGas or None
+        Transport properties; ``None`` gives the inviscid (all-zero) struct.
+    mach : float, optional
+        Free-stream Mach number.
+    turbulence : rans_warp.physics.sa_neg.SAModel, optional
+        Spalart-Allmaras options for RANS; ``None`` for laminar flow.
+
+    Returns
+    -------
+    ViscousParams
+        The struct.
+    """
+    p = ViscousParams()
+    p.c_mu = p.c_q = p.c_qt = p.S = wp.float64(0.0)
+    p.law = p.turb = p.ft2 = 0
+    if gas is None:
+        return p
+    c_mu, c_q = gas.coefficients(mach)
+    p.c_mu, p.c_q = wp.float64(c_mu), wp.float64(c_q)
+    p.law, p.S = gas.law_id, wp.float64(gas.sutherland_constant)
+    if turbulence is not None:
+        p.turb = 1
+        p.ft2 = int(turbulence.ft2)
+        p.c_qt = wp.float64(c_mu / ((_GAMMA - 1.0) * turbulence.prandtl_turbulent))
+    return p
+
+
+def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: float, turbulence=None) -> np.ndarray:
     """Viscous flux tensor (NumPy reference; works with complex arrays).
 
     Parameters
@@ -157,6 +233,8 @@ def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: floa
         Transport properties.
     mach : float
         Free-stream Mach number.
+    turbulence : rans_warp.physics.sa_neg.SAModel, optional
+        Add the Spalart-Allmaras eddy viscosity and diffusion flux.
 
     Returns
     -------
@@ -175,12 +253,25 @@ def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: floa
                       + 0.5 * np.sum(u * u, axis=-1)[..., None] * grho)
     gT = (g * gp - T[..., None] * grho) / rho[..., None]
     mu = gas.viscosity(T)
+    mut = 0.0 * mu
+    k = c_q * mu
+    if turbulence is not None:
+        sa = SA_CONSTANTS
+        q = U[..., 5]
+        chi = q / mu
+        mut = np.where(np.real(q) > 0, q * chi**3 / (chi**3 + sa["cv1"] ** 3), 0.0)
+        k = k + c_mu / ((g - 1.0) * turbulence.prandtl_turbulent) * mut
     div = np.trace(Gu, axis1=-2, axis2=-1)
     eye = np.eye(3)
-    tau = c_mu * mu[..., None, None] * (Gu + np.swapaxes(Gu, -1, -2) - 2.0 / 3.0 * div[..., None, None] * eye)
+    tau = c_mu * (mu + mut)[..., None, None] * (Gu + np.swapaxes(Gu, -1, -2) - 2.0 / 3.0 * div[..., None, None] * eye)
     F = np.zeros(np.broadcast_shapes(U.shape[:-1], G.shape[:-2]) + (3, 6), dtype=np.result_type(U, G))
     F[..., :, 1:4] = tau
-    F[..., :, 4] = np.einsum("...ji,...i->...j", tau, u) + c_q * mu[..., None] * gT
+    F[..., :, 4] = np.einsum("...ji,...i->...j", tau, u) + k[..., None] * gT
+    if turbulence is not None:
+        nut = q / rho
+        fn = np.where(np.real(chi) < 0, (sa["cn1"] + chi**3) / (sa["cn1"] - chi**3), 1.0)
+        gnu = (G[..., :, 5] - nut[..., None] * grho) / rho[..., None]
+        F[..., :, 5] = c_mu / sa["sigma"] * (mu + q * fn)[..., None] * gnu
     return F
 
 
@@ -210,16 +301,21 @@ def _velocity_gradient(G: mat36d, u: wp.vec3d, rho: wp.float64) -> wp.mat33d:
 
 
 @wp.func
-def viscous_flux(U: vec6d, G: mat36d, c_mu: wp.float64, c_q: wp.float64, law: int, S: wp.float64) -> mat36d:
+def viscous_flux(U: vec6d, G: mat36d, p: ViscousParams) -> mat36d:
     """Viscous flux tensor :math:`F^v(U, \\nabla U)` (rows: directions)."""
     rho = U[0]
     u = wp.vec3d(U[1], U[2], U[3]) / rho
     uu = wp.dot(u, u)
-    p = GAMMA1 * (U[4] - wp.float64(0.5) * rho * uu)
-    T = GAMMA * p / rho
+    pr = GAMMA1 * (U[4] - wp.float64(0.5) * rho * uu)
+    T = GAMMA * pr / rho
     Gu = _velocity_gradient(G, u, rho)
     div = Gu[0, 0] + Gu[1, 1] + Gu[2, 2]
-    mu = viscosity(T, law, S)
+    mu = viscosity(T, p.law, p.S)
+    mut = wp.float64(0.0)
+    if p.turb != 0:
+        mut = sa_eddy_viscosity(U[5], mu)
+    mue = p.c_mu * (mu + mut)
+    k = p.c_q * mu + p.c_qt * mut
     F = mat36d()
     for j in range(3):
         gp = GAMMA1 * (G[j, 4] - (u[0] * G[j, 1] + u[1] * G[j, 2] + u[2] * G[j, 3]) + wp.float64(0.5) * uu * G[j, 0])
@@ -229,16 +325,21 @@ def viscous_flux(U: vec6d, G: mat36d, c_mu: wp.float64, c_q: wp.float64, law: in
             s = Gu[j, i] + Gu[i, j]
             if i == j:
                 s = s - (wp.float64(2.0) / wp.float64(3.0)) * div
-            tau = c_mu * mu * s
+            tau = mue * s
             F[j, 1 + i] = tau
             work += u[i] * tau
-        F[j, 4] = work + c_q * mu * gT
+        F[j, 4] = work + k * gT
+    if p.turb != 0:
+        q = U[5]
+        nut = q / rho
+        dcoef = p.c_mu / SIGMA * (mu + q * sa_fn(q / mu))
+        for j in range(3):
+            F[j, 5] = dcoef * (G[j, 5] - nut * G[j, 0]) / rho
     return F
 
 
 @wp.func
-def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, c_mu: wp.float64, c_q: wp.float64, law: int,
-                         S: wp.float64) -> mat36d:
+def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, p: ViscousParams) -> mat36d:
     """Directional derivative of :func:`viscous_flux` along :math:`(\\delta U, \\delta\\nabla U)` (forward mode)."""
     rho = U[0]
     drho = dU[0]
@@ -246,12 +347,21 @@ def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, c_mu: wp.fl
     du = (wp.vec3d(dU[1], dU[2], dU[3]) - u * drho) / rho
     uu = wp.dot(u, u)
     udu = wp.dot(u, du)
-    p = GAMMA1 * (U[4] - wp.float64(0.5) * rho * uu)
-    dp = GAMMA1 * (dU[4] - wp.dot(u, wp.vec3d(dU[1], dU[2], dU[3])) + wp.float64(0.5) * uu * drho)
-    T = GAMMA * p / rho
-    dT = (GAMMA * dp - T * drho) / rho
-    mu = viscosity(T, law, S)
-    dmu = viscosity_dT(T, law, S) * dT
+    pr = GAMMA1 * (U[4] - wp.float64(0.5) * rho * uu)
+    dpr = GAMMA1 * (dU[4] - wp.dot(u, wp.vec3d(dU[1], dU[2], dU[3])) + wp.float64(0.5) * uu * drho)
+    T = GAMMA * pr / rho
+    dT = (GAMMA * dpr - T * drho) / rho
+    mu = viscosity(T, p.law, p.S)
+    dmu = viscosity_dT(T, p.law, p.S) * dT
+    mut = wp.float64(0.0)
+    dmut = wp.float64(0.0)
+    if p.turb != 0:
+        mut = sa_eddy_viscosity(U[5], mu)
+        dmut = sa_eddy_viscosity_tangent(U[5], mu, dU[5], dmu)
+    mue = p.c_mu * (mu + mut)
+    dmue = p.c_mu * (dmu + dmut)
+    k = p.c_q * mu + p.c_qt * mut
+    dk = p.c_q * dmu + p.c_qt * dmut
     Gu = _velocity_gradient(G, u, rho)
     dGu = wp.mat33d()
     for j in range(3):
@@ -275,9 +385,25 @@ def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, c_mu: wp.fl
             if i == j:
                 s = s - (wp.float64(2.0) / wp.float64(3.0)) * div
                 ds = ds - (wp.float64(2.0) / wp.float64(3.0)) * ddiv
-            tau = c_mu * mu * s
-            dtau = c_mu * (dmu * s + mu * ds)
+            tau = mue * s
+            dtau = dmue * s + mue * ds
             dF[j, 1 + i] = dtau
             dwork += du[i] * tau + u[i] * dtau
-        dF[j, 4] = dwork + c_q * (dmu * gT + mu * dgT)
+        dF[j, 4] = dwork + dk * gT + k * dgT
+    if p.turb != 0:
+        q = U[5]
+        dq = dU[5]
+        nut = q / rho
+        dnut = (dq - nut * drho) / rho
+        chi = q / mu
+        dchi = (dq - chi * dmu) / mu
+        fn = sa_fn(chi)
+        dfn = sa_fn_dchi(chi) * dchi
+        cs = p.c_mu / SIGMA
+        dcoef = cs * (mu + q * fn)
+        ddcoef = cs * (dmu + dq * fn + q * dfn)
+        for j in range(3):
+            gnu = (G[j, 5] - nut * G[j, 0]) / rho
+            dgnu = (dG[j, 5] - dnut * G[j, 0] - nut * dG[j, 0] - gnu * drho) / rho
+            dF[j, 5] = ddcoef * gnu + dcoef * dgnu
     return dF

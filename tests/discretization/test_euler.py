@@ -149,6 +149,20 @@ def test_shock_capturing_vanishes_for_uniform_flow(cpu_device):
         assert not np.any(v.numpy())
 
 
+def test_shock_capturing_needs_density_variation(cpu_device):
+    """No viscosity where the density is uniform (its gradient gives no direction for h)."""
+    m = box_mesh("hex", (6, 3, 3), lengths=(50.0, 0.01, 1.0), perturb=0.1, seed=3)  # high aspect ratio
+    x = m.coords
+    vel = np.stack([0.7 * np.sin(300.0 * x[:, 1]), 0.0 * x[:, 0], 0.1 * x[:, 2]], 1)  # wall-like shear
+    p = (1.0 + 0.2 * np.cos(0.1 * x[:, 0])) / 1.4
+    disc = EulerDiscretization(m, FS, _farfield(m), device=cpu_device)
+    ct = list(disc.dmesh.cells)[0]
+    U = primitive_to_conservative(np.ones(m.n_nodes) + 1e-12 * np.sin(x[:, 0]), vel, p, np.ones(m.n_nodes))
+    assert not np.any(disc.coefficients(wp.array(U, dtype=vec6d, device=cpu_device)).nu[ct].numpy())
+    U = primitive_to_conservative(1.0 + 0.1 * x[:, 2], vel, p, np.ones(m.n_nodes))
+    assert np.all(disc.coefficients(wp.array(U, dtype=vec6d, device=cpu_device)).nu[ct].numpy() > 0.0)
+
+
 def test_shock_capturing_options(cpu_device):
     m = box_mesh("hex", 3, perturb=0.2, seed=5)
     U = wp.array(_smooth_state(m.coords), dtype=vec6d, device=cpu_device)

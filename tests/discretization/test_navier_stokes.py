@@ -264,6 +264,22 @@ def test_dirichlet_conditions(cpu_device):
         np.testing.assert_array_equal(J[6 * i:6 * i + 6], np.eye(6 * m.n_nodes)[6 * i:6 * i + 6])
 
 
+def test_initial_state_keeps_wall_pressure(cpu_device):
+    """The impulsive start keeps the free-stream pressure at adiabatic walls; isothermal walls get T_w."""
+    m = box_mesh("hex", 3)
+    bcs = {mk.name: "farfield" for mk in m.markers}
+    bcs.update(ymin="no_slip_adiabatic", ymax="no_slip_isothermal")
+    disc = NavierStokesDiscretization(m, FS, GAS, bcs, wall_temperature={"ymax": 1.3}, device=cpu_device)
+    U = disc.freestream_state().numpy()
+    p = (GAMMA - 1.0) * (U[:, 4] - 0.5 * np.sum(U[:, 1:4] ** 2, axis=1) / U[:, 0])
+    a, iso = m.boundary_nodes(["ymin"]), np.setdiff1d(m.boundary_nodes(["ymax"]), m.boundary_nodes(["ymin"]))
+    np.testing.assert_allclose(U[a, 1:4], 0.0)
+    np.testing.assert_allclose(p[a], 1.0 / GAMMA, rtol=1e-14)
+    np.testing.assert_allclose(GAMMA * p[iso] / U[iso, 0], 1.3, rtol=1e-14)
+    R = disc.residual(wp.array(U, dtype=vec6d, device=cpu_device)).numpy()
+    np.testing.assert_allclose(R[a, 1:4], 0.0, atol=1e-15)  # the strong wall rows are satisfied
+
+
 def test_jacobian_with_dirichlet_matches_finite_differences(cpu_device):
     m = box_mesh("mixed", 2, perturb=0.2, seed=4)
     kinds = ["dirichlet", "pressure_outlet", "no_slip_adiabatic", "farfield", "slip_wall", "no_slip_isothermal"]

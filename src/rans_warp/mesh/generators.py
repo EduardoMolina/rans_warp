@@ -38,8 +38,8 @@ from rans_warp.mesh.mesh import Marker, UnstructuredMesh
 from rans_warp.mesh.topology import exterior_faces, mark_exterior_faces
 
 __all__ = [
-    "box_mesh", "bump_mesh", "classify_box_faces", "cluster_toward_wall", "flat_plate_mesh", "map_mesh",
-    "perturb_interior_nodes", "ramp_mesh",
+    "box_mesh", "bump_mesh", "classify_box_faces", "cluster_toward_wall", "flat_plate_mesh", "geometric_spacing",
+    "map_mesh", "perturb_interior_nodes", "ramp_mesh",
 ]
 
 _KINDS = ("hex", "tet", "prism", "pyramid", "mixed")
@@ -470,6 +470,46 @@ def _stretched(n: int, length: float, beta: float) -> np.ndarray:
     return length * (1.0 - np.tanh(beta * (1.0 - eta)) / np.tanh(beta))
 
 
+def geometric_spacing(n: int, length: float, first: float) -> np.ndarray:
+    """``n + 1`` points on ``[0, length]`` with first spacing ``first`` and a constant growth ratio.
+
+    Parameters
+    ----------
+    n : int
+        Number of intervals.
+    length : float
+        Total length.
+    first : float
+        First interval (``0 < first < length / n`` for clustering toward 0).
+
+    Returns
+    -------
+    numpy.ndarray
+        Increasing points from 0 to ``length``.
+
+    Raises
+    ------
+    ValueError
+        If ``first`` is not in ``(0, length / n]``.
+    """
+    if not 0.0 < first <= length / n:
+        raise ValueError("first spacing must be in (0, length / n]")
+    if np.isclose(first * n, length):
+        return np.linspace(0.0, length, n + 1)
+    lo, hi = 1.0 + 1e-12, 2.0
+    while first * (hi**n - 1.0) / (hi - 1.0) < length:
+        hi *= 2.0
+    for _ in range(200):
+        r = 0.5 * (lo + hi)
+        if first * (r**n - 1.0) / (r - 1.0) < length:
+            lo = r
+        else:
+            hi = r
+    r = 0.5 * (lo + hi)
+    y = np.concatenate([[0.0], np.cumsum(first * r ** np.arange(n))])
+    return y * (length / y[-1])
+
+
 def flat_plate_mesh(
     kind: str = "hex",
     n: tuple[int, int, int] = (16, 32, 32),
@@ -479,6 +519,7 @@ def flat_plate_mesh(
     beta_x: float = 1.5,
     beta_y: float = 3.0,
     width: float | None = None,
+    first_spacing: float | None = None,
 ) -> UnstructuredMesh:
     """A boundary-layer grid over a flat plate, one cell thick in z.
 
@@ -500,6 +541,9 @@ def flat_plate_mesh(
         Clustering strengths (0 for uniform spacing).
     width : float, optional
         Thickness in z (default: the largest x spacing).
+    first_spacing : float, optional
+        Wall-normal spacing at the plate; the y distribution is then geometric
+        (:func:`geometric_spacing`) instead of the tanh map with ``beta_y``.
 
     Returns
     -------
@@ -519,7 +563,7 @@ def flat_plate_mesh(
     if min(n_up, n_plate, n_y) < 1 or min(length, upstream, height) <= 0.0:
         raise ValueError("invalid flat-plate sizes")
     xs = np.concatenate([-_stretched(n_up, upstream, beta_x)[::-1], _stretched(n_plate, length, beta_x)[1:]])
-    ys = _stretched(n_y, height, beta_y)
+    ys = _stretched(n_y, height, beta_y) if first_spacing is None else geometric_spacing(n_y, height, first_spacing)
     w = float(np.max(np.diff(xs))) if width is None else float(width)
     nx = n_up + n_plate
     base = box_mesh(kind, (nx, n_y, 1), (1.0, 1.0, w))
