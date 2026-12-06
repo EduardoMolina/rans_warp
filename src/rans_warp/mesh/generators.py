@@ -21,7 +21,9 @@ Optionally, interior nodes are randomly displaced to obtain distorted cells.
 :func:`ramp_mesh` and :func:`bump_mesh` map a box onto 2-D-like flow domains
 (one cell thick in z) with a deformed lower wall: a compression ramp for
 oblique-shock tests and a channel with a smooth bump. Their markers keep the
-box names (``ymin`` is the lower wall).
+box names (``ymin`` is the lower wall). :func:`flat_plate_mesh` builds a
+boundary-layer grid over a flat plate with a symmetry plane upstream of the
+leading edge (Blasius validation).
 """
 
 from __future__ import annotations
@@ -32,12 +34,12 @@ import numpy as np
 
 from rans_warp.mesh.elements import CELL_INFO, CellType
 from rans_warp.mesh.geometry import cell_volumes_numpy
-from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.mesh.mesh import Marker, UnstructuredMesh
 from rans_warp.mesh.topology import exterior_faces, mark_exterior_faces
 
 __all__ = [
-    "box_mesh", "bump_mesh", "classify_box_faces", "cluster_toward_wall", "map_mesh", "perturb_interior_nodes",
-    "ramp_mesh",
+    "box_mesh", "bump_mesh", "classify_box_faces", "cluster_toward_wall", "flat_plate_mesh", "map_mesh",
+    "perturb_interior_nodes", "ramp_mesh",
 ]
 
 _KINDS = ("hex", "tet", "prism", "pyramid", "mixed")
@@ -458,3 +460,97 @@ def bump_mesh(
         return np.where(np.abs(x) <= 0.5, bump_height * np.sin(np.pi * (x + 0.5)) ** 2, 0.0)
 
     return map_mesh(base, _lower_wall_map(wall, height))
+
+
+def _stretched(n: int, length: float, beta: float) -> np.ndarray:
+    """``n + 1`` points on ``[0, length]`` clustered toward 0 (tanh map; uniform for ``beta = 0``)."""
+    eta = np.linspace(0.0, 1.0, n + 1)
+    if beta <= 0.0:
+        return length * eta
+    return length * (1.0 - np.tanh(beta * (1.0 - eta)) / np.tanh(beta))
+
+
+def flat_plate_mesh(
+    kind: str = "hex",
+    n: tuple[int, int, int] = (16, 32, 32),
+    length: float = 1.0,
+    upstream: float = 0.5,
+    height: float = 0.5,
+    beta_x: float = 1.5,
+    beta_y: float = 3.0,
+    width: float | None = None,
+) -> UnstructuredMesh:
+    """A boundary-layer grid over a flat plate, one cell thick in z.
+
+    The domain is :math:`[-x_u, L] \\times [0, H] \\times [0, w]`; the plate
+    occupies :math:`0 \\le x \\le L` of the lower boundary, with a symmetry
+    plane upstream. Nodes cluster toward the plate (``beta_y``) and, on both
+    sides, toward the leading edge (``beta_x``) with the tanh map of
+    :func:`cluster_toward_wall`.
+
+    Parameters
+    ----------
+    kind : str, optional
+        Cell type(s) for :func:`box_mesh` (not ``"mixed"``).
+    n : tuple of int, optional
+        Divisions upstream of the plate, along the plate, and across.
+    length, upstream, height : float, optional
+        Plate length :math:`L`, upstream extent :math:`x_u` and height :math:`H`.
+    beta_x, beta_y : float, optional
+        Clustering strengths (0 for uniform spacing).
+    width : float, optional
+        Thickness in z (default: the largest x spacing).
+
+    Returns
+    -------
+    UnstructuredMesh
+        Markers ``inflow`` (BCFarfield), ``outflow`` (BCFarfield), ``top``
+        (BCFarfield), ``symmetry`` (BCSymmetryPlane, lower boundary upstream),
+        ``plate`` (BCWallViscous) and ``side`` (BCSymmetryPlane, both z planes).
+
+    Raises
+    ------
+    ValueError
+        For ``kind="mixed"`` or invalid sizes.
+    """
+    if kind == "mixed":
+        raise ValueError("flat_plate_mesh needs planar boundaries: use a single cell type")
+    n_up, n_plate, n_y = (int(v) for v in n)
+    if min(n_up, n_plate, n_y) < 1 or min(length, upstream, height) <= 0.0:
+        raise ValueError("invalid flat-plate sizes")
+    xs = np.concatenate([-_stretched(n_up, upstream, beta_x)[::-1], _stretched(n_plate, length, beta_x)[1:]])
+    ys = _stretched(n_y, height, beta_y)
+    w = float(np.max(np.diff(xs))) if width is None else float(width)
+    nx = n_up + n_plate
+    base = box_mesh(kind, (nx, n_y, 1), (1.0, 1.0, w))
+    u_x, u_y = np.linspace(0.0, 1.0, nx + 1), np.linspace(0.0, 1.0, n_y + 1)
+
+    def mapping(x):
+        x[:, 0] = np.interp(x[:, 0], u_x, xs)
+        x[:, 1] = np.interp(x[:, 1], u_y, ys)
+        return x
+
+    mesh = map_mesh(base, mapping)
+    tol = 1e-9 * max(length + upstream, height)
+    x0, x1 = -upstream, length
+
+    def classify(face_type, faces, coords):
+        x = coords[faces]
+        out = np.full(len(faces), "side", dtype=object)
+        on = {
+            "inflow": np.all(np.abs(x[:, :, 0] - x0) <= tol, axis=1),
+            "outflow": np.all(np.abs(x[:, :, 0] - x1) <= tol, axis=1),
+            "top": np.all(np.abs(x[:, :, 1] - height) <= tol, axis=1),
+        }
+        low = np.all(np.abs(x[:, :, 1]) <= tol, axis=1)
+        on["plate"] = low & np.all(x[:, :, 0] >= -tol, axis=1)
+        on["symmetry"] = low & ~on["plate"]
+        for name, mask in on.items():
+            out[mask] = name
+        return out.astype(str)
+
+    mesh = mark_exterior_faces(mesh, classify)
+    bc = {"inflow": "BCFarfield", "outflow": "BCFarfield", "top": "BCFarfield", "symmetry": "BCSymmetryPlane",
+          "plate": "BCWallViscous", "side": "BCSymmetryPlane"}
+    return UnstructuredMesh(mesh.coords, mesh.cells, mesh.faces, mesh.face_markers,
+                            [Marker(m.name, bc[m.name]) for m in mesh.markers])

@@ -1,0 +1,836 @@
+"""SUPG discretization of the laminar Navier-Stokes equations (milestone M5).
+
+The residual is the Euler residual of :mod:`rans_warp.discretization.euler`
+plus the Galerkin viscous terms,
+
+.. math::
+
+   R_i \\mathrel{+}= \\sum_e \\int_{\\Omega_e} \\partial_j\\phi_i\\, F^v_j(U_h, \\nabla U_h)\\, d\\Omega
+      - \\int_{\\Gamma_{\\rm open}} \\phi_i\\, F^v_j(U_h, \\nabla U_h)\\, n_j\\, d\\Gamma,
+
+with the viscous flux :math:`F^v` of :mod:`rans_warp.physics.viscous`. The
+boundary integral runs over far-field, supersonic, outlet and Dirichlet boundaries,
+with the gradient of the cell that owns the face. This one-sided gradient is
+only first-order accurate, so these boundaries impose no viscous condition
+of their own (an "open" boundary); it is harmless where viscous fluxes are
+negligible, but manufactured solutions use strong Dirichlet conditions. The
+integral is left out on slip walls and symmetry planes (zero shear stress and
+heat flux) and on no-slip walls, where the momentum equations are replaced and
+the work of the stress vanishes; the adiabatic condition :math:`q\\cdot n = 0`
+is then natural.
+
+Strong conditions replace equations at boundary nodes:
+
+* no-slip walls: :math:`R_{i,1+k} = (\\rho u_k)_i - \\rho_i\\, u_{w,k}`, and on
+  isothermal walls also
+  :math:`R_{i,4} = (\\rho E)_i - \\rho_i\\big(T_w/(\\gamma(\\gamma-1)) + \\tfrac12|\\mathbf u_w|^2\\big)`
+  (nondimensional :math:`T = \\gamma p/\\rho`); the continuity equation is kept;
+* Dirichlet markers (``BCKind.DIRICHLET``): :math:`R_i = U_i - U_{b,i}`.
+
+The rows are replaced in the Jacobian as well, and
+:attr:`NavierStokesDiscretization.pseudo_time_mask` removes their
+pseudo-time term.
+
+The SUPG matrix :math:`\\tau_e` and the time-step scale include the viscous
+diffusivity :math:`c_\\mu\\mu/\\rho\\,\\max(4/3, \\gamma/Pr)`. The strong residual
+of the SUPG term needs :math:`\\partial_j F^v_j`, whose second-derivative part
+is lost inside linear elements; neglecting the term costs one order of
+accuracy wherever viscous terms matter. As in :cite:t:`jansen1999`, :math:`F^v(U_h, \\nabla U_h)` is
+reconstructed at the nodes and the divergence of its interpolant is used,
+frozen in the Jacobian like :math:`\\tau_e`; the reconstruction is a
+least-squares patch recovery from the cell centroids (exact for linear
+fluxes) instead of their lumped L2 projection. The shock-capturing sensor
+uses the same strong residual, so it does not respond to resolved viscous
+layers.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+import numpy as np
+import warp as wp
+import warp.sparse as wps
+
+from rans_warp.discretization.euler import (
+    BCKind, CGNS_BC_KINDS, CellCoefficients, EulerDiscretization, EulerSettings, _grad_n, _interp_state,
+)
+from rans_warp.mesh.connectivity import find_block
+from rans_warp.mesh.elements import CellType, FaceType
+from rans_warp.mesh.geometry import cell_jacobian, device_face_reference, device_reference, face_area_vector
+from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.mesh.reference import REFERENCE_NODES, reference_face, shape_functions, shape_gradients
+from rans_warp.mesh.topology import _match, exterior_faces
+from rans_warp.physics.gas import GAMMA, FreeStream
+from rans_warp.physics.viscous import ViscousGas, viscous_flux, viscous_flux_tangent
+from rans_warp.types import mat36d, mat66d, vec6d
+
+__all__ = ["NS_CGNS_BC_KINDS", "NavierStokesDiscretization"]
+
+NS_CGNS_BC_KINDS: dict[str, BCKind] = {
+    **CGNS_BC_KINDS,
+    "BCWall": BCKind.NO_SLIP_ADIABATIC,
+    "BCWallViscous": BCKind.NO_SLIP_ADIABATIC,
+    "BCWallViscousHeatFlux": BCKind.NO_SLIP_ADIABATIC,
+    "BCWallViscousIsothermal": BCKind.NO_SLIP_ISOTHERMAL,
+}
+"""Mapping from CGNS ``BCType_t`` names in viscous runs: walls are no-slip
+(``BCWallInviscid`` and ``BCSymmetryPlane`` stay slip walls)."""
+
+_MAX_NODES = 8  # nodes of the largest cell (hexahedron)
+
+
+# ----------------------------------------------------------------------------
+# Warp functions and kernels
+# ----------------------------------------------------------------------------
+@wp.func
+def _gradient(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), e: int, jinv_t: wp.mat33d,
+              dN: wp.array3d(dtype=wp.float64), q: int) -> mat36d:
+    """:math:`G_{jc} = \\partial_j U_c` at a quadrature point of a cell."""
+    G = mat36d()
+    for b in range(conn.shape[1]):
+        g = _grad_n(jinv_t, dN, q, b)
+        Ub = U[conn[e, b]]
+        for j in range(3):
+            for c in range(6):
+                G[j, c] = G[j, c] + g[j] * Ub[c]
+    return G
+
+
+@wp.func
+def _unit_tangent(U: vec6d, G: mat36d, Nb: wp.float64, gb: wp.vec3d, c: int, c_mu: wp.float64, c_q: wp.float64,
+                  law: int, S: wp.float64) -> mat36d:
+    """Derivative of :math:`F^v` with respect to component ``c`` of a node with value ``Nb`` and gradient ``gb``."""
+    dU = vec6d()
+    dU[c] = Nb
+    dG = mat36d()
+    for j in range(3):
+        dG[j, c] = gb[j]
+    return viscous_flux_tangent(U, G, dU, dG, c_mu, c_q, law, S)
+
+
+@wp.kernel
+def _viscous_residual_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    conn: wp.array2d(dtype=wp.int32),
+    weights: wp.array(dtype=wp.float64),
+    N: wp.array2d(dtype=wp.float64),
+    dN: wp.array3d(dtype=wp.float64),
+    U: wp.array(dtype=vec6d),
+    c_mu: wp.float64,
+    c_q: wp.float64,
+    law: int,
+    S: wp.float64,
+    R: wp.array(dtype=vec6d),
+):
+    e, a = wp.tid()
+    acc = vec6d()
+    for q in range(weights.shape[0]):
+        J = cell_jacobian(coords, conn, e, dN, q)
+        jinv_t = wp.transpose(wp.inverse(J))
+        Fv = viscous_flux(_interp_state(U, conn, e, N, q), _gradient(U, conn, e, jinv_t, dN, q), c_mu, c_q, law, S)
+        ga = _grad_n(jinv_t, dN, q, a)
+        w = weights[q] * wp.determinant(J)
+        for c in range(6):
+            acc[c] = acc[c] + w * (ga[0] * Fv[0, c] + ga[1] * Fv[1, c] + ga[2] * Fv[2, c])
+    wp.atomic_add(R, conn[e, a], acc)
+
+
+@wp.kernel
+def _viscous_jacobian_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    conn: wp.array2d(dtype=wp.int32),
+    weights: wp.array(dtype=wp.float64),
+    N: wp.array2d(dtype=wp.float64),
+    dN: wp.array3d(dtype=wp.float64),
+    U: wp.array(dtype=vec6d),
+    c_mu: wp.float64,
+    c_q: wp.float64,
+    law: int,
+    S: wp.float64,
+    blocks: wp.array2d(dtype=wp.int32),
+    values: wp.array(dtype=mat66d),
+):
+    e, a, b = wp.tid()
+    acc = mat66d()
+    for q in range(weights.shape[0]):
+        J = cell_jacobian(coords, conn, e, dN, q)
+        jinv_t = wp.transpose(wp.inverse(J))
+        Uh = _interp_state(U, conn, e, N, q)
+        G = _gradient(U, conn, e, jinv_t, dN, q)
+        ga = _grad_n(jinv_t, dN, q, a)
+        gb = _grad_n(jinv_t, dN, q, b)
+        w = weights[q] * wp.determinant(J)
+        for c in range(5):  # F^v does not depend on the sixth component
+            dF = _unit_tangent(Uh, G, N[q, b], gb, c, c_mu, c_q, law, S)
+            for r in range(5):
+                acc[r, c] = acc[r, c] + w * (ga[0] * dF[0, r] + ga[1] * dF[1, r] + ga[2] * dF[2, r])
+    wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
+
+
+@wp.kernel
+def _patch_fit_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    conn: wp.array2d(dtype=wp.int32),
+    weights: wp.array(dtype=wp.float64),
+    dN: wp.array3d(dtype=wp.float64),
+    Nc: wp.array2d(dtype=wp.float64),
+    dNc: wp.array3d(dtype=wp.float64),
+    U: wp.array(dtype=vec6d),
+    c_mu: wp.float64,
+    c_q: wp.float64,
+    law: int,
+    S: wp.float64,
+    boundary: wp.array(dtype=wp.int32),
+    offsets: wp.array(dtype=wp.int32),
+    columns: wp.array(dtype=wp.int32),
+    M: wp.array(dtype=wp.mat44d),
+    B: wp.array2d(dtype=mat36d),
+):
+    """Normal equations of the patch recovery of :math:`F^v` at the nodes.
+
+    The sample of a cell is :math:`F^v` at its centroid (where the P1 gradient
+    is most accurate), weighted by the cell volume. An interior node collects
+    the cells around it; a boundary node, whose one-ring patch can be a single
+    layer of cells, those that touch it or one of its neighbors (two rings),
+    each once.
+    """
+    e = wp.tid()
+    nv = conn.shape[1]
+    vol = wp.float64(0.0)
+    for q in range(weights.shape[0]):
+        vol += weights[q] * wp.determinant(cell_jacobian(coords, conn, e, dN, q))
+    J = cell_jacobian(coords, conn, e, dNc, 0)
+    jinv_t = wp.transpose(wp.inverse(J))
+    Fv = wp.float64(-1.0) * mat36d()
+    computed = int(0)
+    xc = wp.vec3d()
+    for b in range(nv):
+        xc += Nc[0, b] * coords[conn[e, b]]
+    for a in range(nv):
+        j = conn[e, a]
+        if boundary[j] == 0:  # interior node: one ring
+            if computed == 0:
+                Fv = viscous_flux(_interp_state(U, conn, e, Nc, 0), _gradient(U, conn, e, jinv_t, dNc, 0), c_mu, c_q,
+                                  law, S)
+                computed = 1
+            d = xc - coords[j]
+            p = wp.vec4d(wp.float64(1.0), d[0], d[1], d[2])
+            wp.atomic_add(M, j, vol * wp.outer(p, p))
+            for k in range(4):
+                wp.atomic_add(B, j, k, (vol * p[k]) * Fv)
+        for blk in range(offsets[j], offsets[j + 1]):
+            i = columns[blk]
+            if boundary[i] == 0:
+                continue
+            # count the cell once per boundary node: only through its first node adjacent to i
+            first = int(1)
+            for a2 in range(a):
+                if find_block(offsets, columns, conn[e, a2], i) >= 0:
+                    first = 0
+            if first == 0:
+                continue
+            if computed == 0:
+                Fv = viscous_flux(_interp_state(U, conn, e, Nc, 0), _gradient(U, conn, e, jinv_t, dNc, 0), c_mu, c_q,
+                                  law, S)
+                computed = 1
+            d = xc - coords[i]
+            p = wp.vec4d(wp.float64(1.0), d[0], d[1], d[2])
+            wp.atomic_add(M, i, vol * wp.outer(p, p))
+            for k in range(4):
+                wp.atomic_add(B, i, k, (vol * p[k]) * Fv)
+
+
+@wp.kernel
+def _patch_solve_kernel(M: wp.array(dtype=wp.mat44d), B: wp.array2d(dtype=mat36d), Fp: wp.array(dtype=mat36d)):
+    """Value at the node of the fitted linear function (the patch mean if the fit is singular)."""
+    i = wp.tid()
+    A = M[i]
+    # scale the linear terms to O(1) for a well-conditioned inverse
+    h = wp.sqrt(wp.max(A[1, 1] + A[2, 2] + A[3, 3], wp.float64(1.0e-300)) / A[0, 0])
+    Dg = wp.diag(wp.vec4d(wp.float64(1.0), wp.float64(1.0) / h, wp.float64(1.0) / h, wp.float64(1.0) / h))
+    As = Dg * A * Dg
+    if wp.abs(wp.determinant(As)) > wp.float64(1.0e-10) * As[0, 0] * As[0, 0] * As[0, 0] * As[0, 0]:
+        Ainv = Dg * wp.inverse(As) * Dg
+        F = mat36d()
+        for m in range(4):
+            F += Ainv[0, m] * B[i, m]
+        Fp[i] = F
+    else:
+        Fp[i] = B[i, 0] / A[0, 0]
+
+
+@wp.func
+def _flux_divergence(Fp: wp.array(dtype=mat36d), conn: wp.array2d(dtype=wp.int32), e: int, jinv_t: wp.mat33d,
+                     dN: wp.array3d(dtype=wp.float64), q: int) -> vec6d:
+    d = vec6d()
+    for b in range(conn.shape[1]):
+        g = _grad_n(jinv_t, dN, q, b)
+        F = Fp[conn[e, b]]
+        for c in range(6):
+            d[c] = d[c] + g[0] * F[0, c] + g[1] * F[1, c] + g[2] * F[2, c]
+    return d
+
+
+@wp.kernel
+def _flux_divergence_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    conn: wp.array2d(dtype=wp.int32),
+    dN: wp.array3d(dtype=wp.float64),
+    dNc: wp.array3d(dtype=wp.float64),
+    Fp: wp.array(dtype=mat36d),
+    Dq: wp.array2d(dtype=vec6d),
+    Dc: wp.array(dtype=vec6d),
+):
+    """Divergence of the interpolated projected flux at the quadrature points and the cell center."""
+    e = wp.tid()
+    for q in range(Dq.shape[1]):
+        jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dN, q)))
+        Dq[e, q] = _flux_divergence(Fp, conn, e, jinv_t, dN, q)
+    jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dNc, 0)))
+    Dc[e] = _flux_divergence(Fp, conn, e, jinv_t, dNc, 0)
+
+
+@wp.func
+def _face_state(U: wp.array(dtype=vec6d), own: wp.array2d(dtype=wp.int32), fN: wp.array3d(dtype=wp.float64),
+                f: int, q: int) -> vec6d:
+    s = vec6d()
+    for b in range(_MAX_NODES):
+        nb = own[f, b]
+        if nb >= 0:
+            s += fN[f, q, b] * U[nb]
+    return s
+
+
+@wp.func
+def _face_gradient(U: wp.array(dtype=vec6d), own: wp.array2d(dtype=wp.int32), fG: wp.array3d(dtype=wp.vec3d),
+                   f: int, q: int) -> mat36d:
+    G = mat36d()
+    for b in range(_MAX_NODES):
+        nb = own[f, b]
+        if nb >= 0:
+            g = fG[f, q, b]
+            Ub = U[nb]
+            for j in range(3):
+                for c in range(6):
+                    G[j, c] = G[j, c] + g[j] * Ub[c]
+    return G
+
+
+@wp.kernel
+def _viscous_bc_residual_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    faces: wp.array2d(dtype=wp.int32),
+    active: wp.array(dtype=wp.int32),
+    weights: wp.array(dtype=wp.float64),
+    N: wp.array2d(dtype=wp.float64),
+    dN: wp.array3d(dtype=wp.float64),
+    own: wp.array2d(dtype=wp.int32),
+    fN: wp.array3d(dtype=wp.float64),
+    fG: wp.array3d(dtype=wp.vec3d),
+    U: wp.array(dtype=vec6d),
+    c_mu: wp.float64,
+    c_q: wp.float64,
+    law: int,
+    S: wp.float64,
+    R: wp.array(dtype=vec6d),
+):
+    f, a = wp.tid()
+    if active[f] == 0:
+        return
+    acc = vec6d()
+    for q in range(weights.shape[0]):
+        n = face_area_vector(coords, faces, f, dN, q)
+        Fv = viscous_flux(_face_state(U, own, fN, f, q), _face_gradient(U, own, fG, f, q), c_mu, c_q, law, S)
+        w = weights[q] * N[q, a]
+        for c in range(6):
+            acc[c] = acc[c] - w * (n[0] * Fv[0, c] + n[1] * Fv[1, c] + n[2] * Fv[2, c])
+    wp.atomic_add(R, faces[f, a], acc)
+
+
+@wp.kernel
+def _viscous_bc_jacobian_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    faces: wp.array2d(dtype=wp.int32),
+    active: wp.array(dtype=wp.int32),
+    weights: wp.array(dtype=wp.float64),
+    N: wp.array2d(dtype=wp.float64),
+    dN: wp.array3d(dtype=wp.float64),
+    own: wp.array2d(dtype=wp.int32),
+    fN: wp.array3d(dtype=wp.float64),
+    fG: wp.array3d(dtype=wp.vec3d),
+    U: wp.array(dtype=vec6d),
+    c_mu: wp.float64,
+    c_q: wp.float64,
+    law: int,
+    S: wp.float64,
+    offsets: wp.array(dtype=wp.int32),
+    columns: wp.array(dtype=wp.int32),
+    values: wp.array(dtype=mat66d),
+):
+    f, a, b = wp.tid()
+    nb = own[f, b]
+    if active[f] == 0 or nb < 0:
+        return
+    acc = mat66d()
+    for q in range(weights.shape[0]):
+        n = face_area_vector(coords, faces, f, dN, q)
+        Uh = _face_state(U, own, fN, f, q)
+        G = _face_gradient(U, own, fG, f, q)
+        w = weights[q] * N[q, a]
+        for c in range(5):
+            dF = _unit_tangent(Uh, G, fN[f, q, b], fG[f, q, b], c, c_mu, c_q, law, S)
+            for r in range(5):
+                acc[r, c] = acc[r, c] - w * (n[0] * dF[0, r] + n[1] * dF[1, r] + n[2] * dF[2, r])
+    wp.atomic_add(values, find_block(offsets, columns, faces[f, a], nb), acc)
+
+
+@wp.kernel
+def _strong_bc_residual_kernel(nodes: wp.array(dtype=wp.int32), rows: wp.array(dtype=vec6d),
+                               coef: wp.array(dtype=vec6d), dirichlet: wp.array(dtype=wp.int32),
+                               U: wp.array(dtype=vec6d), Ub: wp.array(dtype=vec6d), R: wp.array(dtype=vec6d)):
+    """Replaced rows: :math:`R_c = U_c - a_c \\rho` (no-slip) or :math:`R_c = U_c - U_{b,c}` (Dirichlet)."""
+    k = wp.tid()
+    i = nodes[k]
+    Ui = U[i]
+    r = R[i]
+    for c in range(6):
+        if rows[k][c] != wp.float64(0.0):
+            if dirichlet[k] != 0:
+                r[c] = Ui[c] - Ub[i][c]
+            else:
+                r[c] = Ui[c] - coef[k][c] * Ui[0]
+    R[i] = r
+
+
+@wp.kernel
+def _strong_bc_jacobian_kernel(nodes: wp.array(dtype=wp.int32), rows: wp.array(dtype=vec6d),
+                               coef: wp.array(dtype=vec6d), dirichlet: wp.array(dtype=wp.int32),
+                               offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                               values: wp.array(dtype=mat66d)):
+    k = wp.tid()
+    i = nodes[k]
+    for blk in range(offsets[i], offsets[i + 1]):
+        B = values[blk]
+        for r in range(6):
+            if rows[k][r] != wp.float64(0.0):
+                for c in range(6):
+                    B[r, c] = wp.float64(0.0)
+                if columns[blk] == i:
+                    B[r, r] = wp.float64(1.0)
+                    if dirichlet[k] == 0:
+                        B[r, 0] = B[r, 0] - coef[k][r]
+        values[blk] = B
+
+
+# ----------------------------------------------------------------------------
+# Host-side face tables
+# ----------------------------------------------------------------------------
+def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Owner-cell nodes, shape functions and physical gradients at the face quadrature points.
+
+    Returns, per boundary face type, ``own (nf, 8)`` (owner node indices,
+    ``-1`` padded), ``fN (nf, nq, 8)`` and ``fG (nf, nq, 8, 3)``.
+    """
+    ext = exterior_faces(mesh)
+    out = {}
+    for ft, faces in mesh.faces.items():
+        if len(faces) == 0:
+            continue
+        idx = _match(faces, ext.faces[ft])
+        if np.any(idx < 0):
+            raise ValueError(f"{int(np.sum(idx < 0))} boundary faces are not exterior faces of the volume mesh")
+        otype, ocell = ext.owner_type[ft][idx], ext.owner_cell[ft][idx]
+        Nf = reference_face(ft, degree).N  # (nq, nfn)
+        nf, nq = len(faces), Nf.shape[0]
+        own = np.full((nf, _MAX_NODES), -1, dtype=np.int32)
+        fN = np.zeros((nf, nq, _MAX_NODES))
+        fG = np.zeros((nf, nq, _MAX_NODES, 3))
+        for ct in np.unique(otype):
+            ct = CellType(int(ct))
+            sel = np.nonzero(otype == ct)[0]
+            cells = mesh.cells[ct][ocell[sel]]  # (m, nn)
+            nn = cells.shape[1]
+            # local index of each face node in its owner cell
+            loc = np.argmax(cells[:, None, :] == faces[sel][:, :, None], axis=2)  # (m, nfn)
+            # the face is affine in reference space: map its quadrature points into the owner cell
+            xi = np.einsum("qa,mad->mqd", Nf, REFERENCE_NODES[ct][loc])
+            pts = xi.reshape(-1, 3)
+            Nc = shape_functions(ct, pts).reshape(len(sel), nq, nn)
+            dNc = shape_gradients(ct, pts).reshape(len(sel), nq, nn, 3)
+            X = mesh.coords[cells]  # (m, nn, 3)
+            J = np.einsum("mai,mqaj->mqij", X, dNc)  # dx_i / dxi_j
+            grad = np.einsum("mqji,mqaj->mqai", np.linalg.inv(J), dNc)  # J^{-T} dN
+            own[sel, :nn] = cells
+            fN[sel, :, :nn] = Nc
+            fG[sel, :, :nn] = grad
+        out[ft] = (own, fN, fG)
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Discretization class
+# ----------------------------------------------------------------------------
+class NavierStokesDiscretization(EulerDiscretization):
+    """Residual and Jacobian of the SUPG laminar Navier-Stokes discretization.
+
+    Parameters
+    ----------
+    mesh : UnstructuredMesh
+        Mesh with outward-oriented, marked boundary faces.
+    freestream : FreeStream
+        Free-stream conditions (positive Mach number).
+    gas : ViscousGas
+        Reynolds number and transport properties.
+    bcs : mapping of str to BCKind or str, optional
+        Boundary condition of each marker; markers not listed are mapped from
+        their CGNS ``bc_type`` with :data:`NS_CGNS_BC_KINDS`.
+    settings : EulerSettings, optional
+        Numerical settings.
+    wall_temperature : float or mapping of str to float, optional
+        Nondimensional temperature :math:`T_w/T_\\infty` of isothermal walls,
+        one value for all or one per marker (default 1).
+    wall_velocity : mapping of str to sequence of float, optional
+        Velocity of moving no-slip walls per marker, in units of the free-stream
+        speed of sound (default: at rest).
+    viscous_strong_residual : bool, optional
+        Include the divergence of the reconstructed viscous flux in the SUPG
+        strong residual (default). Without it the scheme is first-order
+        accurate where viscous terms are significant and :math:`\\tau_e` is
+        not diffusion-limited.
+    device : warp.context.Device or str, optional
+        Device.
+
+    Attributes
+    ----------
+    gas : ViscousGas
+        Transport properties.
+    c_mu, c_q : float
+        Scaling factors of the stress and the heat flux.
+    wall_markers, dirichlet_markers : list of str
+        Markers with no-slip and with Dirichlet conditions.
+    strong_nodes : numpy.ndarray
+        Nodes with strong conditions (no-slip or Dirichlet).
+    wall_nodes : numpy.ndarray
+        Nodes with strong no-slip conditions (no-slip wins over Dirichlet at
+        shared nodes, isothermal over adiabatic).
+    pseudo_time_mask : warp.array or None
+        ``vec6d`` per node, 0 for the equations replaced by strong conditions
+        (``None`` without strong conditions).
+
+    Raises
+    ------
+    ValueError
+        For unknown markers in ``wall_temperature`` or ``wall_velocity``, a
+        non-positive wall temperature, or an invalid boundary.
+    """
+
+    cgns_bc_kinds = NS_CGNS_BC_KINDS
+    viscous = True
+
+    def __init__(
+        self,
+        mesh: UnstructuredMesh,
+        freestream: FreeStream,
+        gas: ViscousGas,
+        bcs: Mapping[str, BCKind | str] | None = None,
+        settings: EulerSettings | None = None,
+        wall_temperature: float | Mapping[str, float] = 1.0,
+        wall_velocity: Mapping[str, Sequence[float]] | None = None,
+        viscous_strong_residual: bool = True,
+        device=None,
+    ):
+        self.gas = gas
+        self.viscous_strong_residual = bool(viscous_strong_residual)
+        self.c_mu, self.c_q = gas.coefficients(freestream.mach)
+        super().__init__(mesh, freestream, bcs, settings, device)
+        self._setup_walls(wall_temperature, wall_velocity or {})
+        self._boundary_nodes = mesh.boundary_nodes()
+        flag = np.zeros(mesh.n_nodes, dtype=np.int32)
+        flag[self._boundary_nodes] = 1
+        self._boundary_flag = wp.array(flag, dtype=wp.int32, device=self.device)
+        tables = _owner_tables(mesh, self.settings.degree)
+        open_kinds = (BCKind.FARFIELD, BCKind.SUPERSONIC_INFLOW, BCKind.SUPERSONIC_OUTFLOW, BCKind.DIRICHLET,
+                      BCKind.PRESSURE_OUTLET)
+        is_open = np.array([self.bc_kinds.get(m.name) in open_kinds for m in mesh.markers] or [False])
+        self._face_tables = {}
+        for ft, (own, fN, fG) in tables.items():
+            active = is_open[mesh.face_markers[ft]].astype(np.int32)
+            self._face_tables[ft] = (
+                wp.array(active, dtype=wp.int32, device=self.device),
+                wp.array(own, dtype=wp.int32, device=self.device),
+                wp.array(fN, dtype=wp.float64, device=self.device),
+                wp.array(fG, dtype=wp.vec3d, device=self.device),
+            )
+
+    def _viscous_coefficient_args(self) -> list:
+        k = max(4.0 / 3.0, GAMMA / self.gas.prandtl)
+        return [wp.float64(self.c_mu), wp.float64(k), self.gas.law_id, wp.float64(self.gas.sutherland_constant)]
+
+    def _strong_source_terms(self, U: wp.array):
+        """Divergence of the reconstructed viscous flux, the viscous part of the strong residual.
+
+        Nodal values :math:`\\tilde F^v_i` of the viscous flux are recovered from
+        its cell-centroid values by a linear least-squares fit over the patch of
+        each node (one ring of cells, two at boundary nodes), which is exact for
+        linear fluxes on any mesh; :math:`\\partial_j \\tilde F^v_j` of the
+        interpolant is then evaluated in each cell. This replaces the lumped L2
+        projection of :cite:t:`jansen1999`, which is only first-order accurate at
+        boundary nodes and on non-symmetric patches.
+        """
+        if not self.viscous_strong_residual:
+            return None
+        deg, law, dev = self.settings.degree, self._law_args(), self.device
+        n = self.mesh.n_nodes
+        Fp = wp.empty(n, dtype=mat36d, device=dev)
+        M = wp.zeros(n, dtype=wp.mat44d, device=dev)
+        B = wp.zeros((n, 4), dtype=mat36d, device=dev)
+        for ct, conn in self.dmesh.cells.items():
+            ref = device_reference(ct, deg, dev)
+            wp.launch(_patch_fit_kernel, dim=conn.shape[0],
+                      inputs=[self.dmesh.coords, conn, ref.weights, ref.dN, ref.N_center, ref.dN_center, U, *law,
+                              self._boundary_flag, self.pattern.offsets, self.pattern.columns],
+                      outputs=[M, B], device=dev)
+        wp.launch(_patch_solve_kernel, dim=n, inputs=[M, B], outputs=[Fp], device=dev)
+        center, points = {}, {}
+        for ct, conn in self.dmesh.cells.items():
+            ref = device_reference(ct, deg, dev)
+            ne = conn.shape[0]
+            points[ct] = wp.empty((ne, ref.weights.shape[0]), dtype=vec6d, device=dev)
+            center[ct] = wp.empty(ne, dtype=vec6d, device=dev)
+            wp.launch(_flux_divergence_kernel, dim=ne, inputs=[self.dmesh.coords, conn, ref.dN, ref.dN_center, Fp],
+                      outputs=[points[ct], center[ct]], device=dev)
+        return center, points
+
+    def _law_args(self) -> list:
+        return [wp.float64(self.c_mu), wp.float64(self.c_q), self.gas.law_id, wp.float64(self.gas.sutherland_constant)]
+
+    # ------------------------------------------------------- strong conditions
+    def _setup_walls(self, wall_temperature, wall_velocity) -> None:
+        names = {m.name for m in self.mesh.markers}
+        if isinstance(wall_temperature, Mapping):
+            unknown = set(wall_temperature) - names
+            if unknown:
+                raise ValueError(f"wall_temperature given for unknown markers: {sorted(unknown)}")
+        unknown = set(wall_velocity) - names
+        if unknown:
+            raise ValueError(f"wall_velocity given for unknown markers: {sorted(unknown)}")
+        n = self.mesh.n_nodes
+        rows = np.zeros((n, 6))
+        coef = np.zeros((n, 6))
+        dirichlet = np.zeros(n, dtype=np.int32)
+        u_w = np.zeros((n, 3))
+        T_w = np.ones(n)
+        iso = np.zeros(n, dtype=bool)
+        # later conditions win at shared nodes: Dirichlet, then adiabatic, then isothermal walls
+        priority = {BCKind.DIRICHLET: 0, BCKind.NO_SLIP_ADIABATIC: 1, BCKind.NO_SLIP_ISOTHERMAL: 2}
+        strong = sorted(((priority[k], name, k) for name, k in self.bc_kinds.items() if k in priority))
+        self.wall_markers = [name for _, name, k in strong if k != BCKind.DIRICHLET]
+        self.dirichlet_markers = [name for _, name, k in strong if k == BCKind.DIRICHLET]
+        for _, name, kind in strong:
+            nodes = self.mesh.boundary_nodes([name])
+            rows[nodes] = 0.0
+            coef[nodes] = 0.0
+            iso[nodes] = False
+            u_w[nodes] = 0.0
+            if kind == BCKind.DIRICHLET:
+                dirichlet[nodes] = 1
+                rows[nodes] = 1.0
+                continue
+            dirichlet[nodes] = 0
+            u_w[nodes] = np.asarray(wall_velocity.get(name, (0.0, 0.0, 0.0)), dtype=np.float64)
+            rows[nodes, 1:4] = 1.0
+            coef[nodes, 1:4] = u_w[nodes]
+            if kind == BCKind.NO_SLIP_ISOTHERMAL:
+                T = wall_temperature.get(name, 1.0) if isinstance(wall_temperature, Mapping) else wall_temperature
+                if not T > 0.0:
+                    raise ValueError(f"Wall temperature of {name!r} must be positive, got {T}")
+                iso[nodes] = True
+                T_w[nodes] = T
+                rows[nodes, 4] = 1.0
+                # specific total energy at the wall
+                coef[nodes, 4] = T / (GAMMA * (GAMMA - 1.0)) + 0.5 * np.sum(u_w[nodes] ** 2, axis=1)
+        strong_nodes = np.nonzero(rows.any(axis=1))[0].astype(np.int32)
+        self.strong_nodes = strong_nodes
+        self.wall_nodes = strong_nodes[dirichlet[strong_nodes] == 0]
+        self.wall_velocity = u_w
+        self.wall_isothermal = iso
+        self.wall_temperature = T_w
+        self._strong_rows, self._strong_coef, self._strong_dirichlet = rows, coef, dirichlet.astype(bool)
+        s, dev = strong_nodes, self.device
+        self._strong_dev = (
+            wp.array(s, dtype=wp.int32, device=dev),
+            wp.array(rows[s], dtype=vec6d, device=dev),
+            wp.array(coef[s], dtype=vec6d, device=dev),
+            wp.array(dirichlet[s], dtype=wp.int32, device=dev),
+        )
+        self.pseudo_time_mask = None if len(s) == 0 else wp.array(1.0 - rows, dtype=vec6d, device=dev)
+
+    def apply_strong_conditions(self, U: np.ndarray) -> np.ndarray:
+        """Overwrite the values of a host state that strong conditions determine.
+
+        No-slip nodes get the wall momentum (and the wall energy on isothermal
+        walls) at their current density; Dirichlet nodes get the boundary state.
+
+        Parameters
+        ----------
+        U : numpy.ndarray
+            Conservative state ``(n_nodes, 6)`` (modified in place).
+
+        Returns
+        -------
+        numpy.ndarray
+            ``U``.
+        """
+        s = self.strong_nodes
+        if len(s) == 0:
+            return U
+        rows = self._strong_rows[s] != 0.0
+        d = self._strong_dirichlet[s]
+        target = self._strong_coef[s] * U[s, :1]
+        target[d] = self.Ub.numpy()[s[d]]
+        U[s] = np.where(rows, target, U[s])
+        return U
+
+    def freestream_state(self) -> wp.array:
+        """Free stream with the strong conditions imposed.
+
+        Returns
+        -------
+        warp.array
+            ``vec6d`` array of shape ``(n_nodes,)``.
+        """
+        U = self.apply_strong_conditions(np.tile(self.U_inf, (self.mesh.n_nodes, 1)))
+        return wp.array(U, dtype=vec6d, device=self.device)
+
+    # --------------------------------------------------------------- kernels
+    def residual(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wp.array | None = None,
+                 strong: bool = True) -> wp.array:
+        """Steady residual :math:`R(U)` with viscous terms and strong conditions.
+
+        Parameters
+        ----------
+        U : warp.array
+            Nodal state (``vec6d``).
+        coeffs : CellCoefficients, optional
+            Frozen coefficients (default: evaluated at ``U``).
+        out : warp.array, optional
+            Output array, overwritten.
+        strong : bool, optional
+            Replace the rows of strong conditions (default). ``False`` keeps the
+            weak-form rows, whose momentum part at no-slip nodes is the wall
+            traction (see :meth:`wall_forces`).
+
+        Returns
+        -------
+        warp.array
+            ``vec6d`` residual per node.
+        """
+        R = super().residual(U, coeffs, out)
+        deg, law = self.settings.degree, self._law_args()
+        for ct, conn in self.dmesh.cells.items():
+            ref = device_reference(ct, deg, self.device)
+            wp.launch(_viscous_residual_kernel, dim=(conn.shape[0], conn.shape[1]),
+                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, *law], outputs=[R],
+                      device=self.device)
+        for ft, faces in self.dmesh.faces.items():
+            ref = device_face_reference(ft, deg, self.device)
+            active, own, fN, fG = self._face_tables[ft]
+            wp.launch(_viscous_bc_residual_kernel, dim=(faces.shape[0], faces.shape[1]),
+                      inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, *law],
+                      outputs=[R], device=self.device)
+        if strong and len(self.strong_nodes):
+            wp.launch(_strong_bc_residual_kernel, dim=len(self.strong_nodes), inputs=[*self._strong_dev, U, self.Ub],
+                      outputs=[R], device=self.device)
+        return R
+
+    def jacobian(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wps.BsrMatrix | None = None
+                 ) -> wps.BsrMatrix:
+        """Jacobian :math:`\\partial R/\\partial U` (viscous terms exact, :math:`\\tau_e` and :math:`\\nu_e` frozen).
+
+        Parameters
+        ----------
+        U : warp.array
+            Nodal state (``vec6d``).
+        coeffs : CellCoefficients, optional
+            Frozen coefficients (default: evaluated at ``U``).
+        out : warp.sparse.BsrMatrix, optional
+            Matrix on :attr:`pattern` to overwrite.
+
+        Returns
+        -------
+        warp.sparse.BsrMatrix
+            ``mat66d`` block matrix.
+        """
+        A = super().jacobian(U, coeffs, out)
+        deg, law = self.settings.degree, self._law_args()
+        for ct, conn in self.dmesh.cells.items():
+            ref = device_reference(ct, deg, self.device)
+            nv = conn.shape[1]
+            wp.launch(_viscous_jacobian_kernel, dim=(conn.shape[0], nv, nv),
+                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, *law,
+                              self.pattern.element_blocks[ct]],
+                      outputs=[A.values], device=self.device)
+        for ft, faces in self.dmesh.faces.items():
+            ref = device_face_reference(ft, deg, self.device)
+            active, own, fN, fG = self._face_tables[ft]
+            wp.launch(_viscous_bc_jacobian_kernel, dim=(faces.shape[0], faces.shape[1], _MAX_NODES),
+                      inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, *law,
+                              self.pattern.offsets, self.pattern.columns],
+                      outputs=[A.values], device=self.device)
+        if len(self.strong_nodes):
+            wp.launch(_strong_bc_jacobian_kernel, dim=len(self.strong_nodes),
+                      inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],
+                      device=self.device)
+        return A
+
+    def wall_forces(self, U: wp.array) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Force of the fluid on the no-slip walls, per wall node.
+
+        The viscous traction is recovered from the weak-form momentum residual
+        at the wall nodes (the discrete reaction): with
+        :math:`P_i = \\int_{\\Gamma_w} \\phi_i\\, p_h \\mathbf n\\, d\\Gamma` (outward
+        normal of the fluid domain) and the unreplaced momentum residual
+        :math:`\\mathbf R_i`, which includes :math:`P_i`, the force on the wall is
+        :math:`P_i - \\mathbf R_i`: pressure :math:`P_i` plus viscous part
+        :math:`-\\mathbf R_i`. This is consistent with discrete conservation and
+        more accurate than one-sided gradients. The split is exact for the
+        tangential (shear) part; the wall-normal part of the viscous force also
+        holds the discretization error of the normal momentum balance.
+
+        Parameters
+        ----------
+        U : warp.array
+            Converged state (``vec6d``).
+
+        Returns
+        -------
+        pressure, viscous : numpy.ndarray
+            ``(n_wall_nodes, 3)``: pressure and viscous force on the wall at
+            each node of :attr:`wall_nodes` (units :math:`\\rho_\\infty a_\\infty^2 L^2`).
+        area : numpy.ndarray
+            ``(n_wall_nodes,)``: lumped wall area :math:`\\int \\phi_i\\, d\\Gamma`;
+            ``viscous / area[:, None]`` is the nodal shear stress.
+        """
+        R = self.residual(U, strong=False).numpy()[:, 1:4]
+        Un = U.numpy()
+        p = (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
+        P = np.zeros((self.mesh.n_nodes, 3))
+        area = np.zeros(self.mesh.n_nodes)
+        ids = [self.mesh.marker_index(m) for m in self.wall_markers]
+        for ft, faces in self.mesh.faces.items():
+            if len(faces) == 0:
+                continue
+            f = faces[np.isin(self.mesh.face_markers[ft], ids)]
+            if len(f) == 0:
+                continue
+            ref = reference_face(ft, self.settings.degree)
+            X = self.mesh.coords[f]  # (m, nn, 3)
+            ds = np.einsum("mai,qa->mqi", X, ref.dN[:, :, 0])
+            dt = np.einsum("mai,qa->mqi", X, ref.dN[:, :, 1])
+            nvec = np.cross(ds, dt) * ref.weights[None, :, None]  # n dGamma at each point
+            ph = np.einsum("qa,ma->mq", ref.N, p[f])
+            np.add.at(P, f, np.einsum("qa,mq,mqi->mai", ref.N, ph, nvec))
+            np.add.at(area, f, np.einsum("qa,mq->ma", ref.N, np.linalg.norm(nvec, axis=2)))
+        w = self.wall_nodes
+        return P[w], -R[w], area[w]

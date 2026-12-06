@@ -1,0 +1,16 @@
+variant,kind,normal_axis,n,h,error,order,steps
+couette,hex,1,4,2.5000e-01,1.1827e-05,,16
+couette,hex,1,8,1.2500e-01,2.4347e-06,2.2802e+00,17
+couette,hex,1,16,6.2500e-02,6.7527e-07,1.8502e+00,19
+couette,tet,1,4,2.5000e-01,3.1861e-04,,18
+couette,tet,1,8,1.2500e-01,8.4184e-05,1.9202e+00,21
+couette,tet,1,16,6.2500e-02,2.7697e-05,1.6038e+00,24
+couette,prism,2,4,2.5000e-01,2.0382e-05,,18
+couette,prism,2,8,1.2500e-01,3.3827e-06,2.5911e+00,18
+couette,prism,2,16,6.2500e-02,8.6542e-07,1.9667e+00,20
+couette,pyramid,1,4,2.5000e-01,8.3756e-04,,13
+couette,pyramid,1,8,1.2500e-01,1.5944e-04,2.3932e+00,13
+couette,pyramid,1,16,6.2500e-02,2.9362e-05,2.4410e+00,15
+couette_prism_across,prism,1,4,2.5000e-01,1.2272e-04,,13
+couette_prism_across,prism,1,8,1.2500e-01,4.7339e-05,1.3743e+00,14
+couette_prism_across,prism,1,16,6.2500e-02,2.0125e-05,1.2340e+00,16

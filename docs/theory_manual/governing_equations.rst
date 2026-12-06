@@ -3,8 +3,9 @@ Governing equations
 
 .. admonition:: Status
 
-   Model definition. Implementation planned for milestones M3 (inviscid
-   terms), M5 (viscous terms) and M6 (turbulence model).
+   Model definition. The inviscid terms (M3) and the laminar viscous terms
+   (M5, :mod:`rans_warp.physics.viscous`) are implemented; the turbulence
+   model follows in M6.
 
 Conservation form
 -----------------
@@ -108,6 +109,23 @@ The free-stream state is then :math:`\rho^*_\infty = 1`,
 viscous terms are multiplied by :math:`M_\infty / Re`, where
 :math:`Re = \rho_\infty U_\infty L_{ref}/\mu_\infty` is the Reynolds number
 per grid unit. The asterisks are dropped elsewhere in this manual.
+
+With these scales the temperature is :math:`T = \gamma p/\rho` (1 in the free
+stream), :math:`c_p = 1/(\gamma - 1)`, and the laminar fluxes read
+
+.. math::
+
+   \tau_{ij} = c_\mu\, \mu\left(\frac{\partial u_i}{\partial x_j}
+              + \frac{\partial u_j}{\partial x_i}
+              - \frac{2}{3}\frac{\partial u_k}{\partial x_k}\delta_{ij}\right),
+   \qquad
+   -q_j = c_q\, \mu\, \frac{\partial T}{\partial x_j},
+   \qquad
+   c_\mu = \frac{M_\infty}{Re},\quad c_q = \frac{c_\mu}{(\gamma - 1)Pr},
+
+with :math:`\mu = T^{3/2}(1 + S)/(T + S)`, :math:`S = 110.4\,\mathrm K/T_\infty`
+(Sutherland's law; :math:`T_\infty = 288.15` K by default), or :math:`\mu = 1`
+(:class:`~rans_warp.physics.viscous.ViscousGas`).
 
 Unsteady (URANS) form
 ---------------------

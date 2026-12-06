@@ -44,12 +44,15 @@ repository root; this page tracks status.
      - **Done**
    * - M5
      - Laminar Navier-Stokes
-     - Viscous terms, Sutherland, no-slip walls
-     - Next
+     - Viscous terms with hand Jacobian, Sutherland or constant viscosity,
+       strong no-slip walls (adiabatic, isothermal, moving), reconstructed
+       viscous strong residual, Dirichlet and pressure-outlet conditions,
+       wall forces; MMS, Couette, Blasius flat plate
+     - **Done**
    * - M6
      - SA-neg RANS
      - Wall distance, SA-neg, RC, QCR2000, CC; TMR verification
-     - Planned
+     - Next
    * - M7
      - Multi-GPU
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS
@@ -78,3 +81,12 @@ Known risks
 * **ILU and line solves are sequential by nature**; level scheduling and
   iterative ILU are the GPU-friendly substitutes and their quality must be
   measured.
+* **Shock capturing in viscous layers**: the YZ\ :math:`\beta` length scale
+  follows the density gradient and stalls the nonlinear solver in a low-Mach
+  boundary layer, so subsonic viscous runs turn it off. Transonic RANS cases
+  (M6, M10) need a sensor that stays quiet in boundary layers.
+* **Viscous strong residual on simplices**: the patch-recovered viscous flux
+  converges slowly on tetrahedra and on the triangular faces of prisms, and
+  at Re = 10 the manufactured-solution order is about 1.75. Prisms with their
+  triangles parallel to the wall (the usual boundary-layer layout) are not
+  affected.

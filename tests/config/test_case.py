@@ -66,6 +66,15 @@ def test_parse_case(tmp_path):
     ({"flow": {}}, "needs a 'file'"),
     ({"mesh": {"file": "m.su2", "scale": 2}}, r"Unknown key\(s\) in \[mesh\]"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans"}}, "Unsupported equations"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes"}}, "needs 'reynolds'"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"reynolds": 1e6}}, "only used with"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1e6, "viscosity_law": "x"}},
+     r"Invalid \[flow\]"),
+    ({"mesh": {"file": "m.su2"}, "walls": {"w": {"temperature": 1.0}}}, "needs equations"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1.0},
+      "walls": {"w": {"speed": 1.0}}}, r"Unknown key\(s\) in \[walls.w\]"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1.0},
+      "walls": {"w": {"temperature": -1.0}}}, r"Invalid \[walls.w\]"),
     ({"mesh": {"file": "m.su2"}, "boundaries": {"w": "noslip"}}, "Unknown boundary condition"),
     ({"mesh": {"file": "m.su2"}, "solver": {"cfl": 3}}, r"Unknown key\(s\) in \[solver\]"),
     ({"mesh": {"file": "m.su2"}, "discretization": {"stabilization": "gls"}}, r"Invalid \[discretization\]"),
@@ -126,3 +135,61 @@ def test_cli_run(tmp_path):
     assert main(["--device", "cpu", "run", str(path), "--quiet"]) == 0
     assert (tmp_path / "out" / "box.vtu").exists()
     assert Path(tmp_path / "out" / "box_history.csv").exists()
+
+
+NS_CASE = """
+[mesh]
+file = "plate.su2"
+
+[flow]
+equations = "navier_stokes"
+mach = 0.3
+reynolds = 500.0
+viscosity_law = "constant"
+
+[boundaries]                         # SU2 files carry no BC types
+plate = "no_slip_isothermal"
+symmetry = "slip_wall"
+side = "slip_wall"
+inflow = "farfield"
+outflow = "farfield"
+top = "farfield"
+
+[walls.plate]
+temperature = 1.05
+velocity = [0.0, 0.0, 0.0]
+
+[discretization]
+shock_capturing = false
+
+[solver]
+max_iterations = 40
+rel_tol = 1e-6
+preconditioner = "line_gs"
+
+[output]
+directory = "out"
+name = "plate"
+
+[runtime]
+device = "cpu"
+"""
+
+
+def test_navier_stokes_case(tmp_path):
+    from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
+    from rans_warp.mesh.generators import flat_plate_mesh
+
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 6)))
+    (tmp_path / "case.toml").write_text(NS_CASE)
+    case = load_case(tmp_path / "case.toml")
+    assert case.flow.viscous and case.flow.gas().reynolds == 500.0 and case.flow.gas().law_id == 0
+    assert case.walls["plate"].temperature == 1.05
+    result = run_case(case, verbose=False)
+    disc = result.discretization
+    assert isinstance(disc, NavierStokesDiscretization) and result.solution.converged
+    assert disc.bc_kinds["plate"] is BCKind.NO_SLIP_ISOTHERMAL
+    walls = pv.read(result.files["walls"])
+    assert "skin_friction" in walls.point_data
+    cf = walls.point_data["skin_friction"]
+    assert np.nanmax(cf[:, 0]) > 0.0  # the flow drags the plate downstream

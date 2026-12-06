@@ -50,7 +50,12 @@ Boundary fluxes :math:`\\hat F` (weak conditions, :class:`BCKind`):
   (exact for :math:`U = U_b`, upwind in every characteristic);
 * ``SLIP_WALL``: :math:`(0,\\ p\\,\\mathbf n,\\ 0,\\ 0)` (also symmetry planes);
 * ``SUPERSONIC_INFLOW``: :math:`F_n(U_b)`;
-* ``SUPERSONIC_OUTFLOW``: :math:`F_n(U)` (extrapolation).
+* ``SUPERSONIC_OUTFLOW``: :math:`F_n(U)` (extrapolation);
+* ``PRESSURE_OUTLET``: :math:`F_n(U_o)`, where :math:`U_o` has the density and
+  velocity of :math:`U` and the static pressure of :math:`U_b` (subsonic
+  outflow, e.g. through a boundary layer, where the characteristic far-field
+  flux would impose the free-stream Riemann invariant and distort the
+  pressure).
 
 The boundary state :math:`U_b` is the free stream unless set per node
 (:meth:`EulerDiscretization.set_boundary_state`).
@@ -75,6 +80,7 @@ from rans_warp.mesh.geometry import (
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.inviscid import GAMMA1, abs_jacobian, abs_jacobian_apply, flux, flux_jacobian, flux_jacobian_dir
+from rans_warp.physics.viscous import viscosity
 from rans_warp.types import mat66d, vec6d
 
 __all__ = [
@@ -93,6 +99,10 @@ class BCKind(IntEnum):
     SLIP_WALL = 1  #: inviscid wall or symmetry plane
     SUPERSONIC_INFLOW = 2  #: all characteristics enter: flux of the boundary state
     SUPERSONIC_OUTFLOW = 3  #: all characteristics leave: flux of the interior state
+    NO_SLIP_ADIABATIC = 4  #: viscous wall, zero heat flux (Navier-Stokes only)
+    NO_SLIP_ISOTHERMAL = 5  #: viscous wall at a given temperature (Navier-Stokes only)
+    DIRICHLET = 6  #: strong condition U = U_b on all equations (Navier-Stokes only; verification, inflow profiles)
+    PRESSURE_OUTLET = 7  #: subsonic outflow at the static pressure of U_b (density and velocity extrapolated)
 
 
 CGNS_BC_KINDS: dict[str, BCKind] = {
@@ -169,11 +179,17 @@ class CellCoefficients:
         Shock-capturing viscosities (``float64``).
     dt : dict of CellType to warp.array
         Cell time-step scale :math:`1/\\sum_k (|\\mathbf u\\cdot\\nabla\\phi_k| + a|\\nabla\\phi_k|)`.
+    strong_source : dict of CellType to warp.array, optional
+        Extra term subtracted from the strong residual :math:`Z` at each
+        quadrature point (``vec6d``, ``(n_cells, n_q)``), frozen like
+        :math:`\\tau_e`; the Navier-Stokes discretization stores the divergence of
+        the reconstructed viscous flux here. ``None`` means zero.
     """
 
     tau: dict[CellType, wp.array]
     nu: dict[CellType, wp.array]
     dt: dict[CellType, wp.array]
+    strong_source: dict[CellType, wp.array] | None = None
 
 
 # ----------------------------------------------------------------------------
@@ -219,11 +235,22 @@ def _flow_norm2(Yinv: vec6d, v: vec6d) -> wp.float64:
 
 
 @wp.func
+def _outlet_state(U: vec6d, Ub: vec6d) -> vec6d:
+    """Interior state with the pressure of the boundary state."""
+    mb = wp.vec3d(Ub[1], Ub[2], Ub[3])
+    pb = GAMMA1 * (Ub[4] - wp.float64(0.5) * wp.dot(mb, mb) / Ub[0])
+    m = wp.vec3d(U[1], U[2], U[3])
+    return vec6d(U[0], U[1], U[2], U[3], pb / GAMMA1 + wp.float64(0.5) * wp.dot(m, m) / U[0], U[5])
+
+
+@wp.func
 def _boundary_flux(kind: int, U: vec6d, Ub: vec6d, n: wp.vec3d) -> vec6d:
-    if kind == 0:  # far field
+    if kind == 0 or kind == 6:  # far field; Dirichlet faces (seen by the free rows of shared nodes only)
         return wp.float64(0.5) * (flux(U, n) + flux(Ub, n)) - wp.float64(0.5) * abs_jacobian_apply(
             Ub, n, Ub - U, wp.float64(0.0))
-    if kind == 1:  # slip wall
+    if kind == 7:  # pressure outlet: interior density and velocity, boundary pressure
+        return flux(_outlet_state(U, Ub), n)
+    if kind == 1 or kind == 4 or kind == 5:  # slip wall; no-slip walls (momentum rows are replaced)
         m = wp.vec3d(U[1], U[2], U[3])
         p = GAMMA1 * (U[4] - wp.float64(0.5) * wp.dot(m, m) / U[0])
         return vec6d(wp.float64(0.0), p * n[0], p * n[1], p * n[2], wp.float64(0.0), wp.float64(0.0))
@@ -234,9 +261,19 @@ def _boundary_flux(kind: int, U: vec6d, Ub: vec6d, n: wp.vec3d) -> vec6d:
 
 @wp.func
 def _boundary_flux_jacobian(kind: int, U: vec6d, Ub: vec6d, n: wp.vec3d) -> mat66d:
-    if kind == 0:
+    if kind == 0 or kind == 6:
         return wp.float64(0.5) * (flux_jacobian(U, n) + abs_jacobian(Ub, n, wp.float64(0.0)))
-    if kind == 1:
+    if kind == 7:
+        Uo = _outlet_state(U, Ub)
+        u = wp.vec3d(U[1], U[2], U[3]) / U[0]
+        D = wp.identity(n=6, dtype=wp.float64)  # d(Uo)/dU: only the energy row changes
+        D[4, 0] = wp.float64(-0.5) * wp.dot(u, u)
+        D[4, 1] = u[0]
+        D[4, 2] = u[1]
+        D[4, 3] = u[2]
+        D[4, 4] = wp.float64(0.0)
+        return flux_jacobian(Uo, n) * D
+    if kind == 1 or kind == 4 or kind == 5:
         rho = U[0]
         u = wp.vec3d(U[1], U[2], U[3]) / rho
         dp = vec6d(wp.float64(0.5) * wp.dot(u, u), -u[0], -u[1], -u[2], wp.float64(1.0), wp.float64(0.0)) * GAMMA1
@@ -267,6 +304,10 @@ def _coefficients_kernel(
     sc_coef: wp.float64,
     sc_beta: int,
     sc_kappa: wp.float64,
+    c_mu: wp.float64,
+    k_visc: wp.float64,
+    mu_law: int,
+    mu_S: wp.float64,
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
     dt: wp.array(dtype=wp.float64),
@@ -281,14 +322,23 @@ def _coefficients_kernel(
     p = GAMMA1 * (Uc[4] - wp.float64(0.5) * rho * wp.dot(u, u))
     c = wp.sqrt((GAMMA1 + wp.float64(1.0)) * p / rho)
 
+    # viscous diffusivity c_mu mu / rho * max(4/3, gamma/Pr) (zero for inviscid flow)
+    nu_v = wp.float64(0.0)
+    if c_mu > wp.float64(0.0):
+        T = (GAMMA1 + wp.float64(1.0)) * p / rho
+        nu_v = c_mu * viscosity(T, mu_law, mu_S) / rho * k_visc
     tinv = mat66d()
     s_dt = wp.float64(0.0)
+    s_v = wp.float64(0.0)
     for k in range(nv):
         g = _grad_n(jinv_t, dNc, 0, k)
         if supg != 0:
             tinv += abs_jacobian(Uc, g, eps)
         s_dt += wp.abs(wp.dot(u, g)) + c * wp.length(g)
+        s_v += wp.dot(g, g)
+    s_dt += nu_v * s_v
     if supg != 0:
+        tinv += (nu_v * s_v) * wp.identity(n=6, dtype=wp.float64)
         tau[e] = inverse_qr(tinv)
     else:
         tau[e] = mat66d()
@@ -333,6 +383,7 @@ def _residual_kernel(
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
     S: wp.array2d(dtype=vec6d),
+    Sz: wp.array2d(dtype=vec6d),
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
     R: wp.array(dtype=vec6d),
@@ -346,7 +397,7 @@ def _residual_kernel(
         gx = _state_gradient(U, conn, e, jinv_t, dN, q, 0)
         gy = _state_gradient(U, conn, e, jinv_t, dN, q, 1)
         gz = _state_gradient(U, conn, e, jinv_t, dN, q, 2)
-        Z = _strong_residual(Uh, gx, gy, gz, S[e, q])
+        Z = _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
         ga = _grad_n(jinv_t, dN, q, a)
         val = (-flux(Uh, ga) + flux_jacobian(Uh, ga) * (tau[e] * Z)
                + nu[e] * (ga[0] * gx + ga[1] * gy + ga[2] * gz) - N[q, a] * S[e, q])
@@ -363,6 +414,7 @@ def _jacobian_kernel(
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
     S: wp.array2d(dtype=vec6d),
+    Sz: wp.array2d(dtype=vec6d),
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
     blocks: wp.array2d(dtype=wp.int32),
@@ -381,7 +433,7 @@ def _jacobian_kernel(
         gx = _state_gradient(U, conn, e, jinv_t, dN, q, 0)
         gy = _state_gradient(U, conn, e, jinv_t, dN, q, 1)
         gz = _state_gradient(U, conn, e, jinv_t, dN, q, 2)
-        tZ = tau[e] * _strong_residual(Uh, gx, gy, gz, S[e, q])
+        tZ = tau[e] * _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
         ga = _grad_n(jinv_t, dN, q, a)
         gb = _grad_n(jinv_t, dN, q, b)
         Nb = N[q, b]
@@ -442,6 +494,12 @@ def _bc_jacobian_kernel(
         acc += (weights[q] * N[q, a] * N[q, b]) * _boundary_flux_jacobian(kind, Uh, Ubh, n)
     blk = find_block(offsets, columns, faces[f, a], faces[f, b])
     wp.atomic_add(values, blk, acc)
+
+
+@wp.kernel
+def _add_kernel(a: wp.array(dtype=vec6d), b: wp.array(dtype=vec6d), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = a[i] + b[i]
 
 
 @wp.kernel
@@ -520,6 +578,32 @@ class EulerDiscretization:
         self._source_q: dict[CellType, wp.array] = {}
         self._source_c: dict[CellType, wp.array] = {}
         self.set_source(None)
+        self._source_zero = {ct: wp.zeros_like(a) for ct, a in self._source_q.items()}
+
+    #: Mapping from CGNS ``BCType_t`` names used for markers without an explicit condition.
+    cgns_bc_kinds: dict[str, BCKind] = CGNS_BC_KINDS
+    #: Whether the discretization has viscous terms (no-slip walls allowed).
+    viscous: bool = False
+
+    def _viscous_coefficient_args(self) -> list:
+        """Kernel arguments of the viscous part of tau and of the time-step scale (none here)."""
+        return [wp.float64(0.0), wp.float64(0.0), 0, wp.float64(0.0)]
+
+    def _strong_source_terms(self, U: wp.array):
+        """Extra strong-residual terms at the cell centers and quadrature points (none here).
+
+        Returns
+        -------
+        tuple of dict or None
+            ``(center, points)``: ``vec6d`` arrays per cell type, shapes
+            ``(n_cells,)`` and ``(n_cells, n_q)``; or ``None``.
+        """
+        return None
+
+    def _strong_source(self, coeffs: CellCoefficients, ct: CellType) -> wp.array:
+        if coeffs.strong_source is not None:
+            return coeffs.strong_source[ct]
+        return self._source_zero[ct]
 
     # ------------------------------------------------------------------ setup
     def _resolve_bcs(self, bcs: Mapping[str, BCKind | str]) -> dict[str, BCKind]:
@@ -533,10 +617,15 @@ class EulerDiscretization:
             if m.name in bcs:
                 v = bcs[m.name]
                 out[m.name] = BCKind[v.upper()] if isinstance(v, str) else BCKind(v)
-            elif m.bc_type in CGNS_BC_KINDS:
-                out[m.name] = CGNS_BC_KINDS[m.bc_type]
+            elif m.bc_type in self.cgns_bc_kinds:
+                out[m.name] = self.cgns_bc_kinds[m.bc_type]
             elif counts.get(m.name, 0) > 0:
                 raise ValueError(f"No boundary condition for marker {m.name!r} (bc_type {m.bc_type!r})")
+        if not self.viscous:
+            strong = [k for k, v in out.items()
+                      if v in (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL, BCKind.DIRICHLET)]
+            if strong:
+                raise ValueError(f"No-slip walls and Dirichlet markers {strong} need the Navier-Stokes discretization")
         return out
 
     def set_boundary_state(self, Ub: np.ndarray) -> None:
@@ -598,20 +687,26 @@ class EulerDiscretization:
         sc = st.sc_coefficient if st.shock_capturing else 0.0
         beta = 0 if st.sc_beta is None else st.sc_beta
         tau, nu, dt = {}, {}, {}
+        extra = self._strong_source_terms(U)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, st.degree, self.device)
             ne = conn.shape[0]
             tau[ct] = wp.empty(ne, dtype=mat66d, device=self.device)
             nu[ct] = wp.empty(ne, dtype=wp.float64, device=self.device)
             dt[ct] = wp.empty(ne, dtype=wp.float64, device=self.device)
+            Sc = self._source_c[ct]
+            if extra is not None:
+                Sc = wp.empty_like(Sc)
+                wp.launch(_add_kernel, dim=ne, inputs=[self._source_c[ct], extra[0][ct]], outputs=[Sc],
+                          device=self.device)
             wp.launch(
                 _coefficients_kernel, dim=ne,
-                inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._source_c[ct], self._Yinv,
+                inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, Sc, self._Yinv,
                         wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta,
-                        wp.float64(st.sc_smoothing)],
+                        wp.float64(st.sc_smoothing), *self._viscous_coefficient_args()],
                 outputs=[tau[ct], nu[ct], dt[ct]], device=self.device,
             )
-        return CellCoefficients(tau, nu, dt)
+        return CellCoefficients(tau, nu, dt, None if extra is None else extra[1])
 
     def residual(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wp.array | None = None) -> wp.array:
         """Steady residual :math:`R(U)`.
@@ -638,8 +733,8 @@ class EulerDiscretization:
             ref = device_reference(ct, deg, self.device)
             wp.launch(
                 _residual_kernel, dim=(conn.shape[0], conn.shape[1]),
-                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._source_q[ct], coeffs.tau[ct],
-                        coeffs.nu[ct]],
+                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._source_q[ct],
+                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct]],
                 outputs=[R], device=self.device,
             )
         for ft, faces in self.dmesh.faces.items():
@@ -679,8 +774,9 @@ class EulerDiscretization:
             nv = conn.shape[1]
             wp.launch(
                 _jacobian_kernel, dim=(conn.shape[0], nv, nv),
-                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._source_q[ct], coeffs.tau[ct],
-                        coeffs.nu[ct], self.pattern.element_blocks[ct]],
+                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._source_q[ct],
+                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct],
+                        self.pattern.element_blocks[ct]],
                 outputs=[A.values], device=self.device,
             )
         for ft, faces in self.dmesh.faces.items():

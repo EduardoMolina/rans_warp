@@ -26,15 +26,18 @@ yet; the milestone that adds them is given in brackets.
      mesh/connectivity.py  Jacobian sparsity pattern, element-to-block map
      mesh/merge.py         multi-zone merging
      mesh/generators.py    analytic test meshes (all cell types, mixed; wedge ramp, bump,
-                           wall clustering)
+                           wall clustering, flat plate)
      mesh/lines.py         geometric lines for the line-implicit preconditioners
      mesh/                 partitioning, wall distance                   (planned, M6/M7)
      physics/gas.py        ideal gas relations, FreeStream (nondimensional)
      physics/inviscid.py   Euler flux, Jacobians, |A_n| (wp.func)
-     physics/              viscous fluxes, SA-neg                       (planned, M5/M6)
+     physics/viscous.py    ViscousGas, viscous flux and its tangent (wp.func), NumPy reference
+     physics/              SA-neg                                       (planned, M6)
      discretization/scalar_supg.py  scalar advection-diffusion SUPG (M2 prototype)
      discretization/euler.py  Euler SUPG residual/Jacobian kernels, tau, YZbeta
                            shock capturing, weak boundary conditions
+     discretization/navier_stokes.py  viscous terms, reconstructed viscous strong
+                           residual, strong no-slip/Dirichlet rows, wall forces
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
@@ -42,6 +45,8 @@ yet; the milestone that adds them is given in brackets.
      linalg/               distributed vectors/operators                 (planned, M7)
      verification/mms.py   manufactured solutions, error norms, convergence studies
      verification/euler_mms.py  Euler manufactured solution (complex-step source)
+     verification/ns_mms.py     Navier-Stokes manufactured solution, Couette flow, studies
+     verification/blasius.py    Blasius solution and the laminar flat-plate case
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      solver/               BDF2                                         (planned, M8)
@@ -79,8 +84,14 @@ Euler solver objects
 
 The nonlinear solver only needs the discretization interface
 (``coefficients``, ``residual``, ``jacobian``, ``nodal_time_scale``,
-``volumes``, ``pattern``, ``device``). The viscous and RANS discretizations
-of M5/M6 will provide the same interface.
+``volumes``, ``pattern``, ``device``, and optionally ``pseudo_time_mask``).
+:class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`
+subclasses the Euler discretization: it adds viscous kernels after the
+inviscid ones, then overwrites the rows of strong conditions, and it fills
+two hooks of the base class: the viscous coefficients of :math:`\tau_e` and
+of the time-step scale, and an extra strong-residual term per quadrature
+point (``CellCoefficients.strong_source``). The RANS discretization of M6
+will extend it the same way.
 
 Design rules
 ------------

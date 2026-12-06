@@ -34,6 +34,22 @@ Example (inviscid ONERA M6)::
     [runtime]
     device = "cuda:0"
 
+Laminar Navier-Stokes runs set ``equations = "navier_stokes"`` and the
+Reynolds number per grid unit in ``[flow]`` (optionally ``prandtl``,
+``viscosity_law`` = ``"sutherland"`` or ``"constant"`` and
+``reference_temperature`` in kelvin); viscous walls use the conditions
+``no_slip_adiabatic`` or ``no_slip_isothermal`` (CGNS ``BCWall*`` markers
+default to no-slip), and moving or isothermal walls take per-marker values::
+
+    [flow]
+    equations = "navier_stokes"
+    mach = 0.2
+    reynolds = 1.0e4
+
+    [walls.plate]                        # optional, per no-slip marker
+    temperature = 1.0                    # T_w / T_inf (isothermal walls)
+    velocity = [0.0, 0.0, 0.0]           # wall velocity / a_inf
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -47,7 +63,13 @@ from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
 from rans_warp.solver.ptc import PTCSettings
 
-__all__ = ["CaseConfig", "CaseError", "FlowConfig", "MeshConfig", "OutputConfig", "load_case", "parse_case"]
+__all__ = [
+    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "WallConfig", "load_case",
+    "parse_case",
+]
+
+EQUATIONS = ("euler", "navier_stokes")
+"""Governing equations a case can select."""
 
 
 class CaseError(ValueError):
@@ -77,15 +99,45 @@ class FlowConfig:
     Attributes
     ----------
     equations : str
-        Governing equations (only ``"euler"`` so far).
+        Governing equations, one of :data:`EQUATIONS`.
     mach, alpha, beta : float
         Free-stream Mach number, angle of attack and sideslip (degrees).
+    reynolds : float or None
+        Reynolds number per grid unit (Navier-Stokes only, required there).
+    prandtl : float
+        Laminar Prandtl number.
+    viscosity_law : str
+        ``"sutherland"`` or ``"constant"``.
+    reference_temperature : float
+        Free-stream temperature in kelvin (Sutherland's law).
     """
 
     equations: str = "euler"
     mach: float = 0.5
     alpha: float = 0.0
     beta: float = 0.0
+    reynolds: float | None = None
+    prandtl: float = 0.72
+    viscosity_law: str = "sutherland"
+    reference_temperature: float = 288.15
+
+    @property
+    def viscous(self) -> bool:
+        """bool: Whether the equations have viscous terms."""
+        return self.equations == "navier_stokes"
+
+    def gas(self):
+        """Transport properties of a viscous run.
+
+        Returns
+        -------
+        rans_warp.physics.viscous.ViscousGas
+            Reynolds number and viscosity law.
+        """
+        from rans_warp.physics.viscous import ViscousGas
+
+        return ViscousGas(reynolds=self.reynolds, prandtl=self.prandtl, viscosity_law=self.viscosity_law,
+                          reference_temperature=self.reference_temperature)
 
     def freestream(self) -> FreeStream:
         """Free-stream conditions.
@@ -96,6 +148,29 @@ class FlowConfig:
             The nondimensional free stream.
         """
         return FreeStream(mach=self.mach, alpha=self.alpha, beta=self.beta)
+
+
+@dataclass(frozen=True)
+class WallConfig:
+    """Values of one no-slip marker.
+
+    Attributes
+    ----------
+    temperature : float
+        :math:`T_w/T_\\infty` (used by isothermal walls).
+    velocity : tuple of float
+        Wall velocity in units of :math:`a_\\infty`.
+    """
+
+    temperature: float = 1.0
+    velocity: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        if len(self.velocity) != 3:
+            raise ValueError("velocity needs three components")
+        object.__setattr__(self, "velocity", tuple(float(v) for v in self.velocity))
+        if not self.temperature > 0.0:
+            raise ValueError("temperature must be positive")
 
 
 @dataclass(frozen=True)
@@ -127,6 +202,8 @@ class CaseConfig:
     boundaries : dict of str to BCKind
         Boundary condition per marker (markers not listed are mapped from
         their CGNS ``bc_type``).
+    walls : dict of str to WallConfig
+        Temperature and velocity of no-slip markers (default: at rest, :math:`T_\\infty`).
     discretization : EulerSettings
         Discretization settings.
     solver : PTCSettings
@@ -140,13 +217,14 @@ class CaseConfig:
     mesh: MeshConfig
     flow: FlowConfig = field(default_factory=FlowConfig)
     boundaries: dict[str, BCKind] = field(default_factory=dict)
+    walls: dict[str, WallConfig] = field(default_factory=dict)
     discretization: EulerSettings = field(default_factory=EulerSettings)
     solver: PTCSettings = field(default_factory=PTCSettings)
     output: OutputConfig = field(default_factory=lambda: OutputConfig(Path("output").resolve()))
     device: str | None = None
 
 
-_SECTIONS = {"mesh", "flow", "boundaries", "discretization", "solver", "output", "runtime"}
+_SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -190,8 +268,25 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     mesh_cfg = _build(MeshConfig, mesh, "mesh", file=(base / mesh["file"]).resolve())
 
     flow = _build(FlowConfig, data.get("flow", {}), "flow")
-    if flow.equations != "euler":
-        raise CaseError(f"Unsupported equations {flow.equations!r} (available: 'euler')")
+    if flow.equations not in EQUATIONS:
+        raise CaseError(f"Unsupported equations {flow.equations!r} (available: {list(EQUATIONS)})")
+    if flow.viscous:
+        if flow.reynolds is None:
+            raise CaseError("[flow] needs 'reynolds' for equations = 'navier_stokes'")
+        try:
+            flow.gas()
+        except ValueError as exc:
+            raise CaseError(f"Invalid [flow]: {exc}") from exc
+    elif flow.reynolds is not None:
+        raise CaseError("[flow] 'reynolds' is only used with equations = 'navier_stokes'")
+
+    walls = {}
+    for name, values in data.get("walls", {}).items():
+        if not isinstance(values, dict):
+            raise CaseError(f"[walls.{name}] must be a table")
+        walls[name] = _build(WallConfig, values, f"walls.{name}")
+    if walls and not flow.viscous:
+        raise CaseError("[walls] needs equations = 'navier_stokes'")
 
     boundaries = {}
     for name, kind in data.get("boundaries", {}).items():
@@ -209,7 +304,7 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     unknown = set(runtime) - {"device"}
     if unknown:
         raise CaseError(f"Unknown key(s) in [runtime]: {sorted(unknown)}; allowed: ['device']")
-    return CaseConfig(mesh_cfg, flow, boundaries, disc, solver, out_cfg, runtime.get("device"))
+    return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"))
 
 
 def load_case(path: str | Path) -> CaseConfig:

@@ -96,26 +96,72 @@ optional.
    [runtime]
    device = "cuda:0"                   # overridden by rans-warp --device
 
+A laminar viscous case changes ``[flow]`` and the wall conditions, for example
+the flat plate of the validation suite:
+
+.. code-block:: toml
+
+   [flow]
+   equations = "navier_stokes"
+   mach = 0.2
+   reynolds = 1.0e4                    # per grid unit
+   viscosity_law = "sutherland"
+
+   [boundaries]
+   plate = "no_slip_adiabatic"         # or "no_slip_isothermal"
+   symmetry = "slip_wall"
+   side = "slip_wall"
+   inflow = "farfield"
+   outflow = "pressure_outlet"
+   top = "pressure_outlet"
+
+   [walls.plate]                       # optional
+   temperature = 1.0                   # T_w / T_inf, isothermal walls only
+   velocity = [0.0, 0.0, 0.0]          # moving walls, units of a_inf
+
+   [discretization]
+   shock_capturing = false
+
+   [solver]
+   preconditioner = "line_gs"
+
 Sections
 ^^^^^^^^
 
 ``[flow]``
-   Free-stream Mach number and flow angles. States are nondimensional
-   (:math:`\rho_\infty = 1`, :math:`p_\infty = 1/\gamma`, see
-   :doc:`../theory_manual/spatial_discretization`).
+   ``equations`` (``"euler"`` or ``"navier_stokes"``), free-stream Mach number
+   and flow angles. States are nondimensional (:math:`\rho_\infty = 1`,
+   :math:`p_\infty = 1/\gamma`, see
+   :doc:`../theory_manual/governing_equations`). Laminar Navier-Stokes runs
+   also need ``reynolds``, the Reynolds number *per grid unit* based on the
+   free-stream speed, and accept ``prandtl`` (0.72), ``viscosity_law``
+   (``"sutherland"``, the default, or ``"constant"``) and
+   ``reference_temperature`` (288.15 K, for Sutherland's law).
 ``[boundaries]``
    One entry per mesh marker: ``farfield``, ``slip_wall`` (also symmetry
-   planes), ``supersonic_inflow`` or ``supersonic_outflow``. Markers not
+   planes), ``supersonic_inflow``, ``supersonic_outflow`` or
+   ``pressure_outlet`` (subsonic outflow at the free-stream static pressure,
+   recommended where boundary layers or wakes leave the domain); in viscous runs
+   also ``no_slip_adiabatic``, ``no_slip_isothermal`` and ``dirichlet`` (all
+   variables fixed to the boundary state, for verification). Markers not
    listed take their condition from the CGNS ``BCType_t``
-   (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`). SU2 markers have no
-   type, so they must all be listed. ``rans-warp mesh-info`` lists the markers
-   of a grid.
+   (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`; in viscous runs
+   :data:`~rans_warp.discretization.navier_stokes.NS_CGNS_BC_KINDS`, where the
+   ``BCWall*`` types are no-slip walls). SU2 markers have no type, so they must
+   all be listed. ``rans-warp mesh-info`` lists the markers of a grid.
+``[walls.<marker>]``
+   Optional values of a no-slip marker (viscous runs): ``temperature``
+   (:math:`T_w/T_\infty`, used by isothermal walls, default 1) and
+   ``velocity`` (three components in units of :math:`a_\infty`, default at
+   rest).
 ``[discretization]``
    Any field of :class:`~rans_warp.discretization.euler.EulerSettings`:
    ``shock_capturing``, ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
    or omitted for the average), ``sc_smoothing`` (regularization
    :math:`\kappa` of the :math:`\beta = 1` term, default 0.01; 0 for the
-   original term), ``entropy_fix``, ``degree``.
+   original term), ``entropy_fix``, ``degree``. Turn shock capturing off in
+   subsonic viscous runs: it can stall the nonlinear solver in boundary
+   layers (see :doc:`../theory_manual/spatial_discretization`).
 ``[solver]``
    Any field of :class:`~rans_warp.solver.ptc.PTCSettings`. The ones most often
    changed:
@@ -169,11 +215,14 @@ Sections
           line, default 4, ``line_sweeps`` the symmetric sweeps, default 1),
           ``"line"`` (line Jacobi), ``"block_jacobi_direct"`` (the M3
           default), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
-          every case tested so far.
+          the inviscid cases; on the laminar flat plate (stretched
+          boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
 
    See :doc:`../theory_manual/temporal_nonlinear` for what they control.
 ``[output]``
-   Output directory (created if needed) and base name of the files.
+   Output directory (created if needed) and base name of the files. The
+   wall surface file holds, in viscous runs, the field ``skin_friction``:
+   the viscous traction on the wall divided by :math:`q_\infty`.
 ``[runtime]``
    ``device``: a Warp device alias (``"cpu"``, ``"cuda:0"``).
 
@@ -190,8 +239,9 @@ Running from Python
 
 :func:`~rans_warp.solver.driver.run_case` accepts an already loaded mesh
 (``mesh=...``) to skip reading the grid. Lower-level use goes through
-:class:`~rans_warp.discretization.euler.EulerDiscretization` and
-:func:`~rans_warp.solver.ptc.solve_ptc` directly (see the tests in
+:class:`~rans_warp.discretization.euler.EulerDiscretization` (or
+:class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`)
+and :func:`~rans_warp.solver.ptc.solve_ptc` directly (see the tests in
 ``tests/validation`` for examples).
 
 Choosing devices

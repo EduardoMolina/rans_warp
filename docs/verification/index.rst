@@ -356,6 +356,169 @@ now retried with the assembled Jacobian
 (:doc:`../theory_manual/temporal_nonlinear`;
 ``test_rejected_jfnk_step_is_retried_with_assembled_jacobian``).
 
+Results: laminar Navier-Stokes (M5)
+-----------------------------------
+
+Tests in ``tests/physics/test_viscous.py``,
+``tests/discretization/test_navier_stokes.py``,
+``tests/verification/test_ns_mms.py``, ``tests/mesh/test_flat_plate_mesh.py``
+and ``tests/validation/test_ns_cases.py``; theory in
+:ref:`sec-viscous-terms`.
+
+* **Viscous flux**: :func:`~rans_warp.physics.viscous.viscous_flux` gives
+  the analytic stress and heat flux of simple shear and conduction, equals
+  a NumPy evaluation from primitive gradients, and its hand-written tangent
+  agrees with complex-step derivatives, for Sutherland's law and constant
+  viscosity.
+* **Free-stream preservation**: a uniform flow with far-field conditions
+  gives a residual below :math:`10^{-14}` on distorted meshes of every kind.
+* **Discrete consistency**: a constant viscous flux (linear velocity field)
+  gives no viscous residual at interior nodes.
+* **Jacobian**: on a distorted mixed mesh with far-field, slip, no-slip
+  (adiabatic and isothermal) markers, and on a second mesh with Dirichlet
+  and pressure-outlet markers, the assembled Jacobian equals central
+  differences of the residual to :math:`10^{-7}` relative, with both
+  viscosity laws.
+* **Independent assembly**: for a fluid at rest the momentum block of the
+  Jacobian equals the compressible Stokes stiffness matrix assembled by
+  ``warp.fem`` on tetrahedra and hexahedra.
+* **Strong conditions**: the replaced rows of moving, isothermal and
+  adiabatic walls and of Dirichlet markers equal their defining linear
+  expressions, their Jacobian rows are exact, they have no pseudo-time term,
+  and nodes shared by several strong markers follow the documented
+  priority. CGNS ``BCWall*`` types map to no-slip walls.
+* **Stabilization**: the viscous part of the local time step and of
+  :math:`\tau_e` matches its definition on hexahedra.
+* **Viscous strong residual**: the reconstructed divergence of the
+  manufactured viscous flux converges under refinement on hexahedral,
+  prism, tetrahedral and mixed meshes.
+* **Wall forces**: on Couette flow with 8 cells across the channel, the
+  wall shear stress from the discrete reaction is exact to 0.2 %.
+
+Order of accuracy (manufactured solution)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The manufactured solution
+(:class:`~rans_warp.verification.ns_mms.NavierStokesManufacturedSolution`)
+is the Euler one of M3 with viscous terms; the source includes the
+complex-step divergence of :math:`F^v`. All boundaries are Dirichlet
+conditions: the one-sided viscous boundary flux of far-field faces is only
+first-order accurate (:ref:`sec-viscous-terms`). Meshes and error norm are
+those of the Euler study.
+
+At Re = 100 every cell type converges at second order (2.06–2.08 on the
+finest pair). Without the viscous strong residual the orders are higher
+(2.1–2.5) and the errors 10–40 % smaller on these meshes: at Re = 100 the
+SUPG term is small, and the reconstructed flux adds its own error. At
+Re = 10 the viscous terms dominate the strong residual, and the orders are
+1.75–1.87. Without the reconstruction the order there fell to 0.4–0.9
+(measured during development, not in the table), because the SUPG term
+then lacks an O(1) part of the strong residual. The reconstruction is
+therefore on by default; its accuracy on simplices is an open item
+(:doc:`../developer_guide/roadmap`).
+
+.. image:: figures/ns_mms_light.png
+   :class: only-light
+   :alt: Discrete L2 error against mesh size for the Navier-Stokes
+         manufactured solution on every cell type, at Re = 100 with and
+         without the viscous strong residual and at Re = 10.
+
+.. image:: figures/ns_mms_dark.png
+   :class: only-dark
+   :alt: Discrete L2 error against mesh size for the Navier-Stokes
+         manufactured solution on every cell type, at Re = 100 with and
+         without the viscous strong residual and at Re = 10.
+
+.. csv-table:: MMS study of the Navier-Stokes discretization (``steps``: PTC steps to convergence)
+   :file: data/ns_mms.csv
+   :header-rows: 1
+
+Compressible Couette flow
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Flow between two isothermal plates (:class:`~rans_warp.verification.ns_mms.CouetteFlow`):
+the upper wall moves at :math:`0.5\,a_\infty` and is 20 % hotter than the
+lower one, :math:`Re = 10`, Prandtl 0.72, constant viscosity. The exact
+solution has a linear velocity and a quartic temperature profile (viscous
+heating), at constant pressure. The ends of the channel are Dirichlet
+conditions with the exact state, the sides are slip planes. Unlike the
+manufactured solution, this case tests the strong no-slip and isothermal
+conditions and the viscous strong residual next to walls.
+
+Hexahedra, pyramids and prisms with their triangles parallel to the walls
+(the usual boundary-layer layout) converge at second order. Tetrahedra
+reach 1.6 on the finest pair, and prisms with their triangles across the
+channel only 1.2: on triangles the P1 gradient has no superconvergent
+point, so the reconstructed viscous flux converges slowly
+(:ref:`sec-viscous-terms`). Without the viscous strong residual the orders
+are similar, but the errors are equal or larger at :math:`n = 16`.
+
+.. image:: figures/couette_light.png
+   :class: only-light
+   :alt: Discrete L2 error against mesh size for compressible Couette flow;
+         hexahedra, prisms and pyramids follow the slope-2 reference,
+         tetrahedra slightly less steep; prisms with triangles across the
+         channel converge at order 1.2.
+
+.. image:: figures/couette_dark.png
+   :class: only-dark
+   :alt: Discrete L2 error against mesh size for compressible Couette flow;
+         hexahedra, prisms and pyramids follow the slope-2 reference,
+         tetrahedra slightly less steep; prisms with triangles across the
+         channel converge at order 1.2.
+
+.. csv-table:: Couette study (``normal_axis``: wall-normal coordinate; prisms extrude along :math:`z`)
+   :file: data/couette.csv
+   :header-rows: 1
+
+Laminar flat plate (Blasius)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A flat plate of unit length at :math:`Re_L = 10^4` and
+:math:`M_\infty = 0.2` (:func:`~rans_warp.verification.blasius.flat_plate_case`;
+:func:`~rans_warp.mesh.generators.flat_plate_mesh`, hexahedra, 16 cells
+upstream, 32 along the plate and 32 across, stretched toward the leading edge and the
+wall). The plate is an adiabatic no-slip wall, a symmetry plane precedes
+it, the inflow is a far field and the outflow and top boundaries are
+pressure outlets. Shock capturing is off and the preconditioner is line
+Gauss-Seidel. The run (3234 nodes) converges
+to :math:`10^{-7}` relative in 79 PTC steps (6 minutes on the CPU device).
+Between :math:`x = 0.03` and 0.9 the skin friction is within 2.4 % of
+Blasius, :math:`C_f = 0.664/\sqrt{Re_x}`. It drifts slightly below
+toward the trailing edge (2.8 % at :math:`x = 0.95`; not investigated
+further), and the first two stations next to the leading-edge singularity
+deviate by 4 %. The velocity profile at mid-plate is within 0.012
+:math:`U_\infty` of Blasius.
+
+.. image:: figures/flat_plate_light.png
+   :class: only-light
+   :alt: Left: skin friction times the square root of the local Reynolds
+         number against Reynolds number, close to the Blasius constant
+         0.664. Right: velocity profile at mid-plate against the similarity
+         variable, on top of the Blasius profile.
+
+.. image:: figures/flat_plate_dark.png
+   :class: only-dark
+   :alt: Left: skin friction times the square root of the local Reynolds
+         number against Reynolds number, close to the Blasius constant
+         0.664. Right: velocity profile at mid-plate against the similarity
+         variable, on top of the Blasius profile.
+
+Two findings shaped the setup:
+
+* **Outflow condition**: with the characteristic far field on the outflow
+  and top boundaries, the skin friction rose downstream to 46 % above
+  Blasius. The far field imposes the free-stream acoustic invariant on the
+  boundary layer that leaves the domain. The ``pressure_outlet`` condition,
+  which imposes only the static pressure, fixes this
+  (``test_flat_plate_outflow_conditions``).
+* **Preconditioner**: ILU(0) did not converge in 100 PTC steps, while line
+  Gauss-Seidel along the wall-normal lines did. The viscous wall-normal
+  coupling is what the line methods were designed for (M4).
+
+Produced by ``python scripts/verify_navier_stokes.py`` (all three studies,
+about 20 minutes on the CPU device).
+
 Verification (is the code solving the equations right?)
 -------------------------------------------------------
 
@@ -365,6 +528,7 @@ Verification (is the code solving the equations right?)
 * Method of manufactured solutions: second-order spatial convergence on
   tetrahedral, pyramid, prism, hexahedral and mixed meshes for scalar
   advection-diffusion (M2), Euler (M3), Navier-Stokes (M5) and SA-neg (M6).
+* Compressible Couette flow, an exact solution with walls (M5).
 * Second-order temporal convergence of BDF2 (M8).
 * Jacobians against finite differences (every milestone).
 * Partitioned against serial results (M7).

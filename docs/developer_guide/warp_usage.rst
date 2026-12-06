@@ -260,6 +260,38 @@ Line-implicit preconditioners (M4)
   reads the current solution of neighbouring lines in place; lines of one
   color are never coupled, so there are no races.
 
+Laminar Navier-Stokes (M5)
+--------------------------
+
+* **warp.fem has no compressible viscous operator.** The examples
+  (``example_stokes.py``, ``example_navier_stokes.py``) assemble the
+  incompressible viscosity form :math:`\nu\, D(u):D(v)` with ``fem.D`` and
+  ``fem.div``. It serves as a cross-check: the momentum block of our viscous
+  Jacobian at a fluid at rest equals
+  :math:`\nu\,(2D(u):D(v) - \tfrac23 \nabla\cdot u\, \nabla\cdot v)` assembled by
+  ``fem.integrate`` on a ``vec3d`` P1 space (tetrahedra and hexahedra, to
+  :math:`10^{-12}`). The residual itself uses raw kernels, as in M3.
+* **No forward-mode AD.** ``wp.Tape`` is reverse mode only, and a Jacobian
+  block needs directional derivatives. The tangent of the viscous flux
+  (:func:`rans_warp.physics.viscous.viscous_flux_tangent`) is written by hand
+  and checked against complex-step derivatives of a NumPy reference.
+* **Literal arithmetic is float32.** Inside a kernel, ``wp.float64(2.0 / 3.0)``
+  evaluates ``2.0 / 3.0`` in single precision before the conversion (a
+  relative error of :math:`10^{-8}`, which showed up as a :math:`10^{-5}`
+  mismatch of the viscous flux). Write ``wp.float64(2.0) / wp.float64(3.0)``,
+  or pass such constants as kernel arguments.
+* **Matrix types.** ``wp.types.matrix(shape=(3, 6), dtype=wp.float64)``
+  (``mat36d``) holds a flux tensor or a state gradient; ``+``, scalar
+  products and element access work as for square matrices.
+  ``wp.atomic_add`` works on 2-D arrays of matrices (``B[i, k]``) and on
+  ``mat44d``, which the patch recovery accumulates; ``wp.inverse`` of a
+  ``mat44d`` solves its normal equations.
+* **Strong conditions** replace rows of the BSR matrix in place: one thread
+  per constrained node loops over its row (``offsets[i]`` to
+  ``offsets[i+1]``), zeroes the constrained rows of every block and writes
+  the diagonal block. The launches run in order on one stream, so no
+  synchronization with the assembly kernels is needed.
+
 Wall distance (to survey in M6)
 -------------------------------
 

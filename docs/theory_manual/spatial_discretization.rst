@@ -4,10 +4,11 @@ Spatial discretization
 .. admonition:: Status
 
    Elements and quadrature (M1), the scalar SUPG prototype (M2,
-   :doc:`scalar_supg`) and the inviscid (Euler) SUPG discretization with
-   YZ\ :math:`\beta` shock capturing and weak boundary conditions (M3) are
-   implemented in :mod:`rans_warp.discretization.euler`. Viscous terms
-   and no-slip walls follow in M5, the turbulence model in M6.
+   :doc:`scalar_supg`), the inviscid (Euler) SUPG discretization with
+   YZ\ :math:`\beta` shock capturing and weak boundary conditions (M3,
+   :mod:`rans_warp.discretization.euler`) and the laminar viscous terms with
+   strong no-slip walls (M5, :mod:`rans_warp.discretization.navier_stokes`)
+   are implemented. The turbulence model follows in M6.
 
 Mesh and unknowns
 -----------------
@@ -95,8 +96,8 @@ entropy fix,
 with :math:`\epsilon` = :attr:`~rans_warp.discretization.euler.EulerSettings.entropy_fix`
 (default 0.1). The :math:`6\times 6` inverse uses
 :func:`warp.fem.linalg.inverse_qr`. This definition follows
-:cite:t:`anderson2018` without the viscous and time-step terms, which arrive with
-the viscous and unsteady solvers.
+:cite:t:`anderson2018` without the time-step term, which arrives with the
+unsteady solver; the viscous term is described in :ref:`sec-viscous-terms`.
 
 Shock capturing (YZ\ :math:`\beta`)
 -----------------------------------
@@ -122,8 +123,9 @@ adds an isotropic diffusion that scales with the local strong residual:
 * :math:`C` = :attr:`~rans_warp.discretization.euler.EulerSettings.sc_coefficient`
   (default 1).
 
-Everything is evaluated at the element centroid. Because :math:`Z` is the
-strong residual, :math:`\nu_e = O(h^2)` for smooth solutions and the
+Everything is evaluated at the element centroid. In viscous runs :math:`Z`
+includes the reconstructed viscous term (:ref:`sec-viscous-terms`). Because
+:math:`Z` is the strong residual, :math:`\nu_e = O(h^2)` for smooth solutions and the
 second-order accuracy is kept (verified with manufactured solutions, see
 :doc:`../verification/index`). When the scaled state varies by less than
 :math:`10^{-10}` across the element (:math:`h_{\rho}\,\|Y^{-1}\nabla U_h\| < 10^{-10}`),
@@ -215,14 +217,180 @@ state, unless it is set per node (manufactured solutions).
    * - ``supersonic_outflow``
      - :math:`F_n(U)`
      - all characteristics leave (extrapolation)
+   * - ``pressure_outlet``
+     - :math:`F_n(U_o)`, :math:`U_o = U(\rho,\ \mathbf u,\ p_b)`
+     - subsonic outflow at a fixed static pressure (interior density and
+       velocity, pressure of :math:`U_b`)
 
 The far-field flux linearizes the characteristic splitting about the
 boundary state, so it is exact for :math:`U = U_b` and the free stream is
 preserved to round-off on any mesh (tested). Markers not listed in the case
 file take their condition from the CGNS ``BCType_t``
 (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`). In inviscid runs,
-viscous walls become slip walls. No-slip walls (strong conditions) come with
-the viscous terms in M5.
+viscous walls become slip walls.
+
+The pressure outlet imposes only the static pressure. The characteristic
+far field imposes the free-stream value of the incoming acoustic invariant
+:math:`p - \rho c\,u_n` instead, which is wrong where a boundary layer or
+wake leaves the domain: on the laminar flat plate it raised the skin
+friction downstream by up to 46 %, and pressure outlets on the outflow and
+top boundaries brought it back within 2.4 % of Blasius
+(:doc:`../verification/index`). The flux is linearized exactly; only the
+energy component of :math:`U_o` depends on :math:`U` differently from
+:math:`U` itself. The strong conditions of viscous runs
+(``no_slip_adiabatic``, ``no_slip_isothermal``, ``dirichlet``) are described
+in :ref:`sec-viscous-terms`.
+
+.. _sec-viscous-terms:
+
+Viscous terms (laminar Navier-Stokes)
+-------------------------------------
+
+Residual
+^^^^^^^^
+
+:class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`
+adds the Galerkin form of the viscous fluxes :math:`F^v_j = G_j` of
+:doc:`governing_equations` to the Euler residual :eq:`eq-euler-residual`:
+
+.. math::
+   :label: eq-ns-residual
+
+   R_i \mathrel{+}= \sum_e \int_{\Omega_e} \partial_j\phi_i\, F^v_j(U_h, \nabla U_h)\, d\Omega
+      - \int_{\Gamma_{\rm open}} \phi_i\, F^v_j(U_h, \nabla U_h)\, n_j\, d\Gamma .
+
+:math:`F^v` is written directly in terms of the conservative state and its
+gradient (:func:`rans_warp.physics.viscous.viscous_flux`). With
+:math:`\partial_j u_i = (\partial_j(\rho u_i) - u_i\,\partial_j\rho)/\rho`,
+:math:`T = \gamma p/\rho` and :math:`\partial_j T` from the chain rule, the
+stress is
+:math:`c_\mu\,\mu(T)\,(\partial_j u_i + \partial_i u_j - \tfrac23\,\partial_k u_k\,\delta_{ij})`
+and the energy flux is :math:`u_i\tau_{ij} + c_q\,\mu\,\partial_j T`, with
+:math:`c_\mu = M_\infty/Re` and :math:`c_q = c_\mu/((\gamma-1)Pr)`.
+
+The boundary integral runs over far-field, supersonic and Dirichlet faces
+("open" boundaries). It uses the gradient of the cell that owns the face,
+evaluated at the face quadrature points. This one-sided gradient is only
+first-order accurate, so an open boundary imposes no viscous condition of
+its own. That is harmless where the viscous fluxes are negligible, as at a
+far field. It is not consistent for manufactured solutions, which therefore
+use Dirichlet conditions. The integral is omitted on slip walls and
+symmetry planes (zero shear stress and heat flux) and on no-slip walls.
+
+Stabilization
+^^^^^^^^^^^^^
+
+The SUPG matrix and the local time-step scale include the viscous
+diffusivity :math:`\nu_v = c_\mu\mu/\rho\,\max(4/3,\ \gamma/Pr)`:
+
+.. math::
+
+   \tau_e^{-1} = \sum_{k \in e} \big| A_{\nabla\phi_k}(U_c) \big|
+                + \nu_v \sum_{k\in e} |\nabla\phi_k|^2\, I,
+   \qquad
+   \Delta t_e = \Big(\sum_k |\mathbf u\cdot\nabla\phi_k| + c|\nabla\phi_k|
+                + \nu_v |\nabla\phi_k|^2\Big)^{-1}.
+
+The strong residual of the SUPG term must include the viscous part,
+:math:`Z = A_j\,\partial_j U_h - \partial_j F^v_j - S`. Inside a linear
+element the second-derivative part of :math:`\partial_j F^v_j` is lost.
+Dropping the term altogether makes the scheme first-order accurate wherever
+the viscous terms are significant and :math:`\tau_e` is not limited by its
+viscous part. At low Mach numbers the acoustic eigenvalues dominate
+:math:`\tau_e` even inside viscous layers. Following :cite:t:`jansen1999`,
+the viscous flux is reconstructed at the nodes and the divergence of its
+interpolant is used:
+
+.. math::
+
+   \partial_j F^v_j \approx \sum_{k \in e} \partial_j\phi_k\, \tilde F^v_{j,k} .
+
+Jansen et al. use the lumped L2 projection of :math:`F^v(U_h, \nabla U_h)`.
+That projection is one-sided at boundary nodes, and so only first-order
+accurate there; this cost one order of accuracy in compressible Couette
+flow. The code uses a least-squares patch recovery instead.
+:math:`\tilde F^v_k` is the value at node :math:`k` of the linear function
+that best fits the cell-centroid fluxes
+:math:`F^v(U_c, \nabla U_h(\mathbf x_c))`, weighted by cell volume, over the
+cells around the node. Boundary nodes use two rings of cells, because their
+one-ring patch can be a single layer.
+
+* Hexahedra have their most accurate gradient at the centroid, and the fit
+  is exact for linear fluxes on any mesh.
+* On tetrahedra, and on the triangular faces of prisms, the P1 gradient has
+  no superconvergent point, so the reconstruction converges slowly there
+  (tested).
+
+The term is evaluated with the other cell coefficients and frozen in the
+Jacobian, like :math:`\tau_e`. The shock-capturing sensor uses the same
+strong residual. For comparison, the term can be switched off with
+``viscous_strong_residual=False``.
+
+Strong conditions
+^^^^^^^^^^^^^^^^^
+
+Viscous walls are strong conditions. At every node of a no-slip marker the
+momentum equations are replaced by
+
+.. math::
+
+   R_{i,1+k} = (\rho u_k)_i - \rho_i\, u_{w,k},
+
+where :math:`\mathbf u_w` is the wall velocity (zero unless the marker
+moves). On isothermal walls the energy equation is replaced as well, by
+:math:`R_{i,4} = (\rho E)_i - \rho_i\big(T_w/(\gamma(\gamma-1)) + \tfrac12|\mathbf u_w|^2\big)`.
+
+* The continuity equation is kept at every wall node.
+* On adiabatic walls the energy equation is kept too. Its natural boundary
+  condition is :math:`\mathbf q\cdot\mathbf n = 0`, since the work
+  :math:`u_i\tau_{ij}n_j` vanishes at a wall at rest.
+* ``dirichlet`` markers replace all equations: :math:`R_i = U_i - U_{b,i}`.
+  Their faces carry the far-field flux, which only the free rows of nodes
+  shared with other markers see.
+* At nodes shared by several strong markers, no-slip wins over Dirichlet,
+  and isothermal over adiabatic.
+
+The replaced rows are linear in :math:`U` and are linearized exactly. They
+get no pseudo-time term (:doc:`temporal_nonlinear`).
+
+Wall forces
+^^^^^^^^^^^
+
+Before the replacement, the momentum residual at a wall node is the missing
+boundary flux,
+:math:`\mathbf R_i = \int_{\Gamma_w}\phi_i\,\boldsymbol\tau\cdot\mathbf n\,d\Gamma`.
+:meth:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization.wall_forces`
+returns, at each wall node, the force of the fluid on the wall and the
+lumped wall area. The force is the pressure part
+:math:`\int\phi_i\,p_h\mathbf n\,d\Gamma` plus the viscous part
+:math:`-\mathbf R_i` (the discrete reaction). This is consistent with
+discrete conservation and more accurate than one-sided wall gradients: on
+Couette flow with 8 cells across the channel, the shear stress is exact to
+0.2 % (tested). The wall-normal component of the viscous part also
+contains the discretization error of the normal momentum balance.
+
+Linearization of the viscous terms
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The Jacobian blocks of :eq:`eq-ns-residual` are
+
+.. math::
+
+   \frac{\partial R_a}{\partial U_{b,c}} = \int \partial_j\phi_a\,
+      \delta F^v_j\big[\delta U = \phi_b\,\mathbf e_c,\ \delta(\nabla U) = \nabla\phi_b\otimes\mathbf e_c\big],
+
+where :math:`\delta F^v` is the forward-mode tangent of
+:func:`rans_warp.physics.viscous.viscous_flux_tangent`. The tangent is
+hand-written and checked against complex-step derivatives. Each quadrature
+point and node pair needs five tangent evaluations, because the flux does
+not depend on :math:`\rho\tilde\nu`. The boundary integral is linearized the
+same way, over the nodes of the owning cell. Two checks
+(``tests/discretization/test_navier_stokes.py``):
+
+* the assembled Jacobian matches central differences of the residual, with
+  every boundary condition;
+* the momentum block of a fluid at rest equals the compressible Stokes
+  stiffness matrix that ``warp.fem`` assembles on tetrahedra and hexahedra.
 
 Element integration
 -------------------
@@ -236,3 +404,13 @@ once at setup. Boundary faces have their own kernels, one per face type. The
 per-element coefficients :math:`\tau_e`, :math:`\nu_e` and the local
 time-step scale are computed in a separate kernel, so the residual, Jacobian
 and JFNK products share them (see :doc:`../developer_guide/architecture`).
+
+.. note::
+
+   In the laminar flat-plate case (Mach 0.2) the nonlinear solver stalls
+   when shock capturing is on, and converges without it. A likely cause,
+   not yet confirmed, is the length scale :math:`h`: it follows the density
+   gradient, whose direction is ill-defined in a low-Mach boundary layer,
+   so :math:`\nu_e` can be noisy from cell to cell. Subsonic viscous cases therefore run without shock
+   capturing for now. A robust sensor for transonic viscous flow is an open
+   item for M6/M7.

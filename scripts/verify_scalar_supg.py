@@ -116,11 +116,14 @@ def plot(rows: list[dict], path: Path, mode: str = "light", titles: dict | None 
     plt.rcParams.update({"font.size": 10, "axes.titlesize": 11})
     fig, axes = plt.subplots(1, len(regimes), figsize=(4.4 * len(regimes), 4.2), sharey=True, squeeze=False)
     fig.patch.set_facecolor(th["surface"])
+    e_floor = 0.45 * 0.35 * min(r["error"] for r in rows if r[group] in regimes)  # shared y axis
     for ax, regime in zip(axes[0], regimes, strict=True):
         ax.set_facecolor(th["surface"])
         sel = [r for r in rows if r[group] == regime]
         for i, kind in enumerate(kinds):
             pts = sorted((r["h"], r["error"]) for r in sel if r["kind"] == kind)
+            if not pts:  # not every panel has every cell type
+                continue
             h, e = np.array(pts).T
             ax.loglog(h, e, color=th["series"][i], lw=1.5, marker=MARKERS[i], ms=6.5,
                       markeredgecolor=th["surface"], markeredgewidth=1.0, label=kind, zorder=3)
@@ -134,7 +137,7 @@ def plot(rows: list[dict], path: Path, mode: str = "light", titles: dict | None 
         ax.plot([h1, h0, h0, h1], [e1, e1, e0, e1], color=th["ink2"], lw=1.0, zorder=2)
         ax.text(h0 * 1.06, np.sqrt(e0 * e1), "2", color=th["ink2"], va="center", ha="left")
         ax.text(np.sqrt(h0 * h1), e1 * 0.82, "1", color=th["ink2"], va="top", ha="center")
-        ax.set_ylim(bottom=e1 * 0.35)
+        ax.set_ylim(bottom=e_floor)
         ax.xaxis.set_major_locator(FixedLocator([0.02, 0.03, 0.05, 0.1, 0.2, 0.3]))
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.xaxis.set_minor_formatter(NullFormatter())

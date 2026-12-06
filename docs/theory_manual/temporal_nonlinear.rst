@@ -37,6 +37,14 @@ of the cells around the node. With a small :math:`\sigma` the update is a
 damped, robust implicit time step. As :math:`\sigma\to\infty` it becomes
 Newton's method and converges quadratically.
 
+In viscous runs the time-step scale includes the viscous term
+:math:`\nu_v|\nabla\phi_k|^2` (:ref:`sec-viscous-terms`). Equations replaced
+by strong boundary conditions (no-slip and Dirichlet rows) get no pseudo-time
+term: the discretization provides a 0/1 mask per node and component
+(``pseudo_time_mask``), applied to the diagonal shift of the assembled
+matrix and of the Jacobian-free products. The replaced rows are linear, so
+the first Newton step satisfies them up to the linear tolerance.
+
 CFL control
 ^^^^^^^^^^^
 

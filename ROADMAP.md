@@ -155,6 +155,8 @@ rans_warp/
 
 - 2026-12-05: M4 done. Geometric lines (user choice: geometry, not matrix coupling) with line Jacobi and multicolor line Gauss-Seidel (`line`, `line_gs`); ILU(0) stays the default (2-5x fewer iterations than line GS on inviscid stretched-cell systems; lines to be re-evaluated with viscous terms and on GPU). PTC: a rejected JFNK step is retried with the assembled Jacobian.
 
+- 2026-12-05: M5 done (laminar Navier-Stokes): Galerkin viscous terms with hand Jacobian (checked against FD and against warp.fem's Stokes matrix), Sutherland/constant viscosity, strong no-slip walls (adiabatic, isothermal, moving) by row replacement with no pseudo-time term, `[walls.<marker>]` in case files, wall forces from the discrete reaction (skin friction output). The SUPG strong residual includes the divergence of a reconstructed viscous flux (after Jansen et al. 1999, but least-squares patch recovery from cell centroids, two rings at boundary nodes, instead of the lumped projection, which was first order at walls). Added `dirichlet` (verification) and `pressure_outlet` (the characteristic far field distorts boundary layers leaving the domain: Blasius Cf +46 % downstream, within 2.4 % with pressure outlets). Shock capturing is off for subsonic viscous runs (stalls in low-Mach boundary layers); `line_gs` converges the flat plate where ILU(0) did not.
+
 ## Open decisions to confirm at M0 (defaults in parentheses)
 - Package name (`rans_warp`); case file format (TOML); docs theme (pydata-sphinx-theme).
 - Variable set (conservative U; primitive-variable SUPG is the alternative).

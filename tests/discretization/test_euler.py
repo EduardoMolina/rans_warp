@@ -60,7 +60,8 @@ def test_freestream_preservation(kind, device):
 @pytest.mark.parametrize("stabilization", ["supg", "galerkin"])
 def test_jacobian_matches_finite_differences(stabilization, device):
     m = box_mesh("mixed", 2, perturb=0.2, seed=3)
-    kinds = ["farfield", "slip_wall", "supersonic_inflow", "supersonic_outflow", "slip_wall", "farfield", "farfield"]
+    kinds = ["farfield", "slip_wall", "supersonic_inflow", "supersonic_outflow", "slip_wall", "pressure_outlet",
+             "farfield"]
     bcs = {mk.name: k for mk, k in zip(m.markers, kinds)}
     disc = EulerDiscretization(m, FS, bcs, EulerSettings(stabilization=stabilization), device=device)
     disc.set_source(lambda x: np.stack([np.sin(x[:, 0] + k) for k in range(6)], 1))
@@ -224,3 +225,32 @@ def test_slip_wall_flux_is_pressure_only(cpu_device):
     # sum over nodes: interior terms cancel; walls add only pressure forces
     total = R.sum(axis=0)
     assert abs(total[0]) < 1e-13 and abs(total[4]) < 1e-13 and abs(total[5]) < 1e-13
+
+
+def test_pressure_outlet_flux(cpu_device):
+    """The outlet flux is the interior flux with the boundary pressure."""
+    m = box_mesh("hex", 2)
+    bcs = {mk.name: ("pressure_outlet" if mk.name == "xmax" else "farfield") for mk in m.markers}
+    disc = EulerDiscretization(m, FS, bcs, EulerSettings(shock_capturing=False, stabilization="galerkin"),
+                               device=cpu_device)
+    U0 = _smooth_state(m.coords)
+    ref = EulerDiscretization(m, FS, {**bcs, "xmax": "supersonic_outflow"},
+                              EulerSettings(shock_capturing=False, stabilization="galerkin"), device=cpu_device)
+    # boundary state with the interior nodal pressure: extrapolation up to interpolation (p(U_h) differs from
+    # the interpolated p at the face quadrature points), and identical away from the outlet
+    rho, vel, p = U0[:, 0], U0[:, 1:4] / U0[:, :1], 0.4 * (U0[:, 4] - 0.5 * np.sum(U0[:, 1:4] ** 2, 1) / U0[:, 0])
+    Ub = primitive_to_conservative(np.ones_like(rho), np.zeros_like(vel), p)
+    for d in (disc, ref):
+        d.set_boundary_state(Ub)
+    U = wp.array(U0, dtype=vec6d, device=cpu_device)
+    outlet = m.boundary_nodes(["xmax"])
+    others = np.setdiff1d(np.arange(m.n_nodes), outlet)
+    R, Rref = disc.residual(U).numpy(), ref.residual(U).numpy()
+    np.testing.assert_allclose(R[others], Rref[others], rtol=1e-14, atol=1e-15)
+    assert np.abs(R - Rref).max() < 2e-3 * np.abs(Rref).max()
+    # a different boundary pressure changes only the outlet nodes
+    Ub2 = primitive_to_conservative(np.ones_like(rho), np.zeros_like(vel), p * 1.1)
+    disc.set_boundary_state(Ub2)
+    ref.set_boundary_state(Ub2)
+    dR = np.abs(disc.residual(U).numpy() - ref.residual(U).numpy()).max(1)
+    assert dR[outlet].max() > 1e-2 and np.all(dR[others] < 1e-14)

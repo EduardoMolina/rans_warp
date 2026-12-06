@@ -46,7 +46,9 @@ with the assembled Jacobian before the CFL number is cut.
 The discretization must provide ``coefficients(U)``, ``residual(U, coeffs,
 out)``, ``jacobian(U, coeffs, out)``, ``nodal_time_scale(coeffs)``,
 ``volumes``, ``pattern`` and ``device`` (see
-:class:`rans_warp.discretization.euler.EulerDiscretization`).
+:class:`rans_warp.discretization.euler.EulerDiscretization`), and optionally
+``pseudo_time_mask``: a ``vec6d`` array with 0 for equations replaced by
+strong boundary conditions (they get no pseudo-time term) and 1 elsewhere.
 """
 
 from __future__ import annotations
@@ -237,6 +239,26 @@ def _pseudo_time_mv_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array(dtype=
     out[i] = out[i] + (vol[i] * inv_cfl / dts[i]) * x[i]
 
 
+@wp.kernel
+def _add_pseudo_time_masked_kernel(diag: wp.array(dtype=wp.int32), vol: wp.array(dtype=wp.float64),
+                                   dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64,
+                                   mask: wp.array(dtype=vec6d), values: wp.array(dtype=mat66d)):
+    i = wp.tid()
+    s = vol[i] * inv_cfl / dts[i]
+    b = values[diag[i]]
+    for c in range(6):
+        b[c, c] = b[c, c] + s * mask[i][c]
+    values[diag[i]] = b
+
+
+@wp.kernel
+def _pseudo_time_mv_masked_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array(dtype=wp.float64),
+                                  inv_cfl: wp.float64, mask: wp.array(dtype=vec6d), x: wp.array(dtype=vec6d),
+                                  out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = out[i] + (vol[i] * inv_cfl / dts[i]) * wp.cw_mul(mask[i], x[i])
+
+
 @wp.func
 def _pressure(U: vec6d) -> wp.float64:
     m = wp.vec3d(U[1], U[2], U[3])
@@ -352,6 +374,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
     bad = wp.empty(1, dtype=wp.int32, device=dev)
     diag = disc.pattern.diagonal_blocks()
     A = disc.pattern.make_matrix(mat66d)
+    mask = getattr(disc, "pseudo_time_mask", None)
     precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps,
                              coords=disc.mesh.coords if st.preconditioner.startswith("line") else None,
                              line_aspect=st.line_aspect, line_sweeps=st.line_sweeps)
@@ -373,8 +396,12 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None) -> PTCRes
         t0 = time.perf_counter()
         dts = disc.nodal_time_scale(coeffs)
         disc.jacobian(U, coeffs, out=A)
-        wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
-                  outputs=[A.values], device=dev)
+        if mask is None:
+            wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
+                      outputs=[A.values], device=dev)
+        else:  # no pseudo-time term in equations replaced by strong boundary conditions
+            wp.launch(_add_pseudo_time_masked_kernel, dim=n,
+                      inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask], outputs=[A.values], device=dev)
         wp.launch(_scaled_sum_kernel, dim=n, inputs=[R, R, wp.float64(-1.0), wp.float64(0.0)], outputs=[rhs],
                   device=dev)
         dU.zero_()
@@ -446,6 +473,7 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
     Rp = wp.empty_like(U)
     Jv = wp.empty_like(U)
     unorm = _norm(U)
+    mask = getattr(disc, "pseudo_time_mask", None)
 
     def matvec(x, y, z, alpha, beta):
         xn = _norm(x)
@@ -458,8 +486,12 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
             disc.residual(Up, None, out=Rp)
             wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)],
                       outputs=[Jv], device=dev)
-        wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x], outputs=[Jv],
-                  device=dev)
+        if mask is None:
+            wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x],
+                      outputs=[Jv], device=dev)
+        else:
+            wp.launch(_pseudo_time_mv_masked_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, x],
+                      outputs=[Jv], device=dev)
         # beta = 0: y is not read (Krylov solvers pass uninitialized buffers, and 0 * nan = nan)
         wp.launch(_scaled_sum_kernel, dim=n,
                   inputs=[Jv, Jv if beta == 0.0 else y, wp.float64(alpha), wp.float64(0.0 if beta == 0.0 else beta)],

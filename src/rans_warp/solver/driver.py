@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rans_warp.config.case import CaseConfig
+import numpy as np
+
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
+from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.pyvista_io import write_boundary, write_volume
 from rans_warp.mesh.mesh import UnstructuredMesh
@@ -28,7 +31,9 @@ class RunResult:
     mesh : UnstructuredMesh
         The mesh used.
     discretization : EulerDiscretization
-        The discretization (holds the device mesh and settings).
+        The discretization (holds the device mesh and settings);
+        a :class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`
+        for viscous runs.
     solution : PTCResult
         Solver result (final state and history).
     files : dict of str to pathlib.Path
@@ -94,7 +99,13 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     if verbose:
         print(mesh.summary(), flush=True)
     fs = case.flow.freestream()
-    disc = EulerDiscretization(mesh, fs, case.boundaries, case.discretization, case.device)
+    if case.flow.viscous:
+        disc = NavierStokesDiscretization(
+            mesh, fs, case.flow.gas(), case.boundaries, case.discretization,
+            wall_temperature={k: w.temperature for k, w in case.walls.items()},
+            wall_velocity={k: w.velocity for k, w in case.walls.items()}, device=case.device)
+    else:
+        disc = EulerDiscretization(mesh, fs, case.boundaries, case.discretization, case.device)
     if verbose:
         for name, kind in disc.bc_kinds.items():
             print(f"  {name:24s} {kind.name.lower()}")
@@ -109,7 +120,14 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     out.mkdir(parents=True, exist_ok=True)
     fields = flow_fields(result.U.numpy(), fs)
     files = {"volume": write_volume(out / f"{case.output.name}.vtu", mesh, point_data=fields)}
-    walls = [n for n, k in disc.bc_kinds.items() if k == BCKind.SLIP_WALL and mesh.marker_face_counts().get(n, 0)]
+    wall_kinds = (BCKind.SLIP_WALL, BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
+    walls = [n for n, k in disc.bc_kinds.items() if k in wall_kinds and mesh.marker_face_counts().get(n, 0)]
+    if case.flow.viscous and len(disc.wall_nodes):
+        _, viscous, area = disc.wall_forces(result.U)
+        q = fs.dynamic_pressure if fs.dynamic_pressure > 0 else 1.0
+        cf = np.zeros((mesh.n_nodes, 3))
+        cf[disc.wall_nodes] = viscous / area[:, None] / q  # viscous traction on the wall / q_inf
+        fields["skin_friction"] = cf
     if walls:
         files["walls"] = write_boundary(out / f"{case.output.name}_walls.vtp", mesh, point_data=fields, markers=walls)
     files["history"] = write_history(out / f"{case.output.name}_history.csv", result)

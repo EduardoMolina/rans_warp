@@ -24,6 +24,7 @@ __all__ = [
     "NVAR_FLOW",
     "Var",
     "mat33d",
+    "mat36d",
     "mat55d",
     "mat66d",
     "vec3d",
@@ -66,3 +67,7 @@ mat55d = wp.types.matrix(shape=(NVAR_FLOW, NVAR_FLOW), dtype=wp.float64)
 
 #: 6x6 double-precision matrix (block of the coupled Jacobian).
 mat66d = wp.types.matrix(shape=(NVAR, NVAR), dtype=wp.float64)
+
+#: 3x6 double-precision matrix: a flux tensor or state gradient, row j holding
+#: the x_j component (``G[j, c]`` = :math:`\partial U_c / \partial x_j`).
+mat36d = wp.types.matrix(shape=(3, NVAR), dtype=wp.float64)
