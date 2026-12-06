@@ -162,6 +162,10 @@ DPW-8 (``cases/Oat15a``; the grid is in millimetres):
    length = 230.0
    moment_center = [57.5, 0.0, 0.0]
 
+   [discretization]
+   variables = "primitive"             # (p, u, T, nu_tilde) unknowns
+   shock_capturing = false
+
    [solver]
    cfl_growth_min = 1.2
    cfl_floor_above = 1e-8
@@ -217,9 +221,16 @@ Sections
    ``viscous_strong_residual`` (include the divergence of the reconstructed
    viscous flux in the SUPG strong residual, default true; false gives the
    cheaper but less accurate inconsistent scheme, see
-   :doc:`../theory_manual/spatial_discretization`). Turn shock capturing off in
-   subsonic viscous runs: it can stall the nonlinear solver in boundary
-   layers.
+   :doc:`../theory_manual/spatial_discretization`), and ``variables``:
+   ``"conservative"`` (default) or ``"primitive"`` (pressure, velocity,
+   temperature and :math:`\tilde\nu` are the nodal unknowns). Use
+   ``"primitive"`` for RANS runs on airfoils and wings: with conservative
+   unknowns the density of wall nodes is only weakly determined, and on the
+   OAT15A airfoil the wall cooled and a wall node collapsed (see
+   :doc:`../verification/index`). Turn shock capturing off in viscous runs
+   for now: the YZ\ :math:`\beta` viscosity is not small in boundary layers.
+   It can stall the nonlinear solver and, on the OAT15A airfoil, nearly
+   doubled the drag.
 ``[solver]``
    Any field of :class:`~rans_warp.solver.ptc.PTCSettings`. The ones most often
    changed:

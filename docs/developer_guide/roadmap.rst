@@ -53,8 +53,9 @@ repository root; this page tracks status.
      - SA-neg RANS
      - Wall distance, SA-neg, RC, QCR2000, CC; TMR verification
      - In progress: wall distance, SA-neg with hand Jacobian, forces, ADF
-       reader, MMS and TMR flat plate done; DPW-8 OAT15A and W1 do not
-       converge yet (see Known risks); RC, QCR2000, CC to do
+       reader, MMS and TMR flat plate done; pressure-primitive unknowns
+       converge DPW-8 OAT15A Level 1; OAT15A Level 3, W1 and shock capturing
+       in RANS open (see Known risks); RC, QCR2000, CC to do
    * - M7
      - Multi-GPU
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS
@@ -87,20 +88,29 @@ Known risks
   follows the density gradient and stalls the nonlinear solver in a low-Mach
   boundary layer, so subsonic viscous runs turn it off. Transonic RANS cases
   (M6, M10) need a sensor that stays quiet in boundary layers. On the OAT15A
-  grid it also switches on right after an impulsive start (large strong
-  residual at the wall) and every step is rejected; a guard for uniform
-  density removed only the first-step blow-up.
+  grid it switches on right after an impulsive start and every step is
+  rejected; started from a solution without it, it nearly doubles the drag
+  (:math:`C_D` 0.0214 to 0.0389) and is largest in the far-field cells
+  (:math:`\nu \propto h^2/\kappa`). Candidates: a pressure-based sensor like
+  the default ``metric_pressure`` smoother of FUN3D's stabilized finite
+  element solver, ramped in after start-up, or a sensor switched off where
+  the wall distance is inside the boundary layer.
 * **Wall-node density** (found on DPW-8 OAT15A and W1, M6): with conservative
-  variables interpolated linearly and :math:`\rho\mathbf u = 0` imposed at
-  no-slip nodes, neither the Galerkin mass flux nor the wall pressure
-  depends on the density of a wall node; only heat conduction (through
-  :math:`T = \gamma p/\rho`) and the SUPG terms determine it. On the flat
-  plate Newton settles it in a few steps; on the airfoil and wing the wall
-  becomes cold and dense during the start-up transient (:math:`T_w`
-  down to 0.4 against a recovery temperature of 1.09), and at the blunt
-  OAT15A trailing edge a wall node collapses (:math:`\rho \to 0`). Remedies
-  to evaluate: primitive or entropy variables at walls, a strong energy
-  condition, or a start-up procedure.
+  unknowns and :math:`\rho\mathbf u = 0` imposed at no-slip nodes, the
+  density of a wall node enters neither the Galerkin mass flux nor the wall
+  pressure; the wall becomes cold and dense during the start-up transient
+  and a node at the blunt OAT15A trailing edge collapses. **Resolved on the
+  airfoil** by pressure-primitive unknowns :math:`(p, \mathbf u, T,
+  \tilde\nu)` :cite:p:`kamenetskiy2014` (``variables = "primitive"``): the
+  OAT15A Level-1 case converges with the wall at the recovery temperature.
+  On the W1 wing the wall cools to :math:`T_w = 0.52` during the first
+  steps and then recovers; a full W1 run is pending.
+* **Turbulence model on coarse transonic grids**: on OAT15A Level 3 the
+  residual grows while lift builds up and stalls about 30 times above its
+  initial value; :math:`\tilde\nu` reaches :math:`-67` above the near wake
+  and the update limiter acts at the stagnation and trailing-edge nodes.
+  The global norm is dominated by the far-field cells (not scaled by
+  volume), so a volume-scaled monitor would show the near field better.
 * **SUPG on coarse boundary layers**: in wall cells whose wall-normal spacing
   grows by a factor of 1.5–2, the SUPG term is as large as the Galerkin
   viscous term and cancels it, because the reconstructed viscous divergence

@@ -294,7 +294,8 @@ def test_jacobian_with_dirichlet_matches_finite_differences(cpu_device):
     assert np.abs(J - Jfd).max() < 1e-7 * np.abs(Jfd).max()
 
 
-def test_wall_forces_on_couette_flow(cpu_device):
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_wall_forces_on_couette_flow(variables, cpu_device):
     """Residual-based wall traction: shear c_mu mu U_w / H on both walls, pressure p A."""
     from rans_warp.solver.ptc import PTCSettings, solve_ptc
     from rans_warp.verification.ns_mms import CouetteFlow
@@ -304,8 +305,8 @@ def test_wall_forces_on_couette_flow(cpu_device):
     m = box_mesh("hex", (4, 8, 1), lengths=(0.5, 1.0, 0.25))
     bcs = {"xmin": "dirichlet", "xmax": "dirichlet", "ymin": "no_slip_isothermal", "ymax": "no_slip_isothermal",
            "zmin": "slip_wall", "zmax": "slip_wall"}
-    disc = NavierStokesDiscretization(m, FreeStream(mach=0.5), gas, bcs, wall_velocity={"ymax": (0.4, 0.0, 0.0)},
-                                      device=cpu_device)
+    disc = NavierStokesDiscretization(m, FreeStream(mach=0.5), gas, bcs, EulerSettings(variables=variables),
+                                      wall_velocity={"ymax": (0.4, 0.0, 0.0)}, device=cpu_device)
     disc.set_boundary_state(flow.state(m.coords))
     res = solve_ptc(disc, disc.freestream_state(), PTCSettings(rel_tol=1e-11, linear_tol=1e-8))
     assert res.converged
@@ -320,6 +321,64 @@ def test_wall_forces_on_couette_flow(cpu_device):
     # the wall-normal part holds the discretization error of the normal momentum balance
     assert np.abs(viscous[inner][:, 1:]).max() < 2e-2 * tau * area.max()
     # pressure pushes each wall out of the fluid
-    np.testing.assert_allclose(pressure[lower, 1] / area[lower], -flow.pressure, rtol=1e-6)
-    np.testing.assert_allclose(pressure[~lower, 1] / area[~lower], flow.pressure, rtol=1e-6)
+    # conservative unknowns: the wall pressure is exact; primitive unknowns: it is an unknown of the continuity
+    # equation, with an O(h^2) error (the temperature is quadratic)
+    rtol = 1e-6 if variables == "conservative" else 1e-4
+    np.testing.assert_allclose(pressure[lower, 1] / area[lower], -flow.pressure, rtol=rtol)
+    np.testing.assert_allclose(pressure[~lower, 1] / area[~lower], flow.pressure, rtol=rtol)
     assert np.isclose(area.sum(), 2 * 0.5 * 0.25)
+
+
+def test_primitive_jacobian_matches_finite_differences(cpu_device):
+    from rans_warp.physics.variables import primitive_from_conservative
+
+    m = box_mesh("mixed", 2, perturb=0.2, seed=4)
+    kinds = ["dirichlet", "pressure_outlet", "no_slip_adiabatic", "farfield", "slip_wall", "no_slip_isothermal"]
+    disc = NavierStokesDiscretization(m, FS, GAS, {mk.name: k for mk, k in zip(m.markers, kinds)},
+                                      EulerSettings(variables="primitive"), wall_temperature=1.2,
+                                      wall_velocity={m.markers[5].name: (0.0, 0.2, 0.1)}, device=cpu_device)
+    disc.set_boundary_state(_smooth_state(m.coords + 0.3))
+    disc.set_source(lambda x: np.stack([np.sin(x[:, 0] + k) for k in range(6)], 1))
+    X0 = primitive_from_conservative(_smooth_state(m.coords))
+    X = wp.array(X0, dtype=vec6d, device=cpu_device)
+    coeffs = disc.coefficients(X)
+    J = _dense_jacobian(disc.jacobian(X, coeffs), m.n_nodes)
+    Jfd = _fd_jacobian(disc, X0, coeffs)
+    assert np.abs(J - Jfd).max() < 1e-7 * np.abs(Jfd).max()
+
+
+def test_primitive_strong_wall_conditions(cpu_device):
+    from rans_warp.physics.variables import primitive_from_conservative
+
+    m = box_mesh("mixed", 2, perturb=0.2, seed=4)
+    kinds = ["dirichlet", "pressure_outlet", "no_slip_adiabatic", "farfield", "slip_wall", "no_slip_isothermal"]
+    bcs = {mk.name: k for mk, k in zip(m.markers, kinds)}
+    disc = NavierStokesDiscretization(m, FS, GAS, bcs, EulerSettings(variables="primitive"), wall_temperature=1.2,
+                                      wall_velocity={m.markers[2].name: (0.3, 0.0, -0.1)}, device=cpu_device)
+    Ub = _smooth_state(m.coords + 0.3)
+    disc.set_boundary_state(Ub)
+    iso = m.boundary_nodes([m.markers[5].name])
+    adi = np.setdiff1d(m.boundary_nodes([m.markers[2].name]), iso)
+    dirichlet = np.setdiff1d(m.boundary_nodes([m.markers[0].name]), disc.wall_nodes)
+    # the initial state: walls at rest or moving, isothermal walls at T_w, free-stream pressure everywhere
+    X = disc.freestream_state()
+    Xn = X.numpy()
+    np.testing.assert_allclose(Xn[adi, 1:4], np.tile([0.3, 0.0, -0.1], (len(adi), 1)), rtol=1e-15)
+    np.testing.assert_allclose(Xn[iso, 4], 1.2, rtol=1e-14)
+    other = np.setdiff1d(np.arange(m.n_nodes), dirichlet)
+    np.testing.assert_allclose(Xn[other, 0], 1 / GAMMA, rtol=1e-14)
+    np.testing.assert_allclose(Xn[dirichlet], primitive_from_conservative(Ub[dirichlet]), rtol=1e-13)
+    R = disc.residual(X).numpy()
+    np.testing.assert_allclose(R[disc.wall_nodes, 1:4], 0.0, atol=1e-15)
+    np.testing.assert_allclose(R[iso, 4], 0.0, atol=1e-14)
+    # replaced rows are linear in the unknowns
+    Xp = primitive_from_conservative(_smooth_state(m.coords))
+    R = disc.residual(wp.array(Xp, dtype=vec6d, device=cpu_device)).numpy()
+    np.testing.assert_allclose(R[adi, 1:4], Xp[adi, 1:4] - [0.3, 0.0, -0.1], rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(R[iso, 4], Xp[iso, 4] - 1.2, rtol=1e-13)
+    np.testing.assert_allclose(R[dirichlet], Xp[dirichlet] - primitive_from_conservative(Ub[dirichlet]),
+                               rtol=1e-12, atol=1e-14)
+    # pressure and (adiabatic) temperature stay free
+    assert np.all(disc.pseudo_time_mask.numpy()[disc.wall_nodes, 0] == 1)
+    assert np.all(disc.pseudo_time_mask.numpy()[adi, 4] == 1)
+

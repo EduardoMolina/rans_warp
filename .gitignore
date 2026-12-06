@@ -17,3 +17,6 @@ cases/**/*.su2
 cases/**/*.cgns
 cases/**/output/
 cases/**/*.zip
+
+# copyrighted reference papers (kept locally, cited in docs/references.bib)
+docs/*.pdf

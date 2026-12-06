@@ -92,7 +92,8 @@ class RANSManufacturedSolution(NavierStokesManufacturedSolution):
 
 
 def rans_convergence_study(kind: str, ns=(4, 8), ms: RANSManufacturedSolution | None = None, perturb: float = 0.15,
-                           settings=None, viscous_strong_residual: bool = True, device=None):
+                           settings=None, viscous_strong_residual: bool = True, device=None,
+                           variables: str = "conservative"):
     """Grid-convergence study of the RANS discretization with a manufactured solution.
 
     Perturbed box meshes with strong Dirichlet conditions (the exact state),
@@ -114,6 +115,8 @@ def rans_convergence_study(kind: str, ns=(4, 8), ms: RANSManufacturedSolution | 
         Passed to the discretization.
     device : warp.context.Device or str, optional
         Device.
+    variables : {"conservative", "primitive"}, optional
+        Nodal unknowns (:attr:`~rans_warp.discretization.euler.EulerSettings.variables`).
 
     Returns
     -------
@@ -140,7 +143,8 @@ def rans_convergence_study(kind: str, ns=(4, 8), ms: RANSManufacturedSolution | 
     for n in ns:
         m = box_mesh(kind, n, perturb=perturb, seed=n)
         disc = RANSDiscretization(m, FreeStream(mach=ms.mach), ms.gas, ms.turbulence,
-                                  {mk.name: "dirichlet" for mk in m.markers}, EulerSettings(shock_capturing=False),
+                                  {mk.name: "dirichlet" for mk in m.markers},
+                                  EulerSettings(shock_capturing=False, variables=variables),
                                   viscous_strong_residual=viscous_strong_residual,
                                   wall_distance=ms.wall_distance(m.coords), device=device)
         Ue = ms.state(m.coords)
@@ -152,6 +156,6 @@ def rans_convergence_study(kind: str, ns=(4, 8), ms: RANSManufacturedSolution | 
         vol = disc.volumes.numpy()
         result.n.append(int(n))
         result.h.append(float((vol.sum() / m.n_nodes) ** (1.0 / 3.0)))
-        result.errors.append(_l2(vol, (res.U.numpy() - Ue) * scale))
+        result.errors.append(_l2(vol, (disc.conservative(res.U) - Ue) * scale))
         result.iterations.append(len(res.history))
     return result

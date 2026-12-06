@@ -268,3 +268,39 @@ def test_pressure_outlet_flux(cpu_device):
     ref.set_boundary_state(Ub2)
     dR = np.abs(disc.residual(U).numpy() - ref.residual(U).numpy()).max(1)
     assert dR[outlet].max() > 1e-2 and np.all(dR[others] < 1e-14)
+
+
+@pytest.mark.parametrize("kind", ["tet", "mixed"])
+def test_primitive_freestream_preservation(kind, cpu_device):
+    m = box_mesh(kind, 3, perturb=0.25, seed=2)
+    disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(variables="primitive"), device=cpu_device)
+    X = disc.freestream_state()
+    np.testing.assert_allclose(X.numpy()[0], [1 / 1.4, *FS.velocity, 1.0, 0.5], rtol=1e-15)
+    np.testing.assert_allclose(disc.conservative(X), np.tile(FS.state, (m.n_nodes, 1)), rtol=1e-14)
+    assert np.abs(disc.residual(X).numpy()).max() < 1e-14
+
+
+def test_primitive_jacobian_matches_finite_differences(cpu_device):
+    from rans_warp.physics.variables import primitive_from_conservative
+
+    m = box_mesh("mixed", 2, perturb=0.2, seed=3)
+    kinds = ["farfield", "slip_wall", "supersonic_inflow", "supersonic_outflow", "slip_wall", "pressure_outlet",
+             "farfield"]
+    bcs = {mk.name: k for mk, k in zip(m.markers, kinds)}
+    disc = EulerDiscretization(m, FS, bcs, EulerSettings(variables="primitive"), device=cpu_device)
+    disc.set_source(lambda x: np.stack([np.sin(x[:, 0] + k) for k in range(6)], 1))
+    X0 = primitive_from_conservative(_smooth_state(m.coords))
+    X = wp.array(X0, dtype=vec6d, device=cpu_device)
+    coeffs = disc.coefficients(X)
+    assert np.all(np.concatenate([v.numpy() for v in coeffs.nu.values()]) > 0)
+    J = _dense_jacobian(disc.jacobian(X, coeffs), m.n_nodes)
+    Jfd = _fd_jacobian(disc, X0, coeffs)
+    assert np.abs(J - Jfd).max() < 1e-7 * np.abs(Jfd).max()
+    # the time matrix is dU/dQ at the nodes
+    T = disc.time_matrix(X).numpy()
+    h = 1e-6
+    from rans_warp.physics.variables import conservative_from_primitive
+    fd = (conservative_from_primitive(X0 + h * np.eye(6)[2]) - conservative_from_primitive(X0 - h * np.eye(6)[2])) / (
+        2 * h)
+    np.testing.assert_allclose(T[:, :, 2], fd, rtol=1e-8, atol=1e-10)
+    assert EulerDiscretization(m, FS, bcs, device=cpu_device).time_matrix(X) is None

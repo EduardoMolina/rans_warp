@@ -153,7 +153,8 @@ def _l2(vol, err) -> float:
 
 
 def ns_convergence_study(kind: str, ns=(4, 8), ms: NavierStokesManufacturedSolution | None = None,
-                         perturb: float = 0.15, boundary: str = "dirichlet", settings=None, device=None):
+                         perturb: float = 0.15, boundary: str = "dirichlet", settings=None, device=None,
+                         variables: str = "conservative"):
     """Grid-convergence study of the Navier-Stokes discretization with a manufactured solution.
 
     Perturbed :func:`~rans_warp.mesh.generators.box_mesh` meshes whose boundary
@@ -178,6 +179,8 @@ def ns_convergence_study(kind: str, ns=(4, 8), ms: NavierStokesManufacturedSolut
         Nonlinear solver controls.
     device : warp.context.Device or str, optional
         Device.
+    variables : {"conservative", "primitive"}, optional
+        Nodal unknowns (:attr:`~rans_warp.discretization.euler.EulerSettings.variables`).
 
     Returns
     -------
@@ -203,7 +206,7 @@ def ns_convergence_study(kind: str, ns=(4, 8), ms: NavierStokesManufacturedSolut
         m = box_mesh(kind, n, perturb=perturb, seed=n)
         disc = NavierStokesDiscretization(m, FreeStream(mach=ms.mach), ms.gas,
                                           {mk.name: boundary for mk in m.markers},
-                                          EulerSettings(shock_capturing=False), device=device)
+                                          EulerSettings(shock_capturing=False, variables=variables), device=device)
         Ue = ms.state(m.coords)
         disc.set_boundary_state(Ue)
         disc.set_source(ms.source)
@@ -213,14 +216,14 @@ def ns_convergence_study(kind: str, ns=(4, 8), ms: NavierStokesManufacturedSolut
         vol = disc.volumes.numpy()
         result.n.append(int(n))
         result.h.append(float((vol.sum() / m.n_nodes) ** (1.0 / 3.0)))
-        result.errors.append(_l2(vol, (res.U.numpy() - Ue)[:, :5]))
+        result.errors.append(_l2(vol, (disc.conservative(res.U) - Ue)[:, :5]))
         result.iterations.append(len(res.history))
     return result
 
 
 def couette_convergence_study(kind: str, ns=(4, 8), flow: CouetteFlow | None = None, reynolds: float = 10.0,
                               mach: float = 0.5, normal_axis: int = 1, viscous_strong_residual: bool = True,
-                              settings=None, device=None):
+                              settings=None, device=None, variables: str = "conservative"):
     """Grid-convergence study on compressible Couette flow.
 
     The walls are normal to ``normal_axis`` (y or z), the channel is
@@ -251,6 +254,8 @@ def couette_convergence_study(kind: str, ns=(4, 8), flow: CouetteFlow | None = N
         Nonlinear solver controls.
     device : warp.context.Device or str, optional
         Device.
+    variables : {"conservative", "primitive"}, optional
+        Nodal unknowns (:attr:`~rans_warp.discretization.euler.EulerSettings.variables`).
 
     Returns
     -------
@@ -263,6 +268,7 @@ def couette_convergence_study(kind: str, ns=(4, 8), flow: CouetteFlow | None = N
     RuntimeError
         If a solve does not converge.
     """
+    from rans_warp.discretization.euler import EulerSettings
     from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
     from rans_warp.mesh.generators import box_mesh
     from rans_warp.physics.gas import FreeStream
@@ -289,6 +295,7 @@ def couette_convergence_study(kind: str, ns=(4, 8), flow: CouetteFlow | None = N
         disc = NavierStokesDiscretization(m, FreeStream(mach=mach), gas, bcs,
                                           wall_temperature={lo: flow.t_lower, hi: flow.t_upper},
                                           wall_velocity={hi: (flow.wall_velocity, 0.0, 0.0)},
+                                          settings=EulerSettings(variables=variables),
                                           viscous_strong_residual=viscous_strong_residual, device=device)
         Ue = flow.state(m.coords, normal_axis)
         disc.set_boundary_state(Ue)
@@ -298,6 +305,6 @@ def couette_convergence_study(kind: str, ns=(4, 8), flow: CouetteFlow | None = N
         vol = disc.volumes.numpy()
         result.n.append(int(n))
         result.h.append(H / n)
-        result.errors.append(_l2(vol, (res.U.numpy() - Ue)[:, :5]))
+        result.errors.append(_l2(vol, (disc.conservative(res.U) - Ue)[:, :5]))
         result.iterations.append(len(res.history))
     return result

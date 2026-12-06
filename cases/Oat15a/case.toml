@@ -2,7 +2,8 @@
 # M 0.73, Re_c 3e6, T 271 K, alpha 1.5 deg, chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic wall,
 # far field at 1000 chords. The grid is in millimetres (chord 230, span 23, one cell thick).
 # The workshop asks for periodic side walls; symmetry planes give the same 2-D solution.
-# Status (M6): does not converge yet; see docs/verification (airfoil and wing cases).
+# Status (M6): Level-1 converges with primitive unknowns (8 orders in 150 steps, CL 0.792,
+# CD 0.0214); Level-3 stalls. See docs/verification (airfoil and wing cases).
 
 [mesh]
 file = "ONERA-OAT15A_HeldenMesh_Unstrucred_REV02_Level-1.cgns"
@@ -36,7 +37,8 @@ length = 230.0
 moment_center = [57.5, 0.0, 0.0]       # quarter chord
 
 [discretization]
-shock_capturing = true
+variables = "primitive"                # (p, u, T, nu_tilde): the wall density is well determined
+shock_capturing = false                # the YZbeta viscosity is not small in boundary layers (M6 finding)
 viscous_strong_residual = true
 
 [solver]

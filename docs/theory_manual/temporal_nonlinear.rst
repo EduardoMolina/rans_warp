@@ -45,6 +45,19 @@ term: the discretization provides a 0/1 mask per node and component
 matrix and of the Jacobian-free products. The replaced rows are linear, so
 the first Newton step satisfies them up to the linear tolerance.
 
+With primitive unknowns :math:`Q` (:ref:`sec-solution-variables`) the
+pseudo-time term is that of :math:`\partial U/\partial t`:
+
+.. math::
+
+   \Big(\frac{V_i}{\sigma\,\Delta t_i} M(Q_i) + \frac{\partial R}{\partial Q}\Big)\Delta Q = -R(Q^k),
+
+with :math:`M = \partial U/\partial Q` at each node
+(:meth:`~rans_warp.discretization.euler.EulerDiscretization.time_matrix`).
+The step at a given CFL number is then the same backward-Euler step as with
+conservative unknowns. The mask removes the rows of :math:`M` that belong to
+replaced equations.
+
 CFL control
 ^^^^^^^^^^^
 
@@ -83,10 +96,10 @@ Update limiter and line search
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The relaxation :math:`\omega` is first set so that density and the linearized
-pressure change by at most a fraction
-:attr:`~rans_warp.solver.ptc.PTCSettings.max_change` (20 %) of their value at
-every node. The step is then accepted if the new state is physical
-(positive density and pressure) and
+pressure (primitive unknowns: pressure and temperature) decrease by at most
+a fraction :attr:`~rans_warp.solver.ptc.PTCSettings.max_change` (20 %) of their
+value at every node. The step is then accepted if the new state is physical
+(positive density and pressure, or pressure and temperature) and
 :math:`\|R(U^{k+1})\| \le` :attr:`~rans_warp.solver.ptc.PTCSettings.ls_growth`
 :math:`\times \|R(U^k)\|`. Otherwise :math:`\omega` is halved, at most
 :attr:`~rans_warp.solver.ptc.PTCSettings.max_backtracks` times, after which the

@@ -128,6 +128,7 @@ def euler_convergence_study(
     perturb: float = 0.15,
     settings=None,
     device=None,
+    variables: str = "conservative",
 ):
     """Run an MMS grid-convergence study of the Euler discretization.
 
@@ -152,6 +153,8 @@ def euler_convergence_study(
         Nonlinear solver controls (default: ``PTCSettings(linear_tol=1e-6)``).
     device : warp.context.Device or str, optional
         Device.
+    variables : {"conservative", "primitive"}, optional
+        Nodal unknowns (:attr:`~rans_warp.discretization.euler.EulerSettings.variables`).
 
     Returns
     -------
@@ -176,7 +179,7 @@ def euler_convergence_study(
     for n in ns:
         m = box_mesh(kind, n, perturb=perturb, seed=n)
         disc = EulerDiscretization(m, FreeStream(mach=ms.mach), {mk.name: "farfield" for mk in m.markers},
-                                   EulerSettings(shock_capturing=shock_capturing), device=device)
+                                   EulerSettings(shock_capturing=shock_capturing, variables=variables), device=device)
         Ue = ms.state(m.coords)
         disc.set_boundary_state(Ue)
         disc.set_source(ms.source)
@@ -184,7 +187,7 @@ def euler_convergence_study(
         if not res.converged:
             raise RuntimeError(f"Euler MMS solve did not converge ({kind}, n={n})")
         vol = disc.volumes.numpy()
-        err = (res.U.numpy() - Ue)[:, :5]
+        err = (disc.conservative(res.U) - Ue)[:, :5]
         result.n.append(int(n))
         result.h.append(float((vol.sum() / m.n_nodes) ** (1.0 / 3.0)))
         result.errors.append(float(np.sqrt(np.sum(vol[:, None] * err**2) / vol.sum())))

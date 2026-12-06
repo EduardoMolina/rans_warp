@@ -90,3 +90,16 @@ def test_couette_validation():
 def test_ns_second_order_three_meshes(kind, cpu_device):
     r = ns_convergence_study(kind, (4, 8, 16), RE100, device=cpu_device)
     assert np.all(r.orders > 1.85), r.errors
+
+
+@pytest.mark.parametrize("kind", ["tet", "hex", "mixed"])
+def test_ns_second_order_primitive(kind, cpu_device):
+    r = ns_convergence_study(kind, (4, 8), RE100, device=cpu_device, variables="primitive")
+    assert r.orders[0] > 1.85, r.errors
+
+
+@pytest.mark.parametrize("kind,axis", [("hex", 1), ("tet", 1)])
+def test_couette_second_order_primitive(kind, axis, cpu_device):
+    r = couette_convergence_study(kind, (4, 8, 16), normal_axis=axis, device=cpu_device, variables="primitive")
+    assert np.all(r.orders > 1.55), (r.errors, r.orders)
+    assert r.errors[-1] < 3e-5

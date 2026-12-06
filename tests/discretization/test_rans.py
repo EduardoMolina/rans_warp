@@ -128,3 +128,34 @@ def test_settings_are_shared(cpu_device):
                               settings=EulerSettings(shock_capturing=False), device=cpu_device)
     assert disc.turbulent and disc.viscous_params.turb == 1 and disc.viscous_params.ft2 == 1
     assert disc.freestream.nut == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("nut_offset", [4.0, 0.5], ids=["positive", "sign-change"])
+def test_primitive_jacobian_matches_finite_differences(nut_offset, cpu_device):
+    from rans_warp.physics.variables import primitive_from_conservative
+
+    m, disc = _all_bcs_disc(cpu_device, settings=EulerSettings(variables="primitive"))
+    X0 = primitive_from_conservative(_state(m.coords, nut_offset))
+    X = wp.array(X0, dtype=vec6d, device=cpu_device)
+    coeffs = disc.coefficients(X)
+    J = _dense_jacobian(disc.jacobian(X, coeffs), m.n_nodes)
+    Jfd = _fd_jacobian(disc, X0, coeffs, h=1e-6)
+    assert np.abs(J - Jfd).max() < 1e-7 * np.abs(Jfd).max()
+
+
+def test_primitive_wall_and_outputs(cpu_device):
+    m, disc = _all_bcs_disc(cpu_device, settings=EulerSettings(variables="primitive"))
+    walls = disc.wall_nodes
+    X = disc.freestream_state()
+    Xn = X.numpy()
+    assert np.all(Xn[walls, 5] == 0.0)  # nut = 0 at the wall
+    np.testing.assert_allclose(Xn[np.setdiff1d(np.arange(m.n_nodes), walls), 5], 3.0)  # nut = chi_inf (mu = rho = 1)
+    from rans_warp.physics.variables import primitive_from_conservative
+    Xp = primitive_from_conservative(_state(m.coords))
+    R = disc.residual(wp.array(Xp, dtype=vec6d, device=cpu_device)).numpy()
+    np.testing.assert_allclose(R[walls, 5], Xp[walls, 5])
+    # the eddy viscosity does not depend on the variable set
+    _, cons = _all_bcs_disc(cpu_device)
+    U = _state(m.coords)
+    np.testing.assert_allclose(disc.eddy_viscosity(wp.array(Xp, dtype=vec6d, device=cpu_device)),
+                               cons.eddy_viscosity(wp.array(U, dtype=vec6d, device=cpu_device)), rtol=1e-12)

@@ -30,15 +30,18 @@ import warp as wp
 import warp.sparse as wps
 
 from rans_warp.discretization.euler import BCKind, EulerSettings, _grad_n, _interp_state
-from rans_warp.discretization.navier_stokes import NavierStokesDiscretization, _gradient
+from rans_warp.discretization.navier_stokes import (
+    NavierStokesDiscretization, _col, _cons_gradient, _grad_tangent, _gradient, _row,
+)
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.wall_distance import wall_distance as compute_wall_distance
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.physics.sa_neg import SAModel, sa_eddy_viscosity, sa_source, sa_source_tangent
+from rans_warp.physics.variables import state_conservative, state_jacobian, state_jacobian_dir
 from rans_warp.physics.viscous import ViscousGas, ViscousParams, viscosity, viscosity_dT
-from rans_warp.types import mat36d, mat66d, vec6d
+from rans_warp.types import mat66d, vec6d
 
 __all__ = ["RANSDiscretization"]
 
@@ -75,6 +78,7 @@ def _sa_residual_kernel(
     N: wp.array2d(dtype=wp.float64),
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     R: wp.array(dtype=vec6d),
@@ -84,8 +88,9 @@ def _sa_residual_kernel(
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
-        Uh = _interp_state(U, conn, e, N, q)
-        G = _gradient(U, conn, e, jinv_t, dN, q)
+        Xh = _interp_state(U, conn, e, N, q)
+        Uh = state_conservative(Xh, vs)
+        G = _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs))
         d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
         mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
         acc -= weights[q] * wp.determinant(J) * N[q, a] * sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2)
@@ -102,6 +107,7 @@ def _sa_jacobian_kernel(
     N: wp.array2d(dtype=wp.float64),
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     blocks: wp.array2d(dtype=wp.int32),
@@ -112,8 +118,14 @@ def _sa_jacobian_kernel(
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
-        Uh = _interp_state(U, conn, e, N, q)
-        G = _gradient(U, conn, e, jinv_t, dN, q)
+        Xh = _interp_state(U, conn, e, N, q)
+        GX = _gradient(U, conn, e, jinv_t, dN, q)
+        Uh = state_conservative(Xh, vs)
+        M = state_jacobian(Xh, vs)
+        G = _cons_gradient(GX, M)
+        Hx = state_jacobian_dir(Xh, _row(GX, 0), vs)
+        Hy = state_jacobian_dir(Xh, _row(GX, 1), vs)
+        Hz = state_jacobian_dir(Xh, _row(GX, 2), vs)
         d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
         gb = _grad_n(jinv_t, dN, q, b)
         w = weights[q] * wp.determinant(J) * N[q, a]
@@ -121,11 +133,8 @@ def _sa_jacobian_kernel(
         mu = viscosity(T, vp.law, vp.S)
         dmu_dT = viscosity_dT(T, vp.law, vp.S)
         for c in range(6):
-            dU = vec6d()
-            dU[c] = N[q, b]
-            dG = mat36d()
-            for j in range(3):
-                dG[j, c] = gb[j]
+            dU = N[q, b] * _col(M, c)
+            dG = _grad_tangent(M, Hx, Hy, Hz, N[q, b], gb, c)
             dmu = dmu_dT * _temperature_tangent(Uh, dU)[1]
             acc[5, c] = acc[5, c] - w * sa_source_tangent(Uh, G, d, mu, dU, dG, dmu, vp.c_mu, vp.ft2)[1]
     wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
@@ -140,6 +149,7 @@ def _sa_strong_source_kernel(
     Nc: wp.array2d(dtype=wp.float64),
     dNc: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     Sq: wp.array2d(dtype=vec6d),
@@ -149,26 +159,31 @@ def _sa_strong_source_kernel(
     e = wp.tid()
     for q in range(Sq.shape[1]):
         jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dN, q)))
-        Uh = _interp_state(U, conn, e, N, q)
+        Xh = _interp_state(U, conn, e, N, q)
+        Uh = state_conservative(Xh, vs)
+        G = _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs))
         d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
         mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
         s = Sq[e, q]
-        s[5] = s[5] + sa_source(Uh, _gradient(U, conn, e, jinv_t, dN, q), d, mu, vp.c_mu, vp.ft2)
+        s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2)
         Sq[e, q] = s
     jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dNc, 0)))
-    Uh = _interp_state(U, conn, e, Nc, 0)
+    Xh = _interp_state(U, conn, e, Nc, 0)
+    Uh = state_conservative(Xh, vs)
+    G = _cons_gradient(_gradient(U, conn, e, jinv_t, dNc, 0), state_jacobian(Xh, vs))
     d = wp.max(_interp_scalar(wd, conn, e, Nc, 0), wp.float64(_D_FLOOR))
     mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
     s = Sc[e]
-    s[5] = s[5] + sa_source(Uh, _gradient(U, conn, e, jinv_t, dNc, 0), d, mu, vp.c_mu, vp.ft2)
+    s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2)
     Sc[e] = s
 
 
 @wp.kernel
-def _eddy_viscosity_kernel(U: wp.array(dtype=vec6d), vp: ViscousParams, out: wp.array(dtype=wp.float64)):
+def _eddy_viscosity_kernel(U: wp.array(dtype=vec6d), vs: int, vp: ViscousParams, out: wp.array(dtype=wp.float64)):
     i = wp.tid()
-    mu = viscosity(_temperature_tangent(U[i], vec6d())[0], vp.law, vp.S)
-    out[i] = sa_eddy_viscosity(U[i][5], mu)
+    Ui = state_conservative(U[i], vs)
+    mu = viscosity(_temperature_tangent(Ui, vec6d())[0], vp.law, vp.S)
+    out[i] = sa_eddy_viscosity(Ui[5], mu)
 
 
 class RANSDiscretization(NavierStokesDiscretization):
@@ -257,7 +272,7 @@ class RANSDiscretization(NavierStokesDiscretization):
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, self.settings.degree, dev)
             wp.launch(_sa_strong_source_kernel, dim=conn.shape[0],
-                      inputs=[self.dmesh.coords, conn, ref.N, ref.dN, ref.N_center, ref.dN_center, U, self._wd_dev,
+                      inputs=[self.dmesh.coords, conn, ref.N, ref.dN, ref.N_center, ref.dN_center, U, self._vs, self._wd_dev,
                               self.viscous_params],
                       outputs=[points[ct], center[ct]], device=dev)
         return center, points
@@ -267,7 +282,7 @@ class RANSDiscretization(NavierStokesDiscretization):
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, self.settings.degree, self.device)
             wp.launch(_sa_residual_kernel, dim=(conn.shape[0], conn.shape[1]),
-                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._wd_dev,
+                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._wd_dev,
                               self.viscous_params],
                       outputs=[R], device=self.device)
 
@@ -277,7 +292,7 @@ class RANSDiscretization(NavierStokesDiscretization):
             ref = device_reference(ct, self.settings.degree, self.device)
             nv = conn.shape[1]
             wp.launch(_sa_jacobian_kernel, dim=(conn.shape[0], nv, nv),
-                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._wd_dev,
+                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._wd_dev,
                               self.viscous_params, self.pattern.element_blocks[ct]],
                       outputs=[A.values], device=self.device)
 
@@ -295,6 +310,6 @@ class RANSDiscretization(NavierStokesDiscretization):
             ``float64`` per node.
         """
         out = wp.empty(self.mesh.n_nodes, dtype=wp.float64, device=self.device)
-        wp.launch(_eddy_viscosity_kernel, dim=self.mesh.n_nodes, inputs=[U, self.viscous_params], outputs=[out],
+        wp.launch(_eddy_viscosity_kernel, dim=self.mesh.n_nodes, inputs=[U, self._vs, self.viscous_params], outputs=[out],
                   device=self.device)
         return out.numpy()

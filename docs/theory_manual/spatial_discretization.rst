@@ -8,16 +8,18 @@ Spatial discretization
    YZ\ :math:`\beta` shock capturing and weak boundary conditions (M3,
    :mod:`rans_warp.discretization.euler`) and the laminar viscous terms with
    strong no-slip walls (M5, :mod:`rans_warp.discretization.navier_stokes`)
-   are implemented. The turbulence model follows in M6.
+   and the SA-neg model with conservative or pressure-primitive unknowns
+   (M6, :mod:`rans_warp.discretization.rans`, :mod:`rans_warp.physics.variables`)
+   are implemented.
 
 Mesh and unknowns
 -----------------
 
 The domain is covered by an unstructured mesh of tetrahedra, pyramids,
-prisms (wedges) and hexahedra, read from CGNS or SU2. The unknowns are the
-conservative variables :math:`U = (\rho, \rho\mathbf u, \rho E, \rho\tilde\nu)`
-at the mesh nodes (node-centered), and the solution is approximated by
-continuous piecewise-linear functions,
+prisms (wedges) and hexahedra, read from CGNS or SU2. The unknowns sit at
+the mesh nodes (node-centered). By default they are the conservative
+variables :math:`U = (\rho, \rho\mathbf u, \rho E, \rho\tilde\nu)`, and the
+solution is approximated by continuous piecewise-linear functions,
 
 .. math::
 
@@ -28,7 +30,8 @@ tetrahedra, trilinear on hexahedra, linear-times-bilinear on prisms and the
 rational P1 basis on pyramids (see :doc:`elements`). Gradients
 :math:`\nabla\phi_i` come from the inverse of the element Jacobian at each
 quadrature point. The scheme is second-order accurate, :math:`O(h^2)`, for
-smooth solutions.
+smooth solutions. The unknowns can also be the pressure-primitive variables
+(:ref:`sec-solution-variables`).
 
 Nondimensionalization
 ---------------------
@@ -39,6 +42,62 @@ States are scaled with the free-stream density and speed of sound, so that
 free-stream velocity for angle of attack :math:`\alpha` and sideslip
 :math:`\beta` is
 :math:`M_\infty(\cos\alpha\cos\beta,\ -\sin\beta,\ \sin\alpha\cos\beta)`.
+
+.. _sec-solution-variables:
+
+Solution variables
+------------------
+
+:attr:`~rans_warp.discretization.euler.EulerSettings.variables` selects the
+nodal unknowns :math:`X` that are linear inside each element:
+
+* ``"conservative"`` (default): :math:`X = U`;
+* ``"primitive"``: :math:`X = Q = (p, u, v, w, T, \tilde\nu)`, with the
+  nondimensional temperature :math:`T = \gamma p/\rho` (1 in the free stream).
+
+The equations are the same conservation laws in both cases. With primitive
+unknowns the state and its gradient at a quadrature point are
+
+.. math::
+
+   Q_h = \sum_i \phi_i\, Q_i, \qquad U_h = U(Q_h), \qquad
+   \partial_j U_h = M(Q_h)\, \partial_j Q_h, \qquad
+   M = \frac{\partial U}{\partial Q},
+
+with :math:`\rho = \gamma p/T`,
+
+.. math::
+
+   M = \begin{pmatrix}
+   \rho_p & 0 & \rho_T & 0\\
+   \rho_p\,\mathbf u & \rho I & \rho_T\,\mathbf u & 0\\
+   \frac{1}{\gamma - 1} + \frac{|\mathbf u|^2}{2}\rho_p & \rho\,\mathbf u^T & \frac{|\mathbf u|^2}{2}\rho_T & 0\\
+   \rho_p\tilde\nu & 0 & \rho_T\tilde\nu & \rho
+   \end{pmatrix},
+   \qquad \rho_p = \frac{\gamma}{T},\quad \rho_T = -\frac{\rho}{T}.
+
+Every term of the residual (Galerkin, SUPG, shock capturing, viscous,
+source, boundary fluxes) is evaluated from :math:`U_h` and
+:math:`\nabla U_h` exactly as with conservative unknowns, so one set of
+kernels serves both (:mod:`rans_warp.physics.variables`). The two choices
+are second-order consistent perturbations of each other; both converge at
+second order on the manufactured solutions (:doc:`../verification/index`).
+:cite:t:`kamenetskiy2014` describe two SUPG codes that offer entropy and
+pressure-primitive variables as alternatives to conservative ones.
+
+The choice matters at no-slip walls. With conservative unknowns and
+:math:`\rho\mathbf u = 0` at a wall node, the interpolated mass flux
+:math:`(\rho\mathbf u)_h` inside the wall cells does not depend on the
+wall-node density, and the wall pressure depends on it only through the
+kinetic energy. The wall density is then held only by heat conduction and
+the SUPG term. On the OAT15A airfoil the wall cooled to
+:math:`T_w \approx 0.3` (the recovery temperature is about 1.09) and a wall
+node next to the blunt trailing edge collapsed to zero density
+(:doc:`../verification/index`). With primitive unknowns the wall pressure
+and temperature enter :math:`\rho_h = \gamma p_h/T_h` and through it the mass,
+momentum and energy fluxes of the wall cells. The wall conditions become
+:math:`\mathbf u = \mathbf u_w` (and :math:`T = T_w` on isothermal walls),
+and the wall pressure is an unknown of the continuity equation.
 
 Euler residual
 --------------
@@ -200,6 +259,24 @@ shocks. The nonlinear solver therefore switches to Jacobian-free products of
 the full residual once the residual is small (:doc:`temporal_nonlinear`).
 Each linearization is checked against central finite differences in
 ``tests/discretization/test_euler.py``.
+
+With primitive unknowns the Jacobian is taken with respect to :math:`Q`.
+A nodal change :math:`\delta Q_b` changes the state and gradient at a
+quadrature point by
+
+.. math::
+
+   \delta U_h = \phi_b\, M\,\delta Q_b, \qquad
+   \delta(\partial_j U_h) = \partial_j\phi_b\, M\,\delta Q_b
+      + \phi_b\, M'[\partial_j Q_h]\,\delta Q_b,
+
+where :math:`M'[v]` is the derivative of :math:`M` along :math:`v`
+(:func:`rans_warp.physics.variables.dcons_dprim_dir`). The element block is
+therefore the conservative block times :math:`M`, plus :math:`\phi_b` times
+the terms that depend on :math:`\nabla U` (the SUPG strong residual, shock
+capturing and the viscous fluxes) applied to :math:`M'[\partial_j Q_h]`. The
+viscous and SA tangents take :math:`(\delta U, \delta\nabla U)` as inputs and
+need no change.
 
 Boundary conditions
 -------------------
@@ -363,6 +440,15 @@ moves). On isothermal walls the energy equation is replaced as well, by
 
 The replaced rows are linear in :math:`U` and are linearized exactly. They
 get no pseudo-time term (:doc:`temporal_nonlinear`).
+
+With primitive unknowns (:ref:`sec-solution-variables`) the replaced rows
+are :math:`R_{i,1+k} = u_{k,i} - u_{w,k}`, :math:`R_{i,4} = T_i - T_w`
+(isothermal), :math:`R_{i,5} = \tilde\nu_i` (RANS) and
+:math:`R_i = Q_i - Q(U_{b,i})` (Dirichlet). The same equations are kept
+(continuity, and energy on adiabatic walls), now with the wall pressure and
+the adiabatic wall temperature as their unknowns. The initial state keeps
+the free-stream pressure at all wall nodes; with conservative unknowns
+isothermal wall nodes keep the free-stream density instead.
 
 Wall forces
 ^^^^^^^^^^^

@@ -158,10 +158,11 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
 
     out = case.output.directory
     out.mkdir(parents=True, exist_ok=True)
-    fields = flow_fields(result.U.numpy(), fs)
+    Uc = disc.conservative(result.U)
+    fields = flow_fields(Uc, fs)
     files = {"volume": None}
     if isinstance(disc, RANSDiscretization):
-        fields["nut"] = result.U.numpy()[:, 5] / result.U.numpy()[:, 0]
+        fields["nut"] = Uc[:, 5] / Uc[:, 0]
         fields["eddy_viscosity"] = disc.eddy_viscosity(result.U)
         fields["wall_distance"] = np.minimum(disc.wall_distance, 1e30)
     if case.flow.viscous and len(disc.wall_nodes):
@@ -182,6 +183,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         "initial_residual": result.initial_residual, "residual": result.residual, "seconds": seconds,
         "nodes": mesh.n_nodes, "equations": case.flow.equations,
         "viscous_strong_residual": bool(getattr(disc, "viscous_strong_residual", False)),
+        "variables": disc.variables,
         "forces": forces.as_dict() if forces else None,
     }
     files["summary"] = out / f"{case.output.name}_summary.json"

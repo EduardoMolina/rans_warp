@@ -61,6 +61,12 @@ Boundary fluxes :math:`\\hat F` (weak conditions, :class:`BCKind`):
 
 The boundary state :math:`U_b` is the free stream unless set per node
 (:meth:`EulerDiscretization.set_boundary_state`).
+
+Nodal unknowns (:attr:`EulerSettings.variables`): the conservative variables,
+or the pressure-primitive variables :math:`Q = (p, \\mathbf u, T, \\tilde\\nu)` of
+:mod:`rans_warp.physics.variables`. With primitive variables the residual is
+the same with :math:`U_h = U(Q_h)` and :math:`\\partial_j U_h = M(Q_h)\\,\\partial_j Q_h`,
+and the Jacobian is taken with respect to :math:`Q`.
 """
 
 from __future__ import annotations
@@ -83,6 +89,9 @@ from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.inviscid import GAMMA1, abs_jacobian, abs_jacobian_apply, flux, flux_jacobian, flux_jacobian_dir
 from rans_warp.physics.sa_neg import SIGMA, sa_eddy_viscosity, sa_fn, sa_source_tangent
+from rans_warp.physics.variables import (
+    from_conservative, state_conservative, state_jacobian, state_jacobian_dir, to_conservative, variable_set_id,
+)
 from rans_warp.physics.viscous import ViscousParams, viscosity, viscous_params
 from rans_warp.types import mat36d, mat66d, vec6d
 
@@ -155,6 +164,9 @@ class EulerSettings:
         Viscous discretizations only: include the divergence of the
         reconstructed viscous flux in the SUPG strong residual (default; needed
         for second-order accuracy where viscous terms matter).
+    variables : {"conservative", "primitive"}
+        Nodal unknowns, linear inside each element: conservative variables or
+        :math:`(p, u, v, w, T, \\tilde\\nu)` (see :mod:`rans_warp.physics.variables`).
     """
 
     stabilization: str = "supg"
@@ -165,8 +177,10 @@ class EulerSettings:
     entropy_fix: float = 0.1
     degree: int = 2
     viscous_strong_residual: bool = True
+    variables: str = "conservative"
 
     def __post_init__(self):
+        variable_set_id(self.variables)
         if self.stabilization not in ("supg", "galerkin"):
             raise ValueError(f"stabilization must be 'supg' or 'galerkin', got {self.stabilization!r}")
         if self.sc_beta not in (None, 1, 2):
@@ -305,6 +319,7 @@ def _coefficients_kernel(
     Nc: wp.array2d(dtype=wp.float64),
     dNc: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     Sc: wp.array(dtype=vec6d),
     Yinv: vec6d,
     eps: wp.float64,
@@ -322,7 +337,13 @@ def _coefficients_kernel(
     nv = conn.shape[1]
     J = cell_jacobian(coords, conn, e, dNc, 0)
     jinv_t = wp.transpose(wp.inverse(J))
-    Uc = _interp_state(U, conn, e, Nc, 0)
+    Xc = _interp_state(U, conn, e, Nc, 0)
+    Uc = state_conservative(Xc, vs)
+    Mc = state_jacobian(Xc, vs)
+    # conservative gradient at the center
+    gx = Mc * _state_gradient(U, conn, e, jinv_t, dNc, 0, 0)
+    gy = Mc * _state_gradient(U, conn, e, jinv_t, dNc, 0, 1)
+    gz = Mc * _state_gradient(U, conn, e, jinv_t, dNc, 0, 2)
     rho = Uc[0]
     u = wp.vec3d(Uc[1], Uc[2], Uc[3]) / rho
     p = GAMMA1 * (Uc[4] - wp.float64(0.5) * rho * wp.dot(u, u))
@@ -349,12 +370,10 @@ def _coefficients_kernel(
             for k in range(nv):
                 dc += Nc[0, k] * wd[conn[e, k]]
             G = mat36d()
-            for k in range(nv):
-                g = _grad_n(jinv_t, dNc, 0, k)
-                Uk = U[conn[e, k]]
-                for j in range(3):
-                    for m in range(6):
-                        G[j, m] = G[j, m] + g[j] * Uk[m]
+            for m in range(6):
+                G[0, m] = gx[m]
+                G[1, m] = gy[m]
+                G[2, m] = gz[m]
             e5 = vec6d()
             e5[5] = wp.float64(1.0)
             src = wp.abs(sa_source_tangent(Uc, G, wp.max(dc, wp.float64(1.0e-30)), mu, e5, mat36d(), wp.float64(0.0),
@@ -380,9 +399,6 @@ def _coefficients_kernel(
 
     nu[e] = wp.float64(0.0)
     if sc_coef > wp.float64(0.0):
-        gx = _state_gradient(U, conn, e, jinv_t, dNc, 0, 0)
-        gy = _state_gradient(U, conn, e, jinv_t, dNc, 0, 1)
-        gz = _state_gradient(U, conn, e, jinv_t, dNc, 0, 2)
         grho = wp.vec3d(gx[0], gy[0], gz[0])
         lg = wp.length(grho)
         g2 = _flow_norm2(Yinv, gx) + _flow_norm2(Yinv, gy) + _flow_norm2(Yinv, gz)
@@ -421,6 +437,7 @@ def _residual_kernel(
     N: wp.array2d(dtype=wp.float64),
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     S: wp.array2d(dtype=vec6d),
     Sz: wp.array2d(dtype=vec6d),
     tau: wp.array(dtype=mat66d),
@@ -432,10 +449,12 @@ def _residual_kernel(
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
-        Uh = _interp_state(U, conn, e, N, q)
-        gx = _state_gradient(U, conn, e, jinv_t, dN, q, 0)
-        gy = _state_gradient(U, conn, e, jinv_t, dN, q, 1)
-        gz = _state_gradient(U, conn, e, jinv_t, dN, q, 2)
+        Xh = _interp_state(U, conn, e, N, q)
+        Uh = state_conservative(Xh, vs)
+        M = state_jacobian(Xh, vs)
+        gx = M * _state_gradient(U, conn, e, jinv_t, dN, q, 0)
+        gy = M * _state_gradient(U, conn, e, jinv_t, dN, q, 1)
+        gz = M * _state_gradient(U, conn, e, jinv_t, dN, q, 2)
         Z = _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
         ga = _grad_n(jinv_t, dN, q, a)
         val = (-flux(Uh, ga) + flux_jacobian(Uh, ga) * (tau[e] * Z)
@@ -452,6 +471,7 @@ def _jacobian_kernel(
     N: wp.array2d(dtype=wp.float64),
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     S: wp.array2d(dtype=vec6d),
     Sz: wp.array2d(dtype=vec6d),
     tau: wp.array(dtype=mat66d),
@@ -468,10 +488,15 @@ def _jacobian_kernel(
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
-        Uh = _interp_state(U, conn, e, N, q)
-        gx = _state_gradient(U, conn, e, jinv_t, dN, q, 0)
-        gy = _state_gradient(U, conn, e, jinv_t, dN, q, 1)
-        gz = _state_gradient(U, conn, e, jinv_t, dN, q, 2)
+        Xh = _interp_state(U, conn, e, N, q)
+        Uh = state_conservative(Xh, vs)
+        M = state_jacobian(Xh, vs)
+        qx = _state_gradient(U, conn, e, jinv_t, dN, q, 0)
+        qy = _state_gradient(U, conn, e, jinv_t, dN, q, 1)
+        qz = _state_gradient(U, conn, e, jinv_t, dN, q, 2)
+        gx = M * qx
+        gy = M * qy
+        gz = M * qz
         tZ = tau[e] * _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
         ga = _grad_n(jinv_t, dN, q, a)
         gb = _grad_n(jinv_t, dN, q, b)
@@ -480,6 +505,13 @@ def _jacobian_kernel(
         B = flux_jacobian_dir(Uh, ex, gx) + flux_jacobian_dir(Uh, ey, gy) + flux_jacobian_dir(Uh, ez, gz)
         K = (-Nb * Aa + Aa * tau[e] * (flux_jacobian(Uh, gb) + Nb * B)
              + Nb * flux_jacobian_dir(Uh, ga, tZ) + (nu[e] * wp.dot(ga, gb)) * I)
+        if vs != 0:
+            # d(grad U)/dX_b = grad(phi_b) M + phi_b M'[grad X]
+            Hx = state_jacobian_dir(Xh, qx, vs)
+            Hy = state_jacobian_dir(Xh, qy, vs)
+            Hz = state_jacobian_dir(Xh, qz, vs)
+            dZ = flux_jacobian(Uh, ex) * Hx + flux_jacobian(Uh, ey) * Hy + flux_jacobian(Uh, ez) * Hz
+            K = K * M + Nb * (Aa * tau[e] * dZ + nu[e] * (ga[0] * Hx + ga[1] * Hy + ga[2] * Hz))
         acc += (weights[q] * wp.determinant(J)) * K
     wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
 
@@ -494,6 +526,7 @@ def _bc_residual_kernel(
     N: wp.array2d(dtype=wp.float64),
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     Ub: wp.array(dtype=vec6d),
     R: wp.array(dtype=vec6d),
 ):
@@ -502,7 +535,7 @@ def _bc_residual_kernel(
     acc = vec6d()
     for q in range(weights.shape[0]):
         n = face_area_vector(coords, faces, f, dN, q)
-        Uh = _interp_state(U, faces, f, N, q)
+        Uh = state_conservative(_interp_state(U, faces, f, N, q), vs)
         Ubh = _interp_state(Ub, faces, f, N, q)
         acc += (weights[q] * N[q, a]) * _boundary_flux(kind, Uh, Ubh, n)
     wp.atomic_add(R, faces[f, a], acc)
@@ -518,6 +551,7 @@ def _bc_jacobian_kernel(
     N: wp.array2d(dtype=wp.float64),
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
+    vs: int,
     Ub: wp.array(dtype=vec6d),
     offsets: wp.array(dtype=wp.int32),
     columns: wp.array(dtype=wp.int32),
@@ -528,11 +562,19 @@ def _bc_jacobian_kernel(
     acc = mat66d()
     for q in range(weights.shape[0]):
         n = face_area_vector(coords, faces, f, dN, q)
-        Uh = _interp_state(U, faces, f, N, q)
+        Xh = _interp_state(U, faces, f, N, q)
+        Uh = state_conservative(Xh, vs)
         Ubh = _interp_state(Ub, faces, f, N, q)
-        acc += (weights[q] * N[q, a] * N[q, b]) * _boundary_flux_jacobian(kind, Uh, Ubh, n)
+        acc += (weights[q] * N[q, a] * N[q, b]) * (_boundary_flux_jacobian(kind, Uh, Ubh, n)
+                                                    * state_jacobian(Xh, vs))
     blk = find_block(offsets, columns, faces[f, a], faces[f, b])
     wp.atomic_add(values, blk, acc)
+
+
+@wp.kernel
+def _state_jacobian_kernel(X: wp.array(dtype=vec6d), vs: int, out: wp.array(dtype=mat66d)):
+    i = wp.tid()
+    out[i] = state_jacobian(X[i], vs)
 
 
 @wp.kernel
@@ -602,6 +644,7 @@ class EulerDiscretization:
         self.mesh = mesh
         self.freestream = freestream
         self.settings = settings or EulerSettings()
+        self._vs = variable_set_id(self.settings.variables)
         self.dmesh = mesh.to_device(device)
         self.device = self.dmesh.device
         self.pattern: SparsityPattern = build_sparsity(self.dmesh)
@@ -713,9 +756,64 @@ class EulerDiscretization:
         Returns
         -------
         warp.array
-            ``vec6d`` array of shape ``(n_nodes,)``.
+            ``vec6d`` array of shape ``(n_nodes,)`` in the solution variables.
         """
-        return wp.array(np.tile(self.U_inf, (self.mesh.n_nodes, 1)), dtype=vec6d, device=self.device)
+        return self.solver_state(np.tile(self.U_inf, (self.mesh.n_nodes, 1)))
+
+    # ------------------------------------------------------------ variables
+    @property
+    def variables(self) -> str:
+        """str: The nodal unknowns, ``"conservative"`` or ``"primitive"`` (:attr:`EulerSettings.variables`)."""
+        return self.settings.variables
+
+    def conservative(self, X) -> np.ndarray:
+        """Conservative state of nodal unknowns.
+
+        Parameters
+        ----------
+        X : warp.array or numpy.ndarray
+            Nodal unknowns ``(n_nodes, 6)`` in :attr:`variables`.
+
+        Returns
+        -------
+        numpy.ndarray
+            Conservative state ``(n_nodes, 6)`` (a copy).
+        """
+        return to_conservative(X.numpy() if isinstance(X, wp.array) else X, self.variables)
+
+    def solver_state(self, U: np.ndarray) -> wp.array:
+        """Nodal unknowns on the device from a conservative state.
+
+        Parameters
+        ----------
+        U : numpy.ndarray
+            Conservative state ``(n_nodes, 6)``.
+
+        Returns
+        -------
+        warp.array
+            ``vec6d`` array in :attr:`variables`.
+        """
+        return wp.array(from_conservative(U, self.variables), dtype=vec6d, device=self.device)
+
+    def time_matrix(self, X: wp.array) -> wp.array | None:
+        """Nodal :math:`\\partial U/\\partial X` of the pseudo-time term (``None``: the identity).
+
+        Parameters
+        ----------
+        X : warp.array
+            Nodal unknowns.
+
+        Returns
+        -------
+        warp.array or None
+            ``mat66d`` per node for primitive variables, ``None`` for conservative ones.
+        """
+        if self._vs == 0:
+            return None
+        out = wp.empty(X.shape[0], dtype=mat66d, device=self.device)
+        wp.launch(_state_jacobian_kernel, dim=X.shape[0], inputs=[X, self._vs], outputs=[out], device=self.device)
+        return out
 
     # --------------------------------------------------------------- kernels
     def coefficients(self, U: wp.array) -> CellCoefficients:
@@ -749,7 +847,7 @@ class EulerDiscretization:
                           device=self.device)
             wp.launch(
                 _coefficients_kernel, dim=ne,
-                inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, Sc, self._Yinv,
+                inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._vs, Sc, self._Yinv,
                         wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta,
                         wp.float64(st.sc_smoothing), *self._viscous_coefficient_args()],
                 outputs=[tau[ct], nu[ct], dt[ct]], device=self.device,
@@ -781,7 +879,7 @@ class EulerDiscretization:
             ref = device_reference(ct, deg, self.device)
             wp.launch(
                 _residual_kernel, dim=(conn.shape[0], conn.shape[1]),
-                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._source_q[ct],
+                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
                         self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct]],
                 outputs=[R], device=self.device,
             )
@@ -790,7 +888,7 @@ class EulerDiscretization:
             wp.launch(
                 _bc_residual_kernel, dim=(faces.shape[0], faces.shape[1]),
                 inputs=[self.dmesh.coords, faces, self.dmesh.face_markers[ft], self._bc_kind_dev, ref.weights, ref.N,
-                        ref.dN, U, self.Ub],
+                        ref.dN, U, self._vs, self.Ub],
                 outputs=[R], device=self.device,
             )
         return R
@@ -822,7 +920,7 @@ class EulerDiscretization:
             nv = conn.shape[1]
             wp.launch(
                 _jacobian_kernel, dim=(conn.shape[0], nv, nv),
-                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._source_q[ct],
+                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
                         self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct],
                         self.pattern.element_blocks[ct]],
                 outputs=[A.values], device=self.device,
@@ -833,7 +931,7 @@ class EulerDiscretization:
             wp.launch(
                 _bc_jacobian_kernel, dim=(faces.shape[0], nv, nv),
                 inputs=[self.dmesh.coords, faces, self.dmesh.face_markers[ft], self._bc_kind_dev, ref.weights, ref.N,
-                        ref.dN, U, self.Ub, self.pattern.offsets, self.pattern.columns],
+                        ref.dN, U, self._vs, self.Ub, self.pattern.offsets, self.pattern.columns],
                 outputs=[A.values], device=self.device,
             )
         return A

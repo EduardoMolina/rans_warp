@@ -4,8 +4,8 @@ Writes to ``<out>/data`` and ``<out>/figures``:
 
 * ``rans_mms.csv`` and ``rans_mms_{light,dark}.png`` -- manufactured solution
   on every cell type, with a positive :math:`\\tilde\\nu` field (with and
-  without the reconstructed viscous strong residual) and with a field that
-  changes sign (negative SA branch);
+  without the reconstructed viscous strong residual, and with pressure-primitive
+  unknowns) and with a field that changes sign (negative SA branch);
 * ``turbulent_plate_cf.csv`` and ``turbulent_plate_{light,dark}.png`` -- the
   TMR zero-pressure-gradient flat plate against the TMR SA value and a
   turbulent skin-friction correlation.
@@ -31,6 +31,7 @@ from verify_navier_stokes import _read, _write  # noqa: E402
 from verify_scalar_supg import KINDS, MARKERS, THEMES, plot  # noqa: E402  (shared figure style)
 
 MMS_TITLES = {"positive": "ν̃ > 0", "positive_no_recon": "ν̃ > 0, no viscous strong residual",
+              "positive_primitive": "ν̃ > 0, primitive unknowns (p, u, T, ν̃)",
               "sign_change": "ν̃ changes sign (SA-neg branch)"}
 MMS_FIELDS = ("variant", "kind", "n", "n_nodes", "h", "error", "order", "steps")
 PLATE_FIELDS = ("x", "re_x", "cf", "cf_correlation")
@@ -43,7 +44,8 @@ def _variants():
     gas = ViscousGas(reynolds=100.0)
     positive = RANSManufacturedSolution(gas=gas)
     sign = RANSManufacturedSolution(gas=gas, nut_mean=0.5, nut_amplitude=2.0, nut_frequency=2.0)
-    return {"positive": (positive, True), "positive_no_recon": (positive, False), "sign_change": (sign, True)}
+    return {"positive": (positive, True, "conservative"), "positive_no_recon": (positive, False, "conservative"),
+            "positive_primitive": (positive, True, "primitive"), "sign_change": (sign, True, "conservative")}
 
 
 def mms_study(ns, device=None) -> list[dict]:
@@ -52,10 +54,10 @@ def mms_study(ns, device=None) -> list[dict]:
     from rans_warp.verification.rans_mms import rans_convergence_study
 
     rows = []
-    for variant, (ms, recon) in _variants().items():
+    for variant, (ms, recon, variables) in _variants().items():
         for kind in KINDS:
             t0 = time.perf_counter()
-            r = rans_convergence_study(kind, ns, ms, viscous_strong_residual=recon, device=device)
+            r = rans_convergence_study(kind, ns, ms, viscous_strong_residual=recon, device=device, variables=variables)
             orders = [float("nan"), *r.orders]
             for k, n in enumerate(r.n):
                 rows.append({"variant": variant, "kind": kind, "n": n, "n_nodes": box_mesh(kind, n).n_nodes,

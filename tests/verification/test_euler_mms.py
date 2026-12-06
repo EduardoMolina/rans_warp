@@ -46,3 +46,9 @@ def test_euler_study_reports_divergence(cpu_device):
 
     with pytest.raises(RuntimeError, match="did not converge"):
         euler_convergence_study("hex", (2,), settings=PTCSettings(max_iterations=1), device=cpu_device)
+
+
+@pytest.mark.parametrize("kind", ["tet", "hex", "mixed"])
+def test_euler_second_order_primitive(kind, cpu_device):
+    r = euler_convergence_study(kind, (4, 8), device=cpu_device, variables="primitive")
+    assert r.orders[0] > 1.9, (r.errors, r.orders)

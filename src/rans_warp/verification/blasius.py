@@ -143,7 +143,7 @@ def flat_plate_case(kind: str = "hex", n=(16, 32, 32), reynolds: float = 1.0e4, 
     den = np.bincount(inv, weights=area)
     cf = num / den / (0.5 * mach**2)
     # velocity profile at the station closest to x_profile, on the z = 0 plane
-    U = res.U.numpy()
+    U = disc.conservative(res.U)
     x = m.coords
     xp = xs[np.argmin(np.abs(xs - x_profile))]
     sel = (np.abs(x[:, 0] - xp) < 1e-9) & (np.abs(x[:, 2]) < 1e-12)

@@ -1,7 +1,8 @@
 # DPW-8 scatter test case 1d: DPW-III wing W1, steady RANS, SA-neg (all terms)
 # M 0.76, Re 5e6 on Cref = 7.7778 in, T 322.22 K (580 R), alpha 0.5 deg, chi_inf 3,
 # Pr 0.72, Pr_t 0.9, adiabatic wall. Grid in inches (semispan 30), symmetry plane y = 0.
-# Status (M6): does not converge yet; see docs/verification (airfoil and wing cases).
+# Status (M6): with primitive unknowns the wall survives the start-up transient (30 steps run);
+# a full run is pending. See docs/verification (airfoil and wing cases).
 
 [mesh]
 file = "L1.cgns"
@@ -35,7 +36,8 @@ length = 7.7778
 moment_center = [6.0726, 0.0, 0.0]
 
 [discretization]
-shock_capturing = true
+variables = "primitive"                # (p, u, T, nu_tilde): the wall density is well determined
+shock_capturing = false                # the YZbeta viscosity is not small in boundary layers (M6 finding)
 viscous_strong_residual = true
 
 [solver]

@@ -49,6 +49,12 @@ out)``, ``jacobian(U, coeffs, out)``, ``nodal_time_scale(coeffs)``,
 :class:`rans_warp.discretization.euler.EulerDiscretization`), and optionally
 ``pseudo_time_mask``: a ``vec6d`` array with 0 for equations replaced by
 strong boundary conditions (they get no pseudo-time term) and 1 elsewhere.
+
+With primitive unknowns :math:`Q` (``disc.variables == "primitive"``), the
+pseudo-time term is :math:`V_i/(\\sigma\\Delta t_i)\\, M(Q_i)\\,\\delta Q_i`
+with :math:`M = \\partial U/\\partial Q` (``disc.time_matrix``), so that the
+step sizes mean the same as with conservative unknowns; the update limiter and
+the admissibility test act on :math:`p` and :math:`T` directly.
 """
 
 from __future__ import annotations
@@ -262,6 +268,29 @@ def _pseudo_time_mv_masked_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array
     out[i] = out[i] + (vol[i] * inv_cfl / dts[i]) * wp.cw_mul(mask[i], x[i])
 
 
+@wp.kernel
+def _add_pseudo_time_matrix_kernel(diag: wp.array(dtype=wp.int32), vol: wp.array(dtype=wp.float64),
+                                   dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64,
+                                   mask: wp.array(dtype=vec6d), Tm: wp.array(dtype=mat66d),
+                                   values: wp.array(dtype=mat66d)):
+    i = wp.tid()
+    s = vol[i] * inv_cfl / dts[i]
+    b = values[diag[i]]
+    T = Tm[i]
+    for r in range(6):
+        for c in range(6):
+            b[r, c] = b[r, c] + s * mask[i][r] * T[r, c]
+    values[diag[i]] = b
+
+
+@wp.kernel
+def _pseudo_time_mv_matrix_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array(dtype=wp.float64),
+                                  inv_cfl: wp.float64, mask: wp.array(dtype=vec6d), Tm: wp.array(dtype=mat66d),
+                                  x: wp.array(dtype=vec6d), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = out[i] + (vol[i] * inv_cfl / dts[i]) * wp.cw_mul(mask[i], Tm[i] * x[i])
+
+
 @wp.func
 def _pressure(U: vec6d) -> wp.float64:
     m = wp.vec3d(U[1], U[2], U[3])
@@ -269,12 +298,19 @@ def _pressure(U: vec6d) -> wp.float64:
 
 
 @wp.kernel
-def _limit_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), frac: wp.float64,
+def _limit_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), frac: wp.float64, vs: int,
                   omega: wp.array(dtype=wp.float64)):
     i = wp.tid()
     u = U[i]
     d = dU[i]
     w = wp.float64(1.0)
+    if vs != 0:  # primitive unknowns: limit the relative decrease of p and T
+        if d[0] < wp.float64(0.0):
+            w = wp.min(w, -frac * u[0] / d[0])
+        if d[4] < wp.float64(0.0):
+            w = wp.min(w, -frac * u[4] / d[4])
+        wp.atomic_min(omega, 0, w)
+        return
     if d[0] < wp.float64(0.0):
         w = wp.min(w, -frac * u[0] / d[0])
     # linearized pressure change: dp = (gamma-1)(dE - u.dm + |u|^2/2 drho)
@@ -286,12 +322,15 @@ def _limit_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), frac: wp.
 
 
 @wp.kernel
-def _axpy_state_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), omega: wp.float64,
+def _axpy_state_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), omega: wp.float64, vs: int,
                        out: wp.array(dtype=vec6d), bad: wp.array(dtype=wp.int32)):
     i = wp.tid()
     v = U[i] + omega * dU[i]
     out[i] = v
-    if not (v[0] > wp.float64(0.0)) or not (_pressure(v) > wp.float64(0.0)):
+    if vs != 0:  # primitive unknowns: positive pressure and temperature
+        if not (v[0] > wp.float64(0.0)) or not (v[4] > wp.float64(0.0)):
+            wp.atomic_add(bad, 0, 1)
+    elif not (v[0] > wp.float64(0.0)) or not (_pressure(v) > wp.float64(0.0)):
         wp.atomic_add(bad, 0, 1)
 
 
@@ -381,6 +420,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     diag = disc.pattern.diagonal_blocks()
     A = disc.pattern.make_matrix(mat66d)
     mask = getattr(disc, "pseudo_time_mask", None)
+    vs = _variable_set(disc)
+    if vs and mask is None:
+        mask = wp.array(np.ones((n, 6)), dtype=vec6d, device=dev)
     precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps,
                              coords=disc.mesh.coords if st.preconditioner.startswith("line") else None,
                              line_aspect=st.line_aspect, line_sweeps=st.line_sweeps)
@@ -401,8 +443,13 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             break
         t0 = time.perf_counter()
         dts = disc.nodal_time_scale(coeffs)
+        Tm = disc.time_matrix(U) if vs else None
         disc.jacobian(U, coeffs, out=A)
-        if mask is None:
+        if Tm is not None:
+            wp.launch(_add_pseudo_time_matrix_kernel, dim=n,
+                      inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm], outputs=[A.values],
+                      device=dev)
+        elif mask is None:
             wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
                       outputs=[A.values], device=dev)
         else:  # no pseudo-time term in equations replaced by strong boundary conditions
@@ -418,7 +465,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
-                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev)
+                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev, mask, Tm)
                 dU.zero_()
                 _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
@@ -428,7 +475,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 dU.zero_()
                 _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
-            accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev)
+            accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs)
             if accepted:
                 break
             # a rejected JFNK step is retried with the assembled Jacobian before the CFL number is cut
@@ -459,14 +506,19 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     return result
 
 
-def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev):
+def _variable_set(disc) -> int:
+    """1 for primitive unknowns, 0 for conservative ones."""
+    return int(getattr(disc, "variables", "conservative") == "primitive")
+
+
+def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int = 0):
     """Limit and backtrack the update; return (accepted, omega, new residual norm, new coefficients)."""
     omega_arr.fill_(1.0)
-    wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change)], outputs=[omega_arr], device=dev)
+    wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[omega_arr], device=dev)
     omega = float(omega_arr.numpy()[0])
     for _ in range(st.max_backtracks + 1):
         bad.zero_()
-        wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega)], outputs=[Ut, bad], device=dev)
+        wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega), vs], outputs=[Ut, bad], device=dev)
         if int(bad.numpy()[0]) == 0:
             coeffs_t = disc.coefficients(Ut)
             disc.residual(Ut, coeffs_t, out=Rt)
@@ -477,13 +529,13 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
     return False, 0.0, None, None
 
 
-def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev) -> LinearOperator:
-    """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,v + (R(U + \\epsilon v) - R(U))/\\epsilon`."""
+def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev, mask=None,
+                   Tm=None) -> LinearOperator:
+    """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,M v + (R(U + \\epsilon v) - R(U))/\\epsilon`."""
     Up = wp.empty_like(U)
     Rp = wp.empty_like(U)
     Jv = wp.empty_like(U)
     unorm = _norm(U)
-    mask = getattr(disc, "pseudo_time_mask", None)
 
     def matvec(x, y, z, alpha, beta):
         xn = _norm(x)
@@ -496,7 +548,10 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
             disc.residual(Up, None, out=Rp)
             wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)],
                       outputs=[Jv], device=dev)
-        if mask is None:
+        if Tm is not None:
+            wp.launch(_pseudo_time_mv_matrix_kernel, dim=n,
+                      inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm, x], outputs=[Jv], device=dev)
+        elif mask is None:
             wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x],
                       outputs=[Jv], device=dev)
         else:

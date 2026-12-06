@@ -49,3 +49,10 @@ def test_rans_second_order(kind, ms, cpu_device):
 def test_rans_second_order_three_meshes(kind, ms, cpu_device):
     r = rans_convergence_study(kind, (4, 8, 16), ms, device=cpu_device)
     assert r.orders[-1] > 1.85, (r.errors, r.orders)
+
+
+@pytest.mark.parametrize("kind", ["tet", "hex"])
+@pytest.mark.parametrize("ms", [POSITIVE, SIGN_CHANGE], ids=["positive", "sign-change"])
+def test_rans_second_order_primitive(kind, ms, cpu_device):
+    r = rans_convergence_study(kind, (4, 8), ms, device=cpu_device, variables="primitive")
+    assert r.orders[0] > 1.9, (r.errors, r.orders)

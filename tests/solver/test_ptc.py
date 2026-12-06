@@ -12,11 +12,11 @@ from rans_warp.types import vec6d
 from rans_warp.verification.euler_mms import euler_mms
 
 
-def _mms_problem(kind, n, device, shock_capturing=False):
+def _mms_problem(kind, n, device, shock_capturing=False, variables="conservative"):
     ms = euler_mms()
     m = box_mesh(kind, n, perturb=0.15, seed=n)
     disc = EulerDiscretization(m, FreeStream(mach=0.5), {mk.name: "farfield" for mk in m.markers},
-                               EulerSettings(shock_capturing=shock_capturing), device=device)
+                               EulerSettings(shock_capturing=shock_capturing, variables=variables), device=device)
     disc.set_boundary_state(ms.state(m.coords))
     disc.set_source(ms.source)
     return disc, ms.state(m.coords)
@@ -164,3 +164,27 @@ def test_rejected_jfnk_step_is_retried_with_assembled_jacobian(cpu_device):
     assert all(h.relaxation > 0 for h in res.history)  # no rejected step
     assert res.history[6].operator == "assembled"  # step 7: JFNK rejected, retried with the assembled Jacobian
     assert any(h.operator == "jfnk" for h in res.history[7:])
+
+
+def test_ptc_primitive_variables(cpu_device):
+    """Newton convergence with primitive unknowns; the pseudo-time term uses dU/dQ."""
+    disc, Ue = _mms_problem("mixed", 4, cpu_device, variables="primitive")
+    res = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-8, jfnk=False))
+    assert res.converged and len(res.history) <= 12
+    assert all(h.relaxation == 1.0 for h in res.history)
+    ref, _ = _mms_problem("mixed", 4, cpu_device)
+    U = solve_ptc(ref, ref.freestream_state(), PTCSettings(linear_tol=1e-8, jfnk=False)).U.numpy()
+    # a different (second-order consistent) discrete solution, close to the conservative one
+    d = np.abs(disc.conservative(res.U) - U)[:, :5].max()
+    assert 0.0 < d < 0.05 * np.abs(U - Ue).max() + 1e-3
+
+
+def test_ptc_primitive_limiter(cpu_device):
+    """With primitive unknowns the limiter acts on p and T and keeps them positive."""
+    disc, _ = _mms_problem("hex", 3, cpu_device, variables="primitive")
+    X0 = disc.freestream_state().numpy()
+    X0[:, 0] *= 0.3  # far from the solution: the same state as in test_ptc_limits_large_updates
+    res = solve_ptc(disc, wp.array(X0, dtype=vec6d, device=cpu_device),
+                    PTCSettings(cfl_initial=1e4, max_change=0.1, max_iterations=80))
+    assert res.converged
+    assert any(h.relaxation < 1.0 for h in res.history)

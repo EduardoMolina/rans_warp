@@ -161,7 +161,7 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     counts = mesh.marker_face_counts()
     if markers is None:
         markers = [n for n, k in disc.bc_kinds.items() if k in _WALLS and counts.get(n, 0)]
-    Un = U.numpy()
+    Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
     p = (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
     Fp = pressure_nodal_forces(mesh, p, fs.pressure, markers, disc.settings.degree)
     Fv = np.zeros_like(Fp)
