@@ -108,6 +108,40 @@ def test_next_cfl_rule():
     assert nxt(10.0, 1.0, None, omega=0.0) == pytest.approx(1.0)  # rejected
     assert nxt(0.5, 1.0, None, omega=0.0) == pytest.approx(0.1)  # clipped below
     assert nxt(900.0, 1.0, 1e-3) == pytest.approx(1e3)  # clipped above
+    keep = PTCSettings(cfl_omega_keep=0.2, cfl_linear_cut=0.5, cfl_floor_above=1e-2)
+    assert nxt(10.0, 1.0, 0.5, omega=0.5, settings=keep) == pytest.approx(10.0)  # limited but large: held
+    assert nxt(10.0, 1.0, 1.1, omega=0.2, settings=keep) == pytest.approx(10.0)  # transient: held, not ramped
+    assert nxt(10.0, 1e-3, 1.25e-3, omega=0.5, settings=keep) == pytest.approx(8.0)  # SER below 1 still applies
+    assert nxt(10.0, 1.0, 0.5, omega=0.1, settings=keep) == pytest.approx(1.0)  # small relaxation: cut by omega
+    assert nxt(10.0, 1.0, 0.5, omega=0.5, lin=False, settings=keep) == pytest.approx(5.0)  # linear cut wins
+
+
+def test_ptc_settings_validate_line_search_options():
+    with pytest.raises(ValueError, match="line_search_residual"):
+        PTCSettings(line_search_residual="cubic")
+    with pytest.raises(ValueError, match="cfl_omega_keep"):
+        PTCSettings(cfl_omega_keep=1.5)
+
+
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_ptc_unsteady_line_search_and_cfl_keep(variables, cpu_device):
+    """The pseudo-transient line search and the CFL hold reach the steady-residual solution."""
+    disc, _ = _mms_problem("hex", 3, cpu_device, variables=variables)
+    U0 = disc.freestream_state()
+    Un = U0.numpy()
+    Un[:, 0] *= 0.3 if variables == "conservative" else 1.0
+    Un[:, 4] *= 0.3
+    U0 = wp.array(Un, dtype=vec6d, device=cpu_device)
+    base = dict(cfl_initial=1e4, max_change=0.1, max_iterations=60, rel_tol=1e-10)
+    a = solve_ptc(disc, U0, PTCSettings(**base))
+    b = solve_ptc(disc, U0, PTCSettings(**base, line_search_residual="unsteady", cfl_omega_keep=0.2))
+    assert a.converged and b.converged
+    np.testing.assert_allclose(b.U.numpy(), a.U.numpy(), atol=1e-8)
+    # in the transient phase a step limited with relaxation >= cfl_omega_keep holds the CFL number
+    r_prev = [b.initial_residual] + [h.residual for h in b.history]
+    held = [(h, nxt) for h, nxt, r0 in zip(b.history[:-1], b.history[1:], r_prev)
+            if 0.2 <= h.relaxation < 1.0 and h.linear.converged and r0 > 1e-2 * b.initial_residual]
+    assert held and all(nxt.cfl == pytest.approx(h.cfl) for h, nxt in held)
 
 
 def test_ptc_holds_cfl_on_clean_steps(cpu_device):

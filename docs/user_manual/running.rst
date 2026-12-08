@@ -279,6 +279,18 @@ Sections
       * - ``max_change``
         - 0.2
         - Largest relative change of density and pressure per step.
+      * - ``cfl_omega_keep``
+        - 1
+        - A limited or backtracked step with relaxation at least this value
+          holds the CFL number instead of multiplying it by the relaxation
+          (0.1–0.25 suggested; 1 keeps the old rule).
+      * - ``line_search_residual``
+        - ``"steady"``
+        - ``"unsteady"`` tests line-search steps on the pseudo-transient
+          residual, which may let the steady residual rise in a transient.
+          This option and ``cfl_omega_keep`` are a simplified version of
+          Ahrabi and Mavriplis (2020), see
+          :ref:`sec-ptc-ahrabi`. Experimental, off by default.
       * - ``jfnk``, ``jfnk_below``
         - true, 1e-3
         - Switch to Jacobian-free Newton below this relative residual.

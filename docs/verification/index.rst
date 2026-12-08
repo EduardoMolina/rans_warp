@@ -717,6 +717,57 @@ RANS cases. Findings so far:
   preconditioner, and every MMS study keeps second order with primitive
   unknowns (Euler, Navier-Stokes, Couette, SA-neg).
 
+* **PTC controller after** :cite:t:`ahrabi2020` (:ref:`sec-ptc-ahrabi`), OAT15A
+  Level 1, ILU(0), 150 steps, CPU device:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Settings
+       - Drop
+       - Step at 1e-4 / 1e-6
+       - Transient peak
+       - GMRES at limit
+     * - default
+       - 1.7e-8
+       - 66 / 76
+       - step 40
+       - 19
+     * - ``line_search_residual = "unsteady"``
+       - identical
+       - 66 / 76
+       - step 40
+       - 19
+     * - ``cfl_omega_keep = 0.2``
+       - 1.8e-8
+       - 66 / 99
+       - step 33
+       - 24
+     * - both
+       - 2.0e-8
+       - 66 / 99
+       - step 33
+       - 24
+
+  :math:`C_L` = 0.792372 and :math:`C_D` = 0.0214045 in every run.
+
+  * **Unsteady line search:** no step was ever backtracked here, so it
+    changes nothing.
+  * **CFL hold:** it ramps the CFL number 3–6× faster through the start-up
+    (10 against 1.8 at step 5) and passes the transient peak 7 steps
+    earlier.
+  * **Tail:** the end of the run is limited by GMRES (300 iterations), as
+    in the default run.
+  * **Next test:** the case where the limiter matters is W1. On an A10G, 60
+    steps ended at CFL 84 with :math:`\omega` = 0.91, CL 0.482 and CD
+    0.0231, still in the transient.
+* **ilu0_iterative on OAT15A Level 1** fails. Its Jacobi triangular sweeps
+  become unstable once the CFL number passes about 13: GMRES hits its limit
+  with a growing linear residual, and the run never leaves CFL 6–15. This
+  is the high-CFL instability of iterated ILU smoothers described by
+  :cite:t:`ahrabi2020`, which they cure with a preconditioner matrix at a
+  capped CFL number.
+
 The OAT15A Level-1 grid has 64 faces around the airfoil; workshop results
 need the finer levels in any case.
 

@@ -84,7 +84,10 @@ not smooth. Plain SER then lowers the CFL number again, so the iteration
 cannot drift upward. In either phase, real failures lower the CFL number:
 
 * **Limited update** (:math:`\omega < 1`): the next CFL number is multiplied by
-  :math:`\omega`.
+  :math:`\omega`, unless :math:`\omega \ge`
+  :attr:`~rans_warp.solver.ptc.PTCSettings.cfl_omega_keep` (default 1, so
+  never). Then the CFL number is held, or lowered by the SER factor if that
+  is below 1 (see :ref:`sec-ptc-ahrabi`).
 * **Linear solve not converged**: the factor is at most
   :attr:`~rans_warp.solver.ptc.PTCSettings.cfl_linear_cut` (0.5). The
   preconditioner is too weak for that CFL number.
@@ -104,6 +107,61 @@ value at every node. The step is then accepted if the new state is physical
 :math:`\times \|R(U^k)\|`. Otherwise :math:`\omega` is halved, at most
 :attr:`~rans_warp.solver.ptc.PTCSettings.max_backtracks` times, after which the
 step is rejected.
+
+With :attr:`~rans_warp.solver.ptc.PTCSettings.line_search_residual` ``"unsteady"``
+the test uses the residual of the pseudo-transient system that the Newton
+step solves instead of the steady residual:
+
+.. math::
+
+   \Big\|\frac{V}{\sigma\Delta t} M\, \omega\,\delta U + R(U^k + \omega\,\delta U)\Big\|
+   \le \text{ls\_growth} \times \|R(U^k)\|.
+
+Both residuals are equal at :math:`\omega = 0`. The pseudo-time term lets
+the steady residual rise when the transient requires it. The CFL law still
+uses the steady residual.
+
+.. _sec-ptc-ahrabi:
+
+Relation to Ahrabi and Mavriplis (2020)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``cfl_omega_keep`` and ``line_search_residual = "unsteady"`` are a simplified
+version of the PTC controller of :cite:t:`ahrabi2020` (HOMA, SUPG RANS).
+Their controller works as follows:
+
+* An upper bound :math:`\omega_{\rho,T}` keeps the relative changes of
+  density and temperature below :math:`\theta_{\rho,T}` = 0.1–0.4. This is
+  our ``max_change``.
+* The unsteady residual is evaluated at :math:`\omega = 0`,
+  :math:`\tfrac14`, :math:`\tfrac12` and :math:`1` times
+  :math:`\omega_{\rho,T}`. A cubic is fitted to the four norms, and its
+  minimum gives :math:`\omega_{opt}`.
+* The CFL number is multiplied by :math:`\beta` if :math:`\omega_{opt} = 1`,
+  held if :math:`\omega_{min} \le \omega_{opt} < 1`, and divided by
+  :math:`\beta` if :math:`\omega_{opt} < \omega_{min}`.
+
+What we keep and what we leave out:
+
+* We keep the unsteady residual as the line-search target, and the band
+  :math:`[\omega_{min}, 1)` in which the CFL number is held
+  (``cfl_omega_keep`` is :math:`\omega_{min}`). The aim is that a limiter
+  acting at a few nodes (a forming shock, a wing tip, a trailing edge) does
+  not pin the CFL number of the whole domain.
+* We do not fit a cubic. The line search still halves :math:`\omega` and
+  accepts the first step that passes the test.
+* Below :math:`\omega_{min}` the CFL number is multiplied by :math:`\omega`
+  rather than divided by a fixed :math:`\beta`.
+* The SER and ``cfl_growth_min`` rules for full steps are unchanged.
+* We have not implemented the paper's other ingredients: implicit residual
+  smoothing (a :math:`c\,h_e^2 \int \nabla N\cdot\nabla\delta Q/\Delta t`
+  term on the left-hand side only), the block-ILU smoother with a dual-CFL
+  preconditioner matrix, and a pressure-based shock switch.
+
+Both options are off by default. On OAT15A Level 1 they give the same
+solution and the same number of steps to a :math:`10^{-4}` drop (see
+:doc:`../verification/index`). They target larger cases such as the W1
+wing, where the update limiter keeps the CFL number low.
 
 Turbulence scaling
 ^^^^^^^^^^^^^^^^^^

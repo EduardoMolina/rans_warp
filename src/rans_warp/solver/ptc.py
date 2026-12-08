@@ -25,8 +25,17 @@ convergence a rising residual means a poor Newton direction, and plain SER
 applies. The update is under-relaxed
 so that density and pressure change by at most a fraction of their value
 (:attr:`PTCSettings.max_change`); a backtracking line search halves steps
-that increase the residual too much. A step applied with relaxation
-:math:`\\omega < 1` multiplies the CFL number by :math:`\\omega`; a step whose
+that increase the residual too much: by default the steady residual
+:math:`R(U + \\omega\\Delta U)`, or, with
+:attr:`PTCSettings.line_search_residual` ``"unsteady"``, the residual of the
+pseudo-transient system the Newton step solves,
+:math:`V/(\\sigma\\Delta t)\\,M\\,\\omega\\Delta U + R(U + \\omega\\Delta U)`
+(:cite:t:`ahrabi2020`), which may let the steady residual rise during a
+transient. A step applied with relaxation :math:`\\omega < 1` multiplies the
+CFL number by :math:`\\omega`, unless :math:`\\omega` is at least
+:attr:`PTCSettings.cfl_omega_keep`: then the CFL number is held (as in
+:cite:t:`ahrabi2020`, so that a limiter acting at a few nodes does not pin the
+CFL number of the whole domain); a step whose
 linear solve did not converge multiplies it by at most
 :attr:`PTCSettings.cfl_linear_cut` (the preconditioner is too weak for that
 CFL number); a rejected step cuts it by :attr:`PTCSettings.cfl_cut`.
@@ -112,6 +121,11 @@ class PTCSettings:
     cfl_linear_cut : float
         Largest CFL factor after a step whose linear solve did not converge
         (the preconditioner is too weak for that CFL number).
+    cfl_omega_keep : float
+        Relaxation from which a limited or backtracked step (:math:`\\omega < 1`)
+        holds the CFL number (or lowers it by the SER factor if that is below 1)
+        instead of multiplying it by :math:`\\omega` (:math:`\\omega_{min}` of
+        :cite:t:`ahrabi2020`, e.g. 0.1 to 0.25); the default 1 always multiplies.
     max_iterations : int
         Maximum number of nonlinear steps.
     rel_tol, abs_tol : float
@@ -119,7 +133,13 @@ class PTCSettings:
     max_change : float
         Largest relative change of density and pressure in one step.
     ls_growth : float
-        A step is accepted if the residual norm grows by at most this factor.
+        A step is accepted if the line-search residual norm grows by at most this factor.
+    line_search_residual : {"steady", "unsteady"}
+        Residual tested by the line search: the steady residual
+        :math:`R(U + \\omega\\Delta U)`, or the pseudo-transient one
+        :math:`V/(\\sigma\\Delta t)\\,M\\,\\omega\\Delta U + R(U + \\omega\\Delta U)`
+        (equal to the steady one at :math:`\\omega = 0`). The CFL law always
+        uses the steady residual.
     max_backtracks : int
         Halvings of the step before it is rejected.
     linear_tol : float
@@ -161,11 +181,13 @@ class PTCSettings:
     cfl_floor_above: float = 1.0e-2
     cfl_cut: float = 0.1
     cfl_linear_cut: float = 0.5
+    cfl_omega_keep: float = 1.0
     max_iterations: int = 200
     rel_tol: float = 1.0e-10
     abs_tol: float = 1.0e-13
     max_change: float = 0.2
     ls_growth: float = 1.2
+    line_search_residual: str = "steady"
     max_backtracks: int = 3
     linear_tol: float = 1.0e-3
     linear_restart: int = 30
@@ -185,6 +207,10 @@ class PTCSettings:
             raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(PRECONDITIONERS)}")
         if not self.turbulence_scale > 0:
             raise ValueError("turbulence_scale must be positive")
+        if self.line_search_residual not in ("steady", "unsteady"):
+            raise ValueError(f"line_search_residual must be 'steady' or 'unsteady', got {self.line_search_residual!r}")
+        if not 0.0 <= self.cfl_omega_keep <= 1.0:
+            raise ValueError("cfl_omega_keep must be in [0, 1]")
 
 
 @dataclass
@@ -376,6 +402,19 @@ def _similarity_scale_kernel(values: wp.array(dtype=mat66d), d: vec6d):
     values[k] = B
 
 
+def _add_pseudo_time(disc, dts: wp.array, cfl: float, mask, Tm, x: wp.array, out: wp.array, n: int, dev) -> None:
+    """:math:`out \\mathrel{+}= V/(\\sigma\\Delta t)\\,M x` (masked; :math:`M = I` with conservative unknowns)."""
+    if Tm is not None:
+        wp.launch(_pseudo_time_mv_matrix_kernel, dim=n,
+                  inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm, x], outputs=[out], device=dev)
+    elif mask is None:
+        wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x],
+                  outputs=[out], device=dev)
+    else:
+        wp.launch(_pseudo_time_mv_masked_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, x],
+                  outputs=[out], device=dev)
+
+
 def _norm(R: wp.array) -> float:
     return math.sqrt(float(array_inner(R, R)))
 
@@ -441,8 +480,9 @@ def next_cfl(settings: PTCSettings, cfl: float, r_old: float, r_new: float | Non
     factor = min((r_old / r_new) ** st.ser_exponent if r_new > 0 else st.cfl_growth_max, st.cfl_growth_max)
     if r_old > st.cfl_floor_above * r_initial:
         factor = max(factor, st.cfl_growth_min)
-    if omega < 1.0:  # the update had to be limited: the CFL number was too large
-        factor = omega
+    if omega < 1.0:  # the update had to be limited or backtracked
+        # a large enough relaxation holds the CFL number; a small one means it was too large
+        factor = min(factor, 1.0) if omega >= st.cfl_omega_keep else omega
     if not linear_converged:
         factor = min(factor, st.cfl_linear_cut)
     return min(max(cfl * factor, st.cfl_min), st.cfl_max)
@@ -479,6 +519,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     dU = wp.zeros_like(U)
     omega_arr = wp.empty(1, dtype=wp.float64, device=dev)
     bad = wp.empty(1, dtype=wp.int32, device=dev)
+    unsteady = st.line_search_residual == "unsteady"
+    Pt = wp.empty_like(U) if unsteady else None  # pseudo-time term of the update, V/(sigma dt) M dU
+    Rs = wp.empty_like(U) if unsteady else None  # pseudo-transient residual of a trial step
     diag = disc.pattern.diagonal_blocks()
     A = disc.pattern.make_matrix(mat66d)
     mask = getattr(disc, "pseudo_time_mask", None)
@@ -543,8 +586,11 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                                      maxiter=st.linear_maxiter, precond=M)
             if scaling.active:  # back to the unscaled unknowns: dU = D dU_hat
                 scaling.apply(dU, scaling.d, dU)
+            if unsteady:
+                Pt.zero_()
+                _add_pseudo_time(disc, dts, cfl, mask, Tm, dU, Pt, n, dev)
             accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs,
-                                                         scaling.norm)
+                                                         scaling.norm, Pt, Rs)
             if accepted:
                 break
             # a rejected JFNK step is retried with the assembled Jacobian before the CFL number is cut
@@ -581,8 +627,12 @@ def _variable_set(disc) -> int:
 
 
 def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int = 0,
-                 norm=_norm):
-    """Limit and backtrack the update; return (accepted, omega, new residual norm, new coefficients)."""
+                 norm=_norm, Pt=None, Rs=None):
+    """Limit and backtrack the update; return (accepted, omega, new steady residual norm, new coefficients).
+
+    With ``Pt`` (the pseudo-time term :math:`V/(\\sigma\\Delta t)\\,M\\Delta U`) the acceptance test uses the
+    pseudo-transient residual :math:`R(U + \\omega\\Delta U) + \\omega P_t` (work array ``Rs``).
+    """
     omega_arr.fill_(1.0)
     wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[omega_arr], device=dev)
     omega = float(omega_arr.numpy()[0])
@@ -593,7 +643,13 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
             coeffs_t = disc.coefficients(Ut)
             disc.residual(Ut, coeffs_t, out=Rt)
             rt = norm(Rt)
-            if math.isfinite(rt) and rt <= st.ls_growth * r:
+            if Pt is None:
+                rs = rt
+            else:
+                wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(omega)],
+                          outputs=[Rs], device=dev)
+                rs = norm(Rs)
+            if math.isfinite(rt) and math.isfinite(rs) and rs <= st.ls_growth * r:
                 return True, omega, rt, coeffs_t
         omega *= 0.5
     return False, 0.0, None, None
@@ -622,15 +678,7 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
             disc.residual(Up, None, out=Rp)
             wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)],
                       outputs=[Jv], device=dev)
-        if Tm is not None:
-            wp.launch(_pseudo_time_mv_matrix_kernel, dim=n,
-                      inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm, x], outputs=[Jv], device=dev)
-        elif mask is None:
-            wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x],
-                      outputs=[Jv], device=dev)
-        else:
-            wp.launch(_pseudo_time_mv_masked_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, x],
-                      outputs=[Jv], device=dev)
+        _add_pseudo_time(disc, dts, cfl, mask, Tm, x, Jv, n, dev)
         if xs is not None:
             scaling.apply(Jv, scaling.w, Jv)
         # beta = 0: y is not read (Krylov solvers pass uninitialized buffers, and 0 * nan = nan)

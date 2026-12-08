@@ -35,6 +35,8 @@ Usage::
     python scripts/gpu_check.py --stages info,bench,consistency --quick
     python scripts/gpu_check.py --stages cases --cases oat15a-L1 --steps 150
     python scripts/gpu_check.py --stages cases --cpu-baseline --steps 20
+    python scripts/gpu_check.py --stages cases --cases w1 --steps 150 --verbose \
+        --solver cfl_omega_keep=0.2 --solver line_search_residual=unsteady
 
 The OAT15A and W1 grids are not in git: copy ``cases/Oat15a/*.cgns`` and
 ``cases/DPW8-W1/L1.cgns`` next to their ``case.toml`` first.
@@ -43,6 +45,7 @@ The OAT15A and W1 grids are not in git: copy ``cases/Oat15a/*.cgns`` and
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import math
 import platform
@@ -343,11 +346,14 @@ def _build(kind_eq, mesh, variables, sc_method, device):
     st = EulerSettings(variables=variables, shock_capturing=sc_method is not None, sc_method=sc_method or "yzbeta")
     if kind_eq == "euler":
         return EulerDiscretization(mesh, fs, {mk.name: "farfield" for mk in mesh.markers}, st, device=device)
-    kinds = ["farfield", "supersonic_outflow", "no_slip_isothermal", "no_slip_adiabatic", "slip_wall",
-             "pressure_outlet"]
-    bcs = {mk.name: k for mk, k in zip(mesh.markers, kinds)}
+    # No-slip walls on the opposite faces ymin/ymax: on adjacent faces, some corner cells of the prism
+    # box have every node on a wall (zero wall distance in the whole cell, SA source ~ 1e60), whatever
+    # the device. The marker order differs between cell types, so assign by name.
+    bcs = {"ymin": "no_slip_isothermal", "ymax": "no_slip_adiabatic"}
+    others = [mk.name for mk in mesh.markers if mk.name not in bcs]
+    bcs.update(zip(others, ["farfield", "supersonic_outflow", "slip_wall", "pressure_outlet"]))
     gas = ViscousGas(reynolds=5.0)
-    walls = dict(wall_temperature=1.2, wall_velocity={mesh.markers[3].name: (0.3, 0.0, -0.1)})
+    walls = dict(wall_temperature=1.2, wall_velocity={"ymax": (0.3, 0.0, -0.1)})  # tangential
     if kind_eq == "ns":
         return NavierStokesDiscretization(mesh, fs, gas, bcs, st, device=device, **walls)
     return RANSDiscretization(mesh, fs, gas, SAModel(), bcs, st, device=device, **walls)
@@ -531,7 +537,7 @@ def _run_case(name: str, d: str, steps: int, verbose: bool):
         case = replace(case, mesh=replace(case.mesh, file=f.parent / f.name.replace("Level-1", level)))
     if not case.mesh.file.exists():
         raise FileNotFoundError(f"{case.mesh.file} (grids are not in git; copy them first)")
-    case = replace(case, device=d, solver=replace(case.solver, verbose=verbose))
+    case = replace(case, device=d, solver=replace(case.solver, verbose=verbose, **SOLVER_OVERRIDES))
     t0 = time.perf_counter()
     m = read_mesh(case.mesh.file, fix=True, device=d)
     t_read = time.perf_counter() - t0
@@ -584,6 +590,8 @@ def _run_case(name: str, d: str, steps: int, verbose: bool):
 
 
 REPORT_DIR = "results/gpu_check"
+#: PTCSettings fields overriding the case files (``--solver key=value``)
+SOLVER_OVERRIDES: dict = {}
 
 
 def stage_cases(rep: Report, dev: str, names, steps, cpu_baseline: bool, verbose: bool):
@@ -626,9 +634,17 @@ def main():
     ap.add_argument("--cpu-baseline", action="store_true", help="also run the cases on the CPU")
     ap.add_argument("--quick", action="store_true", help="smaller meshes and fewer variants")
     ap.add_argument("--verbose", action="store_true", help="print the PTC history of the cases")
+    ap.add_argument("--solver", action="append", default=[], metavar="KEY=VALUE",
+                    help="override a [solver] (PTCSettings) field of the cases, e.g. cfl_omega_keep=0.2; repeatable")
     ap.add_argument("--out", default=REPORT_DIR)
     args = ap.parse_args()
     REPORT_DIR = args.out
+    for item in args.solver:
+        key, _, value = item.partition("=")
+        try:
+            SOLVER_OVERRIDES[key.strip()] = ast.literal_eval(value.strip())
+        except (ValueError, SyntaxError):
+            SOLVER_OVERRIDES[key.strip()] = value.strip()  # a bare string, e.g. unsteady
     rep = Report(Path(args.out) / "gpu_check.json")
     rep.data["settings"] = vars(args)
     stages = [s.strip() for s in args.stages.split(",") if s.strip()]
