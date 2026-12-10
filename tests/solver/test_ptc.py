@@ -255,3 +255,106 @@ def test_turbulence_scaling_converges_to_the_same_solution(cpu_device):
     np.testing.assert_allclose(b.U.numpy(), a.U.numpy(), atol=1e-8)
     with pytest.raises(ValueError, match="turbulence_scale"):
         PTCSettings(turbulence_scale=0.0)
+
+
+# ----------------------------------------------------------------------------
+# Controller of Ahrabi and Mavriplis (2020), dual CFL, ILUB
+# ----------------------------------------------------------------------------
+def test_next_cfl_ahrabi_rule():
+    from rans_warp.solver.ptc import next_cfl_ahrabi
+
+    st = PTCSettings(controller="ahrabi", cfl_beta=2.0, omega_min=0.1, cfl_min=0.1, cfl_max=1e6)
+    assert next_cfl_ahrabi(st, 10.0, 1.0) == 20.0  # full step: ramp
+    assert next_cfl_ahrabi(st, 10.0, 0.5) == 10.0  # omega_min <= omega < 1: hold
+    assert next_cfl_ahrabi(st, 10.0, 0.1) == 10.0
+    assert next_cfl_ahrabi(st, 10.0, 0.05) == pytest.approx(10.0 / 8.0)  # below omega_min: cut by beta^3
+    assert next_cfl_ahrabi(st, 10.0, None) == pytest.approx(10.0 / 8.0)  # rejected linear solve
+    assert next_cfl_ahrabi(st, 0.15, None) == 0.1 and next_cfl_ahrabi(st, 9e5, 1.0) == 1e6  # bounds
+
+
+def test_cubic_minimum():
+    from rans_warp.solver.ptc import cubic_minimum
+
+    w = [0.0, 0.25, 0.5, 1.0]
+    # exact cubic with an interior minimum
+    f = lambda x: (x - 0.4) ** 2 * (2.0 - x) + 1.0  # noqa: E731
+    wopt = cubic_minimum(w, [f(x) for x in w])
+    xs = np.linspace(0, 1, 100001)
+    assert wopt == pytest.approx(xs[np.argmin(f(xs))], abs=1e-4)
+    assert cubic_minimum(w, [4.0, 3.0, 2.0, 1.0]) == 1.0  # monotone decrease: full step (the cubic dips at 0.97)
+    assert 0.5 < cubic_minimum(w, [4.0, 3.0, 2.0, 2.5]) < 1.0  # interior minimum, from the cubic
+    assert cubic_minimum(w, [1.0, 2.0, 3.0, 4.0]) == 0.0  # monotone increase: no step
+    # non-finite samples (inadmissible states): best finite sample
+    assert cubic_minimum(w, [1.0, 0.8, 0.9, np.inf]) == 0.25
+    assert cubic_minimum([0.0, 0.1, 0.2, 0.4], [1.0, np.nan, np.inf, np.inf]) == 0.0
+
+
+def test_ptc_settings_validate_ahrabi_options():
+    with pytest.raises(ValueError, match="controller"):
+        PTCSettings(controller="pid")
+    with pytest.raises(ValueError, match="cfl_beta"):
+        PTCSettings(cfl_beta=1.0)
+    with pytest.raises(ValueError, match="omega_min"):
+        PTCSettings(omega_min=0.0)
+    with pytest.raises(ValueError, match="linear_accept_tol"):
+        PTCSettings(linear_accept_tol=0.0)
+    with pytest.raises(ValueError, match="cfl_cap"):
+        PTCSettings(cfl_cap=-1.0)
+
+
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_ptc_ahrabi_controller_reaches_the_same_solution(variables, cpu_device):
+    """The Ahrabi-Mavriplis controller converges to the SER solution from a strong transient."""
+    disc, _ = _mms_problem("hex", 3, cpu_device, variables=variables)
+    Un = disc.freestream_state().numpy()
+    Un[:, 0] *= 0.3 if variables == "conservative" else 1.0
+    Un[:, 4] *= 0.3
+    U0 = wp.array(Un, dtype=vec6d, device=cpu_device)
+    a = solve_ptc(disc, U0, PTCSettings(cfl_initial=1e4, max_change=0.1, max_iterations=80, rel_tol=1e-10))
+    st = PTCSettings(controller="ahrabi", cfl_initial=1.0, cfl_beta=2.0, max_change=0.2, max_iterations=80,
+                     rel_tol=1e-10)
+    b = solve_ptc(disc, U0, st)
+    assert a.converged and b.converged
+    np.testing.assert_allclose(b.U.numpy(), a.U.numpy(), atol=1e-8)
+    h = b.history
+    for s, nxt in zip(h[:-1], h[1:]):
+        if s.relaxation >= 1.0:
+            assert nxt.cfl == pytest.approx(min(2.0 * s.cfl, st.cfl_max))
+        elif s.relaxation >= st.omega_min:
+            assert nxt.cfl == pytest.approx(s.cfl)
+        else:
+            assert nxt.cfl == pytest.approx(max(s.cfl / 8.0, st.cfl_min))
+    assert any(s.limit < 1.0 for s in h)  # the rho/T limiter acted in the transient
+    assert all(0.0 <= s.relaxation <= s.limit + 1e-15 for s in h)
+    for s in h:  # the node and variable that set the bound are reported
+        if 0.0 < s.limit < 1.0:
+            assert 0 <= s.limit_node < disc.mesh.n_nodes and s.limit_variable in ("rho", "T")
+        elif s.limit == 1.0:
+            assert s.limit_node == -1
+
+
+def test_ptc_ahrabi_rejects_a_poor_linear_solve(cpu_device):
+    """A linear residual above tol_a rejects the step and cuts the CFL number by beta^3."""
+    disc, _ = _mms_problem("hex", 2, cpu_device)
+    st = PTCSettings(controller="ahrabi", cfl_initial=1e3, cfl_beta=2.0, linear_maxiter=1, linear_restart=1,
+                     linear_tol=1e-12, linear_accept_tol=1e-12, preconditioner="none", jfnk=False,
+                     max_iterations=2, rel_tol=1e-30, abs_tol=0.0)
+    res = solve_ptc(disc, disc.freestream_state(), st)
+    assert all(h.relaxation == 0.0 for h in res.history)
+    assert res.history[1].cfl == pytest.approx(1e3 / 8.0)
+    np.testing.assert_array_equal(res.U.numpy(), disc.freestream_state().numpy())
+
+
+@pytest.mark.parametrize("pc", ["ilub", "ilu0"])
+def test_ptc_dual_cfl_and_ilub(pc, cpu_device):
+    """Dual CFL (capped preconditioner matrix) and ILUB converge to the same solution with JFNK throughout."""
+    disc, _ = _mms_problem("mixed", 3, cpu_device, variables="primitive")
+    ref = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-8, rel_tol=1e-10, jfnk=False))
+    st = PTCSettings(controller="ahrabi", preconditioner=pc, cfl_initial=1.0, cfl_beta=4.0, cfl_cap=50.0,
+                     ilub_sweeps=10, ilub_relaxation=0.6, jfnk_below=float("inf"), linear_restart=40,
+                     linear_maxiter=40, rel_tol=1e-10, max_iterations=60)
+    res = solve_ptc(disc, disc.freestream_state(), st)
+    assert ref.converged and res.converged
+    np.testing.assert_allclose(res.U.numpy(), ref.U.numpy(), atol=1e-8)
+    assert any(h.cfl > 50.0 for h in res.history)  # the cap was active
+    assert all(h.operator == "jfnk" for h in res.history)

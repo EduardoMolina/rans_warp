@@ -103,6 +103,10 @@ class CaseError(ValueError):
     """Invalid case file."""
 
 
+#: Accepted values of ``[mesh] reorder``.
+REORDERINGS = ("none", "rcm")
+
+
 @dataclass(frozen=True)
 class MeshConfig:
     """Mesh input.
@@ -113,10 +117,20 @@ class MeshConfig:
         Mesh file (CGNS, SU2 or VTK), absolute.
     fix : bool
         Repair cell orientation and orient boundary faces outward.
+    reorder : {"none", "rcm"}
+        Node renumbering before the run: ``"rcm"`` applies reverse
+        Cuthill-McKee (:func:`rans_warp.mesh.ordering.rcm_order`), which ILU(0)
+        needs on grids numbered plane by plane. Output files use the new
+        numbering.
     """
 
     file: Path
     fix: bool = True
+    reorder: str = "none"
+
+    def __post_init__(self):
+        if self.reorder not in REORDERINGS:
+            raise ValueError(f"reorder must be one of {REORDERINGS}, got {self.reorder!r}")
 
 
 @dataclass(frozen=True)

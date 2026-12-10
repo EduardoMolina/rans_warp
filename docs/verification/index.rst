@@ -771,6 +771,92 @@ RANS cases. Findings so far:
 The OAT15A Level-1 grid has 64 faces around the airfoil; workshop results
 need the finer levels in any case.
 
+Turbulent ONERA M6: deep convergence with the Ahrabi-Mavriplis strategy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``cases/onera_m6/turb_hexa.toml``: the SU2 ``turb_ONERAM6`` grid (43,008
+hexahedra, 46,417 nodes), :math:`M_\infty` = 0.8395, :math:`\alpha` = 3.06°,
+:math:`Re` = 11.72 million on the mean aerodynamic chord, SA-neg without
+:math:`f_{t2}`, primitive unknowns, turbulence scale 1000, no reconstructed
+viscous strong residual. CPU device, five runs sharing the machine (the wall
+times are not comparable). Paper settings unless noted: ``controller =
+"ahrabi"``, CFL from 1 with :math:`\beta` = 1.5, :math:`\omega_{min}` = 0.1,
+:math:`\theta` = 0.2, FGMRES to :math:`10^{-3}` with 100 vectors and no
+restart, ``preconditioner = "ilub"`` (20 sweeps, :math:`\omega_L` = 0.4),
+``cfl_cap`` = 1000, RCM ordering. The case file uses the settings of the
+pressure-switch row.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Run
+     - Steps to :math:`10^{-6}` / :math:`10^{-10}`
+     - Final drop
+     - Krylov vectors
+     - :math:`C_L` / :math:`C_D`
+   * - SER, ILU(0) applied once, RCM (previous settings)
+     - — / — (100 steps)
+     - 2.5e-4
+     - 8415
+     - 0.270272 / 0.0178045
+   * - Ahrabi, ILUB, JFNK from step 1, no shock capturing
+     - 68 / 72
+     - 4.6e-12
+     - 797
+     - 0.270272 / 0.0178045
+   * - same, JFNK below :math:`10^{-3}`
+     - 66 / 70
+     - 5.5e-12
+     - 737
+     - same
+   * - same as row 2 with ILU(0) applied once (dual CFL kept)
+     - 68 / 74
+     - 2.4e-11
+     - 3004
+     - same
+   * - row 2 + pressure switch (:math:`\kappa_s` = 0.5, ramp 0.05–0.2)
+     - 57 / 61
+     - 4.7e-12
+     - 1513
+     - 0.271668 / 0.0182939
+   * - row 2 + IRS, :math:`c` = 5
+     - failed (CFL to 0.1 at step 65)
+     - 1.4e-1
+     - —
+     - —
+
+* **The controller and the dual-CFL matrix carry the result.** With either
+  preconditioner the run reaches :math:`10^{-10}` in 70–74 steps; the tail is
+  quadratic, with the CFL number multiplied by 1.5 per step up to
+  :math:`10^6`. SER with one ILU(0) application stalls above CFL 1000,
+  where GMRES hits 300 iterations.
+* **ILUB makes the linear solves converge**: about 40 vectors per step at
+  the end. ILU(0) applied once hits the 100-vector limit in every late step
+  (relative residual 0.1–0.3, accepted under ``linear_accept_tol`` = 0.5)
+  and still converges, with 4 times more vectors.
+* **JFNK from the first step gains nothing here** (72 against 70 steps). The
+  assembled Jacobian is exact apart from the frozen cell coefficients
+  (``scripts/jacobian_check.py``: J v against central differences is exact to
+  :math:`10^{-10}` with frozen coefficients; freezing them costs 0.1–6 % in
+  the mean-flow rows after 10 steps, up to 26 % in the wall layer at the free
+  stream).
+* **Without shock capturing**, the update limiter holds the CFL number at
+  195 for 25 steps: the nodes that set :math:`\omega_{\rho T}` are above the
+  outboard upper surface at the shock (:math:`x/c \approx 0.65`), where each
+  Newton update asks for an 80 % change of density. The run gets through, but
+  with the pressure switch the limiter no longer acts there and the run
+  needs 11 steps fewer. Shock capturing changes :math:`C_L` by 0.5 % and
+  :math:`C_D` by 2.7 %. Its parameters are not tuned.
+* **With SER, the pressure switch stalls** (limit cycle at CFL 2–5): the
+  steady-residual line search rejects the steps where the switch turns
+  on. The pseudo-transient line search of the Ahrabi controller does not.
+* **Implicit residual smoothing** with :math:`c` = 5 and no shock capturing
+  drove the CFL number to its minimum. The paper found no gain on its
+  coarse grids either; smaller :math:`c` with shock capturing is untested.
+* OAT15A Level 1 with the default (SER) settings is unchanged after these
+  changes: drop 1.7e-8 in 150 steps, :math:`C_L` = 0.792372, :math:`C_D` =
+  0.0214045.
+
 Produced by ``python scripts/verify_rans.py`` (MMS and flat plate, about
 an hour on the CPU device).
 

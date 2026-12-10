@@ -4,6 +4,8 @@
   fine-grained iterative.
 * :mod:`rans_warp.linalg.precond.line` -- line-implicit (block Thomas along
   lines of strongly coupled nodes, :mod:`rans_warp.mesh.lines`).
+* :mod:`rans_warp.linalg.precond.ilub` -- damped Richardson iterations on the
+  block ILU(0) of a dual-CFL matrix (ILUB, :cite:t:`ahrabi2020`).
 
 :class:`Preconditioner` gives the nonlinear solver one interface for these
 and for Warp's own block-Jacobi preconditioners: create it once per
@@ -16,11 +18,12 @@ import warp.sparse as wps
 from warp.optim.linear import LinearOperator, preconditioner
 
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
+from rans_warp.linalg.precond.ilub import BlockILUSmoother
 from rans_warp.linalg.precond.line import LinePreconditioner
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.lines import LineSet, build_lines
 
-__all__ = ["KINDS", "BlockILU0", "LevelSchedule", "LinePreconditioner", "Preconditioner", "level_schedule"]
+__all__ = ["KINDS", "BlockILU0", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner", "level_schedule"]
 
 #: Accepted preconditioner names and what they build.
 KINDS: dict[str, str] = {
@@ -31,6 +34,7 @@ KINDS: dict[str, str] = {
     "ilu0_iterative": "block ILU(0), fine-grained iterative factorization and Jacobi triangular solves (GPU)",
     "line": "line Jacobi: block Thomas along geometric lines, block Jacobi elsewhere",
     "line_gs": "multicolor symmetric line Gauss-Seidel along geometric lines",
+    "ilub": "damped Richardson iterations on the block ILU(0) of a dual-CFL matrix (Ahrabi-Mavriplis ILUB)",
 }
 
 
@@ -56,6 +60,10 @@ class Preconditioner:
         (:func:`rans_warp.mesh.lines.build_lines`).
     line_sweeps : int, optional
         Symmetric Gauss-Seidel sweeps per application of ``"line_gs"``.
+    ilub_sweeps : int, optional
+        Richardson iterations per application of ``"ilub"``.
+    ilub_relaxation : float, optional
+        Richardson damping of ``"ilub"``.
 
     Raises
     ------
@@ -64,13 +72,15 @@ class Preconditioner:
     """
 
     def __init__(self, kind: str, pattern: SparsityPattern, sweeps: int = 3, trisolve_sweeps: int = 3,
-                 coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1):
+                 coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
+                 ilub_sweeps: int = 20, ilub_relaxation: float = 0.4):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
         self.kind = kind
         self.pattern = pattern
         self.ilu: BlockILU0 | None = None
         self.line: LinePreconditioner | None = None
+        self.ilub: BlockILUSmoother | None = None
         if kind in ("line", "line_gs"):
             if lines is None:
                 if coords is None:
@@ -79,16 +89,21 @@ class Preconditioner:
             self.line = LinePreconditioner(pattern, lines, "jacobi" if kind == "line" else "gs", sweeps=line_sweeps)
         elif kind == "ilu0":
             self.ilu = BlockILU0(pattern, "levels", "levels")
+        elif kind == "ilub":
+            self.ilub = BlockILUSmoother(pattern, ilub_sweeps, ilub_relaxation)
         elif kind == "ilu0_iterative":
             self.ilu = BlockILU0(pattern, "iterative", "jacobi", sweeps=sweeps, trisolve_sweeps=trisolve_sweeps)
 
-    def update(self, A: wps.BsrMatrix) -> LinearOperator | None:
+    def update(self, A: wps.BsrMatrix, P: wps.BsrMatrix | None = None) -> LinearOperator | None:
         """Build the preconditioner of a matrix.
 
         Parameters
         ----------
         A : warp.sparse.BsrMatrix
             ``mat66d`` matrix on :attr:`pattern`.
+        P : warp.sparse.BsrMatrix, optional
+            Matrix to factor instead of ``A`` (dual CFL: the Jacobian with a capped
+            pseudo-time term). ``"ilub"`` still iterates on ``A``.
 
         Returns
         -------
@@ -97,8 +112,11 @@ class Preconditioner:
         """
         if self.kind == "none":
             return None
+        if self.ilub is not None:
+            return self.ilub.factorize(A, P).as_operator()
+        F = A if P is None else P
         if self.ilu is not None:
-            return self.ilu.factorize(A).as_operator()
+            return self.ilu.factorize(F).as_operator()
         if self.line is not None:
-            return self.line.factorize(A).as_operator()
-        return preconditioner(A, self.kind)
+            return self.line.factorize(F).as_operator()
+        return preconditioner(F, self.kind)

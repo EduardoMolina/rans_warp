@@ -123,45 +123,98 @@ uses the steady residual.
 
 .. _sec-ptc-ahrabi:
 
-Relation to Ahrabi and Mavriplis (2020)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Controller of Ahrabi and Mavriplis (2020)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``cfl_omega_keep`` and ``line_search_residual = "unsteady"`` are a simplified
-version of the PTC controller of :cite:t:`ahrabi2020` (HOMA, SUPG RANS).
-Their controller works as follows:
+``controller = "ahrabi"`` replaces the SER rules above with the PTC
+controller of :cite:t:`ahrabi2020` (HOMA, P1/P2 SUPG with SA-neg; their
+Algorithm 1 and eqs. 42–45). Each step:
 
-* An upper bound :math:`\omega_{\rho,T}` keeps the relative changes of
-  density and temperature below :math:`\theta_{\rho,T}` = 0.1–0.4. This is
-  our ``max_change``.
-* The unsteady residual is evaluated at :math:`\omega = 0`,
-  :math:`\tfrac14`, :math:`\tfrac12` and :math:`1` times
-  :math:`\omega_{\rho,T}`. A cubic is fitted to the four norms, and its
-  minimum gives :math:`\omega_{opt}`.
-* The CFL number is multiplied by :math:`\beta` if :math:`\omega_{opt} = 1`,
-  held if :math:`\omega_{min} \le \omega_{opt} < 1`, and divided by
-  :math:`\beta` if :math:`\omega_{opt} < \omega_{min}`.
+1. **Linear solve.** FGMRES to ``linear_tol`` (:math:`10^{-3}` in the paper),
+   with enough vectors that no restart is needed. If the final relative
+   residual is above ``linear_accept_tol`` (:math:`tol_a = 0.5`), the step is
+   rejected and the CFL number divided by :math:`\beta^3`. Between the two
+   tolerances the step goes on. With JFNK, a failed solve is first retried
+   with the assembled matrix.
+2. **Physical bound.** :math:`\omega_{\rho T}` is the largest relaxation
+   (at most 1) with :math:`|\omega\,\delta\rho_i/\rho_i|` and
+   :math:`|\omega\,\delta T_i/T_i|` at most :math:`\theta` = ``max_change``
+   (0.1–0.4) at every node, linearized:
+   :math:`\delta\rho/\rho = \delta p/p - \delta T/T` with primitive unknowns.
+3. **Cubic line search.** The pseudo-transient residual
 
-What we keep and what we leave out:
+   .. math::
 
-* We keep the unsteady residual as the line-search target, and the band
-  :math:`[\omega_{min}, 1)` in which the CFL number is held
-  (``cfl_omega_keep`` is :math:`\omega_{min}`). The aim is that a limiter
-  acting at a few nodes (a forming shock, a wing tip, a trailing edge) does
-  not pin the CFL number of the whole domain.
-* We do not fit a cubic. The line search still halves :math:`\omega` and
-  accepts the first step that passes the test.
-* Below :math:`\omega_{min}` the CFL number is multiplied by :math:`\omega`
-  rather than divided by a fixed :math:`\beta`.
-* The SER and ``cfl_growth_min`` rules for full steps are unchanged.
-* We have not implemented the paper's other ingredients: implicit residual
-  smoothing (a :math:`c\,h_e^2 \int \nabla N\cdot\nabla\delta Q/\Delta t`
-  term on the left-hand side only), the block-ILU smoother with a dual-CFL
-  preconditioner matrix, and a pressure-based shock switch.
+      \text{Res}(\omega) = \Big\|R(U + \omega\,\delta U) + \omega\Big(\frac{V}{\sigma\Delta t}M + \text{IRS}\Big)\delta U\Big\|
 
-Both options are off by default. On OAT15A Level 1 they give the same
-solution and the same number of steps to a :math:`10^{-4}` drop (see
-:doc:`../verification/index`). They target larger cases such as the W1
-wing, where the update limiter keeps the CFL number low.
+   is evaluated at :math:`\omega = 0, \tfrac14, \tfrac12, 1` times
+   :math:`\omega_{\rho T}`. The minimizer of the cubic through the four
+   values on :math:`[0, \omega_{\rho T}]` is :math:`\omega_{opt}`
+   (:func:`~rans_warp.solver.ptc.cubic_minimum`). If it is not a sample, it is
+   evaluated, and the best sample is taken if its residual is lower. An
+   inadmissible trial state (non-positive pressure or temperature) counts as
+   an infinite residual, and the best admissible sample is taken.
+4. **Update and CFL** (eq. 45, :func:`~rans_warp.solver.ptc.next_cfl_ahrabi`):
+   the step is applied if :math:`\omega_{opt} \ge \omega_{min}`, and
+
+   .. math::
+
+      \sigma_{n+1} = \begin{cases}
+        \beta\,\sigma_n & \omega_{opt} = 1 \\
+        \sigma_n & \omega_{min} \le \omega_{opt} < 1 \\
+        \sigma_n/\beta^3 & \omega_{opt} < \omega_{min}\ \text{(step rejected)}.
+      \end{cases}
+
+   A step capped by the physical bound (:math:`\omega_{\rho T} < 1`) never
+   ramps the CFL number.
+
+Two details are not in the paper:
+
+* The paper gives no values for :math:`\beta` and :math:`\omega_{min}`.
+  The defaults are ``cfl_beta`` = 1.5 and ``omega_min`` = 0.1.
+* When the full step :math:`\omega_{\rho T}` has the smallest of the four
+  residuals, it is taken as it is. The interpolating cubic through
+  monotonically decreasing values can have its minimum just inside the
+  interval (for 4, 3, 2, 1 at 0, ¼, ½, 1 it is at 0.97), which would hold the
+  CFL number after what is in effect a full step.
+
+The rest of their strategy is also available. The block-ILU smoother with a
+dual-CFL matrix is described in :ref:`sec-ilub` (``preconditioner = "ilub"``,
+``cfl_cap``), and implicit residual smoothing below
+(``irs_coefficient``). The paper's Jacobian is exact (automatic
+differentiation). Ours freezes :math:`\tau_e`, :math:`\nu_e` and the strong-
+residual source terms. ``jfnk_below = inf`` gives the exact action of the
+full residual from the first step, with the assembled matrix kept for the
+preconditioner. ``scripts/jacobian_check.py`` measures how far the assembled
+Jacobian is from the exact one on a given case.
+
+The earlier options ``cfl_omega_keep`` and ``line_search_residual =
+"unsteady"`` are a simplified version for the SER controller. On OAT15A
+Level 1 they gave the same solution and no gain.
+
+Implicit residual smoothing
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Following :cite:t:`kamenetskiy2014` and :cite:t:`ahrabi2020` (their eq. 46),
+``irs_coefficient`` :math:`c > 0` adds an artificial transient diffusion to
+the pseudo-transient system:
+
+.. math::
+
+   \text{IRS}_i = c\sum_e \frac{h_e^2}{\sigma\,\Delta t_e}
+      \int_{\Omega_e}\nabla N_i\cdot\nabla\,\delta U_h\, d\Omega,
+   \qquad h_e = \Big(\sum_k |\nabla N_k|^2\Big)^{-1/2},
+
+with :math:`\delta U_j = M(Q_j)\,\delta Q_j` for primitive unknowns,
+:math:`\Delta t_e` the cell time scale and :math:`c` = 1–10. It enters the
+Jacobian, the dual-CFL matrix (at :math:`\sigma_{cap}`), the JFNK products
+and the pseudo-transient residual of the line search. It never enters the
+steady residual, so the converged solution is unchanged, and it vanishes as
+:math:`\sigma \to \infty`. Rows replaced by strong boundary conditions get
+none. The element matrices :math:`h_e^2\int\nabla N_a\cdot\nabla N_b` depend
+only on the geometry and are computed once
+(:mod:`rans_warp.discretization.smoothing`). In the paper it mattered on the
+finer HL-CRM grids (half the steps) and not on the coarse ones.
 
 Turbulence scaling
 ^^^^^^^^^^^^^^^^^^

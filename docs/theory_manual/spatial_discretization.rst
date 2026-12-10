@@ -163,12 +163,14 @@ unsteady solver; the viscous term is described in :ref:`sec-viscous-terms`.
 Shock capturing
 ---------------
 
-SUPG alone does not keep the solution monotone across shocks. Both options
+SUPG alone does not keep the solution monotone across shocks. The options
 add an isotropic term :math:`\nu_e\,\nabla\phi_i\cdot\nabla U_h` to every
 equation, with a viscosity :math:`\nu_e` per element chosen by
 :attr:`~rans_warp.discretization.euler.EulerSettings.sc_method`:
-``"yzbeta"`` (default, below) or ``"larsson"``
-(:ref:`sec-larsson-sensor`, for viscous flows).
+``"yzbeta"`` (default, below), ``"larsson"``
+(:ref:`sec-larsson-sensor`, for viscous flows) or ``"pressure"``
+(:ref:`sec-pressure-sensor`, which diffuses :math:`\rho h_t` instead of
+:math:`\rho E`).
 
 The YZ\ :math:`\beta` discontinuity-capturing viscosity of :cite:t:`tezduyar2006`
 adds an isotropic diffusion that scales with the local strong residual:
@@ -288,6 +290,50 @@ same viscosity to the gradient of its unknowns
 :math:`(\rho, \mathbf u, T, \tilde\nu)`; here it acts on the conservative
 gradient, like YZ\ :math:`\beta`, so that both options share one term and
 its linearization.
+
+.. _sec-pressure-sensor:
+
+Pressure switch (Ahrabi and Mavriplis)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``sc_method = "pressure"`` follows section 3.2 of :cite:t:`ahrabi2020`:
+
+.. math::
+
+   \nu_e = C\,\psi(\epsilon_s;\ x_s,\ x_e)\,(|\mathbf u| + c)\,h_e, \qquad
+   \epsilon_s = \begin{cases}
+      \dfrac{\Delta p_s}{\Delta p_s + \kappa_s\,p_\infty} & \Delta p_s > 0 \\
+      0 & \text{otherwise}
+   \end{cases}, \qquad
+   \Delta p_s = h_e\,\frac{\mathbf u\cdot\nabla p}{|\mathbf u|},
+
+with :math:`h_e = (\sum_k |\nabla N_k|^2)^{-1/2}` (their eq. 32) and
+everything at the element centroid. The switch acts only on compressions
+along the streamline, so it is off in expansion fans. Unlike a switch on
+the pressure gradient alone, it stays small where a smooth compression
+changes the pressure by little across one cell. The term diffuses
+:math:`\tilde Q = (\rho, \rho\mathbf u, \rho h_t, \rho\tilde\nu)`,
+
+.. math::
+
+   \nu_e \int \nabla\phi_i \cdot \nabla\tilde Q_h\, d\Omega, \qquad
+   \nabla\tilde Q_h = \Big(I + e_4 \otimes \frac{\partial p}{\partial U}\Big)\nabla U_h,
+
+so total enthalpy rather than total energy is diffused across the shock, as
+the Rankine-Hugoniot relations require of a steady shock.
+
+Three details are not given in the paper and are our choices:
+
+* the unit streamline vector :math:`\mathbf u/|\mathbf u|` in
+  :math:`\Delta p_s`, so that :math:`\epsilon_s` is dimensionless (the
+  paper writes :math:`(u_i\partial_i p)h^e/((u_i\partial_i p)h^e + \kappa_s p_c)`);
+* :math:`p_c = p_\infty`;
+* the defaults :math:`\kappa_s = 0.5` (``sc_pressure_kappa``; the paper gives
+  0.1 for strong to 1 for weak shocks) and
+  :math:`(x_s, x_e) = (0.05, 0.2)` (``sc_pressure_ramp``).
+
+:math:`\nu_e` is frozen in the Jacobian. The :math:`\rho h_t` form is
+linearized exactly, including the derivative of :math:`\partial p/\partial U`.
 
 Linearization
 -------------

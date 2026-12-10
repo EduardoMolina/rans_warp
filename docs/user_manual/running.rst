@@ -75,6 +75,7 @@ optional.
    [mesh]
    file = "mesh_ONERAM6_inv_ffd.su2"   # CGNS (.cgns), SU2 (.su2) or VTK
    fix = true                          # repair cell orientation, orient boundary faces
+   reorder = "rcm"                     # optional node renumbering ("none" by default)
 
    [flow]
    equations = "euler"
@@ -184,6 +185,11 @@ Sections
    (``"sutherland"``, the default, or ``"constant"``),
    ``reference_temperature`` (:math:`T_\infty`, 288.15 K) and
    ``sutherland_temperature`` (110.4 K). RANS runs need the same keys.
+``[mesh] reorder``
+   ``"rcm"`` renumbers the nodes by reverse Cuthill-McKee before the run.
+   ILU(0) depends on the node order, and grid files are often numbered plane
+   by plane, which puts strongly coupled neighbors far apart. The output
+   files use the new numbering.
 ``[turbulence]``
    RANS runs only (:class:`~rans_warp.physics.sa_neg.SAModel`): ``model``
    (``"sa-neg"``), ``chi_inf`` (free-stream :math:`\tilde\nu/\nu`, default 3),
@@ -215,9 +221,12 @@ Sections
    rest).
 ``[discretization]``
    Any field of :class:`~rans_warp.discretization.euler.EulerSettings`:
-   ``shock_capturing``, ``sc_method`` (``"yzbeta"``, default, or
+   ``shock_capturing``, ``sc_method`` (``"yzbeta"``, default,
    ``"larsson"``, the dilatation-vorticity sensor that stays off in boundary
-   layers), ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
+   layers, or ``"pressure"``, the streamline pressure switch of Ahrabi and
+   Mavriplis (2020), which acts on compressions only and diffuses total
+   enthalpy; tune it with ``sc_pressure_kappa``, default 0.5, and
+   ``sc_pressure_ramp``, default ``[0.05, 0.2]``), ``sc_coefficient`` (:math:`C`), ``sc_beta`` (1, 2,
    or omitted for the average), ``sc_smoothing`` (regularization
    :math:`\kappa` of the :math:`\beta = 1` term, default 0.01; 0 for the
    original term), ``entropy_fix``, ``degree``, and for viscous runs
@@ -294,6 +303,29 @@ Sections
       * - ``jfnk``, ``jfnk_below``
         - true, 1e-3
         - Switch to Jacobian-free Newton below this relative residual.
+          ``inf`` uses JFNK from the first step (the exact action of the full
+          residual, with the assembled matrix only in the preconditioner).
+      * - ``controller``
+        - ``"ser"``
+        - ``"ahrabi"``: the PTC controller of Ahrabi and Mavriplis (2020),
+          see :ref:`sec-ptc-ahrabi`. Cubic line search on the
+          pseudo-transient residual, CFL multiplied by ``cfl_beta`` (1.5)
+          after a full step, held after a partial one, divided by
+          ``cfl_beta``\ :sup:`3` with the step rejected when the relaxation
+          is below ``omega_min`` (0.1) or the linear residual above
+          ``linear_accept_tol`` (0.5). ``max_change`` then bounds the
+          relative change of density and temperature. Start it at
+          ``cfl_initial = 1`` and give GMRES enough vectors without restarts
+          (``linear_restart = linear_maxiter``, 50–100).
+      * - ``cfl_cap``
+        - ``inf``
+        - Dual CFL: the preconditioner is built with the pseudo-time term at
+          :math:`\min(\sigma, \text{cfl\_cap})` (500–1000 in the paper).
+      * - ``irs_coefficient``
+        - 0
+        - Implicit residual smoothing :math:`c` (1–10): an artificial
+          transient diffusion in the Jacobian and the pseudo-transient
+          residual only; the steady solution does not change.
       * - ``turbulence_scale``
         - 1
         - RANS: scale :math:`C` of the turbulence unknown; its residual counts
@@ -307,7 +339,10 @@ Sections
           Gauss-Seidel; ``line_aspect`` sets the anisotropy that starts a
           line, default 4, ``line_sweeps`` the symmetric sweeps, default 1),
           ``"line"`` (line Jacobi), ``"block_jacobi_direct"`` (the M3
-          default), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
+          default), ``"ilub"`` (``ilub_sweeps`` damped Richardson
+          iterations, default 20, with relaxation ``ilub_relaxation``, 0.4, on
+          the ILU(0) of the dual-CFL matrix: the ILUB preconditioner of Ahrabi
+          and Mavriplis with a single block), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
 

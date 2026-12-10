@@ -196,5 +196,38 @@ against two per level for ILU(0) (about 600 on the ONERA M6 grid). They are
 expected to matter on GPUs and with the stronger wall-normal coupling of
 the viscous terms; their value will be measured again in M5/M6.
 
+.. _sec-ilub:
+
+Block-ILU smoothing with a dual-CFL matrix (ILUB)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+ILU(0) is normally applied once per Krylov vector. Iterating it is cheap
+(no new factorization) but becomes unstable at large CFL numbers, where the
+matrix is far from diagonally dominant. :cite:t:`ahrabi2020` stabilize the
+iteration with a second matrix :math:`P` for the factorization, the same
+Jacobian with the pseudo-time term at a capped CFL number:
+
+.. math::
+
+   P = J + \frac{V}{\min(\sigma, \sigma_{cap})\,\Delta t} M, \qquad
+   x^0 = 0, \quad
+   x^{k+1} = x^k + \omega_L\,(L_P U_P)^{-1}(v - A x^k), \quad k < n,
+
+where :math:`A` is the system matrix at the real CFL number :math:`\sigma`
+(their Algorithm 4). Typical values are :math:`n = 20`,
+:math:`\omega_L = 0.4` and :math:`\sigma_{cap}` = 500–1000. The result is a
+preconditioner that changes from one application to the next (it stops early
+on divergence), hence flexible GMRES. With :math:`n = 1` and
+:math:`\omega_L = 1` it is one application of ILU(0) of :math:`P`.
+
+The paper factors blocks of 1500–2000 nodes (from a partition that does not
+cut the implicit lines) and ignores the couplings between blocks in the
+factorization, which makes the method parallel. Here a single block is used:
+the whole matrix with the level-scheduled ILU(0) (``preconditioner =
+"ilub"``, :class:`~rans_warp.linalg.precond.ilub.BlockILUSmoother`). The
+multi-block version is the GPU step. The dual-CFL matrix
+(:attr:`~rans_warp.solver.ptc.PTCSettings.cfl_cap`) can also be used with a
+single ILU(0) application.
+
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).

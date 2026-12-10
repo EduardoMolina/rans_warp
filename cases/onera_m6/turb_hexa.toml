@@ -1,0 +1,82 @@
+# Turbulent ONERA M6 wing, steady RANS, for comparison with SU2's Newton-Krylov test case
+# TestCases/rans/oneram6/turb_ONERAM6_nk.cfg (same grid, same flow conditions):
+# M 0.8395, alpha 3.06 deg, Re 11.72e6 on 0.64607 m (mean aerodynamic chord), T 288.15 K,
+# Sutherland (110.4 K), Pr 0.72, Pr_t 0.9, adiabatic wall, nu_tilde_inf = 3 nu_inf (SU2 NU_FACTOR).
+# Grid: mesh_ONERAM6_turb_hexa_43008.su2 (43,008 hexahedra, 46,417 nodes, metres), from the SU2
+# TestCases repository (rans/oneram6).
+# SU2 differences that remain: cell-vertex finite volumes (Roe, MUSCL, van Albada) against SUPG;
+# standard SA without ft2 (SU2 "SA") against SA-neg (same solution where nu_tilde >= 0).
+# SU2 regression values after 20 NK iterations (not converged): CL 0.221522, CD 0.049358.
+# Status (2026-12-10): converged to 1e-10 in 61 steps (residual 1.13e-2 -> 5.3e-14) with the
+# controller of Ahrabi and Mavriplis (2020), the ILUB preconditioner with a dual-CFL matrix
+# (CFL cap 1000), JFNK from the first step, RCM ordering and their pressure shock switch;
+# CL 0.271668, CD 0.0182939. Without shock capturing: 72 steps, CL 0.270272, CD 0.0178045 (the
+# update limiter holds the CFL number at 195 for 25 steps at the outboard shock). SER with one
+# ILU(0) application per Krylov vector reached a 2.5e-4 drop in 100 steps with RCM (2.8e-4 in 77
+# without), GMRES-limited above CFL ~1000; SER with the pressure switch stalls at CFL 2-5.
+# Without the reconstructed viscous strong residual: with it the tip cap fails within 3
+# steps (one-ring centroid patches of the C-H tip cap amplify the recovered flux 500-1400 times).
+# Run:  rans-warp run cases/onera_m6/turb_hexa.toml [--device cuda:0]
+
+[mesh]
+file = "mesh_ONERAM6_turb_hexa_43008.su2"
+reorder = "rcm"                        # ILU(0) needs it on this grid
+
+[flow]
+equations = "rans"
+mach = 0.8395
+alpha = 3.06
+reynolds = 18140448.554800563          # 11.72e6 per 0.64607 m
+reference_temperature = 288.15
+sutherland_temperature = 110.4
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0                          # SU2 FREESTREAM_NU_FACTOR default
+prandtl_turbulent = 0.9
+ft2 = false                            # SU2 "SA" has no ft2 unless SA_OPTIONS = WITHFT2
+
+[boundaries]
+WING = "no_slip_adiabatic"             # MARKER_HEATFLUX = (WING, 0.0)
+FARFIELD = "farfield"
+SYMMETRY = "slip_wall"
+
+[reference]
+area = 0.75954                         # SU2 REF_AREA = 0: wing area projected on z (positive normals)
+length = 0.64607
+moment_center = [0.25, 0.0, 0.0]
+
+[discretization]
+variables = "primitive"
+shock_capturing = true
+sc_method = "pressure"                 # Ahrabi-Mavriplis switch, rho h_t dissipation
+sc_pressure_kappa = 0.5                # untuned (paper: 0.1 strong to 1.0 weak shocks)
+sc_pressure_ramp = [0.05, 0.2]         # untuned
+viscous_strong_residual = false        # true stalls at the tip cap (see Status above)
+
+[solver]                               # Ahrabi and Mavriplis (2020), see the theory manual
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+omega_min = 0.1
+max_change = 0.2                       # theta: relative change of density and temperature
+linear_tol = 1e-3
+linear_restart = 100                   # no restarts
+linear_maxiter = 100
+preconditioner = "ilub"                # 20 Richardson sweeps on ILU(0) of the dual-CFL matrix
+cfl_cap = 1000.0
+ilub_sweeps = 20
+ilub_relaxation = 0.4
+jfnk_below = inf                       # exact Jacobian action from the first step
+max_iterations = 150
+rel_tol = 1e-10
+turbulence_scale = 1000.0
+
+[output]
+directory = "output"
+name = "onera_m6_turb_hexa"
+force_interval = 1
+
+[runtime]
+device = "cpu"

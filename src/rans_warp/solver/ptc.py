@@ -52,6 +52,25 @@ can be non-smooth, e.g. the shock-capturing viscosity, so a finite-difference
 Newton direction is not always a descent direction), the step is retried
 with the assembled Jacobian before the CFL number is cut.
 
+**Controller** ``"ahrabi"`` (:attr:`PTCSettings.controller`) replaces the
+rules above by the PTC controller of :cite:t:`ahrabi2020`: the relative
+changes of density and temperature are bounded by ``max_change``, which gives
+:math:`\\omega_{\\rho T}`; the pseudo-transient residual is evaluated at
+:math:`\\omega = 0, \\tfrac14, \\tfrac12, 1` times :math:`\\omega_{\\rho T}`, and
+the minimum of the cubic through the four norms gives :math:`\\omega_{opt}`;
+the CFL number is multiplied by :math:`\\beta` when :math:`\\omega_{opt} = 1`,
+held when :math:`\\omega_{min} \\le \\omega_{opt} < 1`, and divided by
+:math:`\\beta^3` (with the step rejected) when :math:`\\omega_{opt} < \\omega_{min}`
+or the linear residual is above ``linear_accept_tol`` times the right-hand side
+(:func:`next_cfl_ahrabi`).
+
+**Dual CFL** (:attr:`PTCSettings.cfl_cap`): the preconditioner is built from
+the Jacobian with the pseudo-time term at :math:`\\min(\\sigma, \\sigma_{cap})`
+instead of :math:`\\sigma`; the Krylov solver still solves the system at
+:math:`\\sigma`. With ``preconditioner = "ilub"`` the preconditioner is a fixed
+number of damped Richardson iterations on that factorization
+(:mod:`rans_warp.linalg.precond.ilub`).
+
 The discretization must provide ``coefficients(U)``, ``residual(U, coeffs,
 out)``, ``jacobian(U, coeffs, out)``, ``nodal_time_scale(coeffs)``,
 ``volumes``, ``pattern`` and ``device`` (see
@@ -88,13 +107,18 @@ import warp as wp
 from warp.optim.linear import LinearOperator
 from warp.utils import array_inner
 
+from rans_warp.discretization.smoothing import ResidualSmoothing
 from rans_warp.linalg.krylov import KrylovResult, solve_gmres
 from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
 from rans_warp.linalg.precond import Preconditioner
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.types import mat66d, vec6d
 
-__all__ = ["PTCResult", "PTCSettings", "PTCStep", "next_cfl", "solve_ptc"]
+__all__ = ["CONTROLLERS", "PTCResult", "PTCSettings", "PTCStep", "cubic_minimum", "next_cfl", "next_cfl_ahrabi",
+           "solve_ptc"]
+
+#: Accepted values of :attr:`PTCSettings.controller`.
+CONTROLLERS = ("ser", "ahrabi")
 
 
 @dataclass(frozen=True)
@@ -168,6 +192,33 @@ class PTCSettings:
         Scale :math:`C` of the turbulence unknown, :math:`\\tilde\\nu = C\\eta`;
         the turbulence residual counts :math:`1/C` times in every norm
         (FUN3D uses 100 to 1000 for RANS). ``1`` leaves the system unscaled.
+    controller : {"ser", "ahrabi"}
+        CFL and line-search rules: SER with the options above, or the controller
+        of :cite:t:`ahrabi2020` (cubic line search on the pseudo-transient
+        residual, :func:`next_cfl_ahrabi`). With ``"ahrabi"``, ``max_change``
+        bounds the relative change of density and temperature (in both
+        directions), and ``ls_growth``, ``max_backtracks``, ``line_search_residual``,
+        the SER options and ``cfl_cut``/``cfl_linear_cut`` are not used.
+    cfl_beta : float
+        CFL factor :math:`\\beta` of the ``"ahrabi"`` controller (the paper gives no value).
+    omega_min : float
+        Smallest :math:`\\omega_{opt}` accepted by the ``"ahrabi"`` controller.
+    linear_accept_tol : float
+        ``"ahrabi"``: a linear solve whose relative residual is above this value
+        (``tol_a``) rejects the step; between ``linear_tol`` and this value the
+        step is taken.
+    cfl_cap : float
+        Dual CFL: the preconditioner is built with the pseudo-time term at
+        :math:`\\min(\\sigma, \\sigma_{cap})` (``inf``: at :math:`\\sigma`).
+    ilub_sweeps : int
+        Richardson iterations per application of ``"ilub"``.
+    ilub_relaxation : float
+        Richardson damping :math:`\\omega_L` of ``"ilub"``.
+    irs_coefficient : float
+        Implicit residual smoothing :math:`c` (:mod:`rans_warp.discretization.smoothing`;
+        :cite:t:`ahrabi2020` use 1 to 10); 0 disables it. It enters the Jacobian, the
+        preconditioner matrix, the pseudo-transient residual of the line search and
+        the JFNK products, never the steady residual.
     verbose : bool
         Print one line per step.
     """
@@ -200,6 +251,14 @@ class PTCSettings:
     jfnk: bool = True
     jfnk_below: float = 1.0e-3
     turbulence_scale: float = 1.0
+    controller: str = "ser"
+    cfl_beta: float = 1.5
+    omega_min: float = 0.1
+    linear_accept_tol: float = 0.5
+    cfl_cap: float = math.inf
+    ilub_sweeps: int = 20
+    ilub_relaxation: float = 0.4
+    irs_coefficient: float = 0.0
     verbose: bool = False
 
     def __post_init__(self):
@@ -211,6 +270,18 @@ class PTCSettings:
             raise ValueError(f"line_search_residual must be 'steady' or 'unsteady', got {self.line_search_residual!r}")
         if not 0.0 <= self.cfl_omega_keep <= 1.0:
             raise ValueError("cfl_omega_keep must be in [0, 1]")
+        if self.controller not in CONTROLLERS:
+            raise ValueError(f"controller must be one of {CONTROLLERS}, got {self.controller!r}")
+        if not self.cfl_beta > 1.0:
+            raise ValueError("cfl_beta must be above 1")
+        if not 0.0 < self.omega_min <= 1.0:
+            raise ValueError("omega_min must be in (0, 1]")
+        if not self.linear_accept_tol > 0.0:
+            raise ValueError("linear_accept_tol must be positive")
+        if not self.cfl_cap > 0.0:
+            raise ValueError("cfl_cap must be positive")
+        if not self.irs_coefficient >= 0.0:
+            raise ValueError("irs_coefficient must be non-negative")
 
 
 @dataclass
@@ -234,6 +305,13 @@ class PTCStep:
     operator : str
         Krylov operator of the last attempt: ``"jfnk"`` or ``"assembled"``
         (a JFNK step that failed is retried with the assembled Jacobian).
+    limit : float
+        Relaxation bound of the update limiter (:math:`\\omega_{\\rho T}` with the
+        ``"ahrabi"`` controller); 0 if the linear solve was rejected.
+    limit_node : int
+        ``"ahrabi"``: node that sets :math:`\\omega_{\\rho T}` when it is below 1 (-1 otherwise).
+    limit_variable : str
+        ``"rho"`` or ``"T"``: the variable whose change sets the bound at ``limit_node``.
     extra : dict of str to float
         Values recorded by the ``callback`` of :func:`solve_ptc` (e.g. force coefficients).
     """
@@ -245,6 +323,9 @@ class PTCStep:
     linear: KrylovResult
     seconds: float
     operator: str = "assembled"
+    limit: float = 1.0
+    limit_node: int = -1
+    limit_variable: str = ""
     extra: dict = field(default_factory=dict)
 
 
@@ -341,6 +422,39 @@ def _pressure(U: vec6d) -> wp.float64:
     return GAMMA1 * (U[4] - wp.float64(0.5) * wp.dot(m, m) / U[0])
 
 
+@wp.func
+def _cap(w: wp.float64, frac: wp.float64, rel: wp.float64) -> wp.float64:
+    """Largest relaxation (at most ``w``) with ``|omega rel| <= frac``."""
+    if wp.abs(rel) * w > frac:
+        return frac / wp.abs(rel)
+    return w
+
+
+@wp.kernel
+def _limit_rho_t_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), frac: wp.float64, vs: int,
+                        omega: wp.array(dtype=wp.float64), which: wp.array(dtype=wp.int32)):
+    """Per-node bound of the relative change of density and temperature (both signs), as in Ahrabi and Mavriplis.
+
+    ``which`` is 1 where the temperature sets the bound, 0 otherwise."""
+    i = wp.tid()
+    u = U[i]
+    d = dU[i]
+    rho_rel = wp.float64(0.0)
+    t_rel = wp.float64(0.0)
+    if vs != 0:  # (p, u, T): rho = p / (R T), so drho/rho = dp/p - dT/T
+        t_rel = d[4] / u[4]
+        rho_rel = d[0] / u[0] - t_rel
+    else:  # conservative: T ~ p / rho, linearized pressure change
+        rho_rel = d[0] / u[0]
+        vel = wp.vec3d(u[1], u[2], u[3]) / u[0]
+        dp = GAMMA1 * (d[4] - wp.dot(vel, wp.vec3d(d[1], d[2], d[3])) + wp.float64(0.5) * wp.dot(vel, vel) * d[0])
+        t_rel = dp / _pressure(u) - rho_rel
+    w = _cap(wp.float64(1.0), frac, rho_rel)
+    wt = _cap(w, frac, t_rel)
+    omega[i] = wt
+    which[i] = wp.where(wt < w, 1, 0)
+
+
 @wp.kernel
 def _limit_kernel(U: wp.array(dtype=vec6d), dU: wp.array(dtype=vec6d), frac: wp.float64, vs: int,
                   omega: wp.array(dtype=wp.float64)):
@@ -402,8 +516,14 @@ def _similarity_scale_kernel(values: wp.array(dtype=mat66d), d: vec6d):
     values[k] = B
 
 
-def _add_pseudo_time(disc, dts: wp.array, cfl: float, mask, Tm, x: wp.array, out: wp.array, n: int, dev) -> None:
-    """:math:`out \\mathrel{+}= V/(\\sigma\\Delta t)\\,M x` (masked; :math:`M = I` with conservative unknowns)."""
+def _add_pseudo_time(disc, dts: wp.array, cfl: float, mask, Tm, x: wp.array, out: wp.array, n: int, dev,
+                     irs=None) -> None:
+    """:math:`out \\mathrel{+}= V/(\\sigma\\Delta t)\\,M x` (masked; :math:`M = I` with conservative unknowns).
+
+    ``irs = (ResidualSmoothing, cell time scales)`` adds the smoothing term as well.
+    """
+    if irs is not None:
+        irs[0].apply(x, irs[1], cfl, out, mask, Tm)
     if Tm is not None:
         wp.launch(_pseudo_time_mv_matrix_kernel, dim=n,
                   inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm, x], outputs=[out], device=dev)
@@ -413,6 +533,19 @@ def _add_pseudo_time(disc, dts: wp.array, cfl: float, mask, Tm, x: wp.array, out
     else:
         wp.launch(_pseudo_time_mv_masked_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, x],
                   outputs=[out], device=dev)
+
+
+def _add_pseudo_time_matrix(disc, diag, dts: wp.array, cfl: float, mask, Tm, A, n: int, dev) -> None:
+    """:math:`A \\mathrel{+}= V/(\\sigma\\Delta t)\\,M` on the diagonal blocks (masked)."""
+    if Tm is not None:
+        wp.launch(_add_pseudo_time_matrix_kernel, dim=n,
+                  inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm], outputs=[A.values], device=dev)
+    elif mask is None:
+        wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
+                  outputs=[A.values], device=dev)
+    else:  # no pseudo-time term in equations replaced by strong boundary conditions
+        wp.launch(_add_pseudo_time_masked_kernel, dim=n,
+                  inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask], outputs=[A.values], device=dev)
 
 
 def _norm(R: wp.array) -> float:
@@ -488,6 +621,80 @@ def next_cfl(settings: PTCSettings, cfl: float, r_old: float, r_new: float | Non
     return min(max(cfl * factor, st.cfl_min), st.cfl_max)
 
 
+def next_cfl_ahrabi(settings: PTCSettings, cfl: float, omega: float | None) -> float:
+    """CFL number for the next step with the controller of :cite:t:`ahrabi2020` (their eq. 45).
+
+    .. math::
+
+       \\sigma_{n+1} = \\begin{cases}
+         \\beta\\,\\sigma_n & \\omega_{opt} = 1 \\\\
+         \\sigma_n & \\omega_{min} \\le \\omega_{opt} < 1 \\\\
+         \\sigma_n / \\beta^3 & \\omega_{opt} < \\omega_{min} \\text{ or rejected linear solve}
+       \\end{cases}
+
+    Parameters
+    ----------
+    settings : PTCSettings
+        Solver controls (``cfl_beta``, ``omega_min``, CFL bounds).
+    cfl : float
+        CFL number of the step just taken.
+    omega : float or None
+        :math:`\\omega_{opt}` of the step; ``None`` when the linear solve was rejected.
+
+    Returns
+    -------
+    float
+        The new CFL number, clipped to ``[cfl_min, cfl_max]``.
+    """
+    st = settings
+    if omega is None or omega < st.omega_min:
+        factor = st.cfl_beta ** -3
+    elif omega >= 1.0 - 1.0e-12:
+        factor = st.cfl_beta
+    else:
+        factor = 1.0
+    return min(max(cfl * factor, st.cfl_min), st.cfl_max)
+
+
+def cubic_minimum(omegas, values) -> float:
+    """Minimizer on :math:`[\\omega_0, \\omega_3]` of the cubic through four points.
+
+    Non-finite values (inadmissible or diverged trial states) disable the fit:
+    the best finite sample is returned instead. When the last sample is the
+    smallest, it is returned as well: the cubic through monotonically
+    decreasing norms can dip below the last one just inside the interval
+    (e.g. 4, 3, 2, 1 at 0, 0.25, 0.5, 1 has its minimum at 0.97), which would
+    hold the CFL number after what is in effect a full step.
+
+    Parameters
+    ----------
+    omegas : sequence of float
+        Four increasing relaxations (here :math:`0, \\tfrac14, \\tfrac12, 1` times
+        :math:`\\omega_{\\rho T}`).
+    values : sequence of float
+        Residual norms at these relaxations.
+
+    Returns
+    -------
+    float
+        :math:`\\omega_{opt}`.
+    """
+    w = np.asarray(omegas, dtype=float)
+    f = np.asarray(values, dtype=float)
+    finite = np.isfinite(f)
+    if not finite.all():
+        return float(w[finite][np.argmin(f[finite])]) if finite.any() else 0.0
+    if np.argmin(f) == len(f) - 1:
+        return float(w[-1])
+    c = np.polyfit(w, f, 3)
+    cand = [w[0], w[-1]]
+    for root in np.roots(np.polyder(c)):
+        if abs(root.imag) < 1e-12 and w[0] < root.real < w[-1]:
+            cand.append(root.real)
+    cand = np.asarray(cand)
+    return float(cand[np.argmin(np.polyval(c, cand))])
+
+
 def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=None) -> PTCResult:
     """Drive the steady residual of a discretization to zero with PTC Newton-Krylov.
 
@@ -519,18 +726,22 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     dU = wp.zeros_like(U)
     omega_arr = wp.empty(1, dtype=wp.float64, device=dev)
     bad = wp.empty(1, dtype=wp.int32, device=dev)
-    unsteady = st.line_search_residual == "unsteady"
+    ahrabi = st.controller == "ahrabi"
+    unsteady = ahrabi or st.line_search_residual == "unsteady"
     Pt = wp.empty_like(U) if unsteady else None  # pseudo-time term of the update, V/(sigma dt) M dU
     Rs = wp.empty_like(U) if unsteady else None  # pseudo-transient residual of a trial step
     diag = disc.pattern.diagonal_blocks()
     A = disc.pattern.make_matrix(mat66d)
+    P = disc.pattern.make_matrix(mat66d) if math.isfinite(st.cfl_cap) else None  # dual-CFL matrix
     mask = getattr(disc, "pseudo_time_mask", None)
     vs = _variable_set(disc)
     if vs and mask is None:
         mask = wp.array(np.ones((n, 6)), dtype=vec6d, device=dev)
+    smoothing = ResidualSmoothing(disc, st.irs_coefficient) if st.irs_coefficient > 0.0 else None
     precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps,
                              coords=disc.mesh.coords if st.preconditioner.startswith("line") else None,
-                             line_aspect=st.line_aspect, line_sweeps=st.line_sweeps)
+                             line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
+                             ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation)
 
     scaling = _Scaling(st.turbulence_scale, n, dev)
     coeffs = disc.coefficients(U)
@@ -540,7 +751,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     target = max(st.rel_tol * r, st.abs_tol)
     cfl = st.cfl_initial
     if st.verbose:
-        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin res':>9}")
+        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9}")
         print(f"{0:5d} {r:12.4e}")
 
     for it in range(1, st.max_iterations + 1):
@@ -551,66 +762,91 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         dts = disc.nodal_time_scale(coeffs)
         Tm = disc.time_matrix(U) if vs else None
         disc.jacobian(U, coeffs, out=A)
-        if Tm is not None:
-            wp.launch(_add_pseudo_time_matrix_kernel, dim=n,
-                      inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm], outputs=[A.values],
-                      device=dev)
-        elif mask is None:
-            wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
-                      outputs=[A.values], device=dev)
-        else:  # no pseudo-time term in equations replaced by strong boundary conditions
-            wp.launch(_add_pseudo_time_masked_kernel, dim=n,
-                      inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask], outputs=[A.values], device=dev)
+        dual = P is not None and cfl > st.cfl_cap
+        if dual:
+            wp.copy(P.values, A.values)
+            _add_pseudo_time_matrix(disc, diag, dts, st.cfl_cap, mask, Tm, P, n, dev)
+            if smoothing is not None:
+                smoothing.add_matrix(P, coeffs.dt, st.cfl_cap, mask, Tm)
+            scaling.matrix(P)
+        _add_pseudo_time_matrix(disc, diag, dts, cfl, mask, Tm, A, n, dev)
+        irs = None
+        if smoothing is not None:
+            smoothing.add_matrix(A, coeffs.dt, cfl, mask, Tm)
+            irs = (smoothing, coeffs.dt)
         scaling.matrix(A)
         wp.launch(_scaled_sum_kernel, dim=n, inputs=[R, R, wp.float64(-1.0), wp.float64(0.0)], outputs=[rhs],
                   device=dev)
         if scaling.active:
             scaling.apply(rhs, scaling.w, rhs)
         dU.zero_()
-        M = precond.update(A)
+        M = precond.update(A, P if dual else None)
+        bnorm = _norm(rhs)
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
         accepted = False
+        lin_ok = False
+        limit = 0.0
+        limit_info = (-1, "")
         for attempt in ("jfnk", "assembled"):
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
-                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev, mask, Tm, scaling)
+                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev, mask, Tm, scaling, irs)
                 dU.zero_()
                 _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
-                if not lin.converged:  # e.g. non-smooth coefficients: fall back to the assembled Jacobian
-                    continue
             else:
                 dU.zero_()
                 _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
+            lin_ok = lin.converged or (ahrabi and lin.residual <= st.linear_accept_tol * bnorm)
+            if not lin_ok and (attempt == "jfnk" or ahrabi):
+                # JFNK: e.g. non-smooth coefficients, fall back to the assembled Jacobian;
+                # ahrabi: a linear residual above tol_a rejects the step
+                continue
             if scaling.active:  # back to the unscaled unknowns: dU = D dU_hat
                 scaling.apply(dU, scaling.d, dU)
             if unsteady:
                 Pt.zero_()
-                _add_pseudo_time(disc, dts, cfl, mask, Tm, dU, Pt, n, dev)
-            accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs,
-                                                         scaling.norm, Pt, Rs)
+                _add_pseudo_time(disc, dts, cfl, mask, Tm, dU, Pt, n, dev, irs)
+            if ahrabi:
+                accepted, omega, rt, coeffs_t, limit, limit_info = _cubic_line_search(
+                    disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs, scaling.norm, Pt, Rs)
+            else:
+                accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev,
+                                                             vs, scaling.norm, Pt, Rs)
             if accepted:
                 break
             # a rejected JFNK step is retried with the assembled Jacobian before the CFL number is cut
 
         if accepted:
-            new_cfl = next_cfl(st, cfl, r, rt, omega, lin.converged, result.initial_residual)
+            if ahrabi:
+                new_cfl = next_cfl_ahrabi(st, cfl, omega)
+            else:
+                new_cfl = next_cfl(st, cfl, r, rt, omega, lin.converged, result.initial_residual)
             U, Ut = Ut, U
             R, Rt = Rt, R
             coeffs, r = coeffs_t, rt
         else:
             omega = 0.0
-            new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
-        step = PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt)
+            if ahrabi:
+                new_cfl = next_cfl_ahrabi(st, cfl, None)
+            else:
+                new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
+        step = PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt,
+                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info)
         if callback is not None:
             step.extra = dict(callback(it, U) or {})
         result.history.append(step)
         if st.verbose:
             extra = "".join(f"  {k} {v:.6g}" for k, v in step.extra.items())
-            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f} {lin.iterations:7d} {lin.residual:9.2e}"
-                  f"{'  jfnk' if attempt == 'jfnk' else ''}{extra}", flush=True)
+            lim = f" ({limit:.3f})" if ahrabi and limit < 1.0 else ""
+            if ahrabi and limit_info[0] >= 0:
+                x = disc.mesh.coords[limit_info[0]]
+                extra += f"  [{limit_info[1]} @ {limit_info[0]} ({x[0]:.4g}, {x[1]:.4g}, {x[2]:.4g})]"
+            rel = lin.residual / bnorm if bnorm > 0 else 0.0
+            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e}"
+                  f"{'  jfnk' if attempt == 'jfnk' else ''}{'  dual' if dual else ''}{extra}", flush=True)
         if not accepted and cfl <= st.cfl_min:
             break
         cfl = new_cfl
@@ -655,8 +891,70 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
     return False, 0.0, None, None
 
 
+def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int,
+                       norm, Pt, Rs):
+    """Line search of :cite:t:`ahrabi2020`; return (accepted, omega_opt, steady residual norm, coefficients, limit,
+    (limiting node, limiting variable)).
+
+    The pseudo-transient residual :math:`R(U + \\omega\\Delta U) + \\omega P_t` is evaluated at
+    :math:`\\omega = \\tfrac14, \\tfrac12, 1` times the limiter bound :math:`\\omega_{\\rho T}` (at
+    :math:`\\omega = 0` it is the steady residual ``r``); :func:`cubic_minimum` gives
+    :math:`\\omega_{opt}`. If it is not a sampled point it is evaluated, and the best sampled
+    point replaces it when its residual is larger. The step is accepted if
+    :math:`\\omega_{opt} \\ge \\omega_{min}`; ``Ut``, ``Rt`` then hold the new state and residual.
+    """
+    wnode = wp.empty(n, dtype=wp.float64, device=dev)
+    which = wp.empty(n, dtype=wp.int32, device=dev)
+    wp.launch(_limit_rho_t_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[wnode, which],
+              device=dev)
+    wn = wnode.numpy()
+    k = int(np.argmin(wn))
+    limit = min(float(wn[k]), 1.0)
+    info = (k, "T" if int(which.numpy()[k]) else "rho") if limit < 1.0 else (-1, "")
+    if not limit > 0.0:
+        return False, 0.0, None, None, 0.0, info
+
+    def evaluate(w):
+        bad.zero_()
+        wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(w), vs], outputs=[Ut, bad], device=dev)
+        if int(bad.numpy()[0]) != 0:
+            return math.inf, None, None
+        coeffs_t = disc.coefficients(Ut)
+        disc.residual(Ut, coeffs_t, out=Rt)
+        rt = norm(Rt)
+        wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(w)], outputs=[Rs],
+                  device=dev)
+        rs = norm(Rs)
+        if not (math.isfinite(rt) and math.isfinite(rs)):
+            return math.inf, None, None
+        return rs, rt, coeffs_t
+
+    omegas = [0.0, 0.25 * limit, 0.5 * limit, limit]
+    values = [r]
+    last = None
+    for w in omegas[1:]:
+        last = evaluate(w)
+        values.append(last[0])
+    w_opt = cubic_minimum(omegas, values)
+    if w_opt < st.omega_min:
+        return False, w_opt, None, None, limit, info
+    if w_opt == omegas[3]:
+        rs, rt, coeffs_t = last
+    else:
+        rs, rt, coeffs_t = evaluate(w_opt)
+        best = int(np.argmin(values[1:])) + 1
+        if not rs <= values[best]:  # the cubic was a poor model: take the best sample
+            w_opt = omegas[best]
+            if w_opt < st.omega_min:
+                return False, w_opt, None, None, limit, info
+            rs, rt, coeffs_t = evaluate(w_opt)
+    if coeffs_t is None:
+        return False, 0.0, None, None, limit, info
+    return True, w_opt, rt, coeffs_t, limit, info
+
+
 def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev, mask=None,
-                   Tm=None, scaling: _Scaling | None = None) -> LinearOperator:
+                   Tm=None, scaling: _Scaling | None = None, irs=None) -> LinearOperator:
     """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,M v + (R(U + \\epsilon v) - R(U))/\\epsilon`,
     or :math:`D^{-1}(\\ldots)(Dv)` with a turbulence scaling."""
     Up = wp.empty_like(U)
@@ -678,7 +976,7 @@ def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n:
             disc.residual(Up, None, out=Rp)
             wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)],
                       outputs=[Jv], device=dev)
-        _add_pseudo_time(disc, dts, cfl, mask, Tm, x, Jv, n, dev)
+        _add_pseudo_time(disc, dts, cfl, mask, Tm, x, Jv, n, dev, irs)
         if xs is not None:
             scaling.apply(Jv, scaling.w, Jv)
         # beta = 0: y is not read (Krylov solvers pass uninitialized buffers, and 0 * nan = nan)

@@ -65,6 +65,7 @@ def test_parse_case(tmp_path):
     ({"mesh": {"file": "m.su2"}, "bogus": {}}, "Unknown section"),
     ({"flow": {}}, "needs a 'file'"),
     ({"mesh": {"file": "m.su2", "scale": 2}}, r"Unknown key\(s\) in \[mesh\]"),
+    ({"mesh": {"file": "m.su2", "reorder": "metis"}}, r"Invalid \[mesh\]"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "k-epsilon"}}, "Unsupported equations"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans"}}, "needs 'reynolds'"),
     ({"mesh": {"file": "m.su2"}, "turbulence": {"chi_inf": 3.0}}, r"\[turbulence\] needs equations"),
@@ -249,3 +250,17 @@ def test_rans_case(tmp_path):
     assert summary["equations"] == "rans" and summary["forces"]["CD"] > 0.0
     assert summary["forces"]["CD_viscous"] > 0.0  # skin friction drags the plate
     assert result.forces.CD == pytest.approx(summary["forces"]["CD"])
+
+
+def test_run_case_rcm_same_forces(tmp_path):
+    """RCM renumbering changes the node order only: same forces, same number of steps."""
+    path = _write_case(tmp_path)
+    base = run_case(load_case(path), verbose=False)
+    text = path.read_text().replace('file = "box.su2"', 'file = "box.su2"\nreorder = "rcm"')
+    path.write_text(text.replace('name = "box"', 'name = "box_rcm"'))
+    rcm = run_case(load_case(path), verbose=False)
+    assert rcm.solution.converged
+    assert not np.array_equal(rcm.mesh.coords, base.mesh.coords)
+    np.testing.assert_allclose(sorted(map(tuple, rcm.mesh.coords)), sorted(map(tuple, base.mesh.coords)))
+    for k, v in base.forces.as_dict().items():
+        assert abs(rcm.forces.as_dict()[k] - v) < 1e-8 * max(1.0, abs(v))

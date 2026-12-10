@@ -139,7 +139,7 @@ CGNS_BC_KINDS: dict[str, BCKind] = {
 (viscous walls become slip walls in inviscid runs)."""
 
 
-SC_METHODS = {"yzbeta": 0, "larsson": 1}
+SC_METHODS = {"yzbeta": 0, "larsson": 1, "pressure": 2}
 """Shock-capturing viscosities (:attr:`EulerSettings.sc_method`) and their kernel ids."""
 
 #: Larsson sensor: the switch :math:`\\psi` ramps from 0 to 1 between these values of :math:`\\xi`.
@@ -174,7 +174,13 @@ class EulerSettings:
         Viscosity :math:`\\nu_e`: the YZ\\ :math:`\\beta` discontinuity-capturing
         viscosity (default), or :math:`(|\\mathbf u| + c)\\,h_s\\,\\psi(\\xi)` with the
         Larsson dilatation-vorticity sensor :math:`\\xi` as in FUN3D's stabilized
-        finite elements (quiet in boundary layers).
+        finite elements (quiet in boundary layers), or ``"pressure"``: the
+        pressure switch of :cite:t:`ahrabi2020`, :math:`\\nu_e = C\\,\\psi(\\epsilon_s)\\,(|\\mathbf u| + c)\\,h_e`
+        with :math:`\\epsilon_s = \\Delta p_s / (\\Delta p_s + \\kappa_s p_\\infty)` for a compression
+        :math:`\\Delta p_s = h_e\\,\\hat{\\mathbf u}\\cdot\\nabla p > 0` along the streamline (0
+        otherwise), :math:`h_e = (\\sum_k |\\nabla N_k|^2)^{-1/2}`, and the term diffusing
+        :math:`(\\rho, \\rho\\mathbf u, \\rho h_t, \\rho\\tilde\\nu)` instead of :math:`U` (total
+        enthalpy instead of total energy).
     sc_coefficient : float
         Multiplier :math:`C` of the shock-capturing viscosity.
     sc_beta : int or None
@@ -184,6 +190,11 @@ class EulerSettings:
         variation of the state across the cell; much smaller variations get
         :math:`\\nu_2/\\kappa` instead of the non-smooth ratio
         :math:`\\nu_2/d`. ``0`` restores the original term.
+    sc_pressure_kappa : float
+        :math:`\\kappa_s` of the ``"pressure"`` switch (0.1 for strong shocks to 1 for weak ones).
+    sc_pressure_ramp : tuple of float
+        :math:`(x_s, x_e)`: the ``"pressure"`` switch ramps smoothly from 0 to 1 between these
+        values of :math:`\\epsilon_s`.
     entropy_fix : float
         Harten entropy-fix fraction of the speed of sound used in :math:`\\tau`.
     degree : int
@@ -203,6 +214,8 @@ class EulerSettings:
     sc_coefficient: float = 1.0
     sc_beta: int | None = None
     sc_smoothing: float = 0.01
+    sc_pressure_kappa: float = 0.5
+    sc_pressure_ramp: tuple = (0.05, 0.2)
     entropy_fix: float = 0.1
     degree: int = 2
     viscous_strong_residual: bool = True
@@ -218,6 +231,12 @@ class EulerSettings:
             raise ValueError("sc_beta must be 1, 2 or None")
         if self.sc_coefficient < 0 or self.entropy_fix < 0 or self.sc_smoothing < 0:
             raise ValueError("sc_coefficient, sc_smoothing and entropy_fix must be non-negative")
+        ramp = tuple(float(x) for x in self.sc_pressure_ramp)
+        object.__setattr__(self, "sc_pressure_ramp", ramp)
+        if len(ramp) != 2 or not 0.0 <= ramp[0] < ramp[1]:
+            raise ValueError("sc_pressure_ramp must be (x_s, x_e) with 0 <= x_s < x_e")
+        if not self.sc_pressure_kappa > 0.0:
+            raise ValueError("sc_pressure_kappa must be positive")
 
 
 @dataclass
@@ -382,6 +401,44 @@ def _larsson_switch(Uc: vec6d, gx: vec6d, gy: vec6d, gz: vec6d, c: wp.float64, h
     return _ramp(xi, _XI_ON, _XI_FULL)
 
 
+@wp.func
+def _dp_du(U: vec6d) -> vec6d:
+    """:math:`\\partial p/\\partial U` (conservative variables)."""
+    u = wp.vec3d(U[1], U[2], U[3]) / U[0]
+    return GAMMA1 * vec6d(wp.float64(0.5) * wp.dot(u, u), -u[0], -u[1], -u[2], wp.float64(1.0), wp.float64(0.0))
+
+
+@wp.func
+def _dp_du_dir(U: vec6d, g: vec6d) -> vec6d:
+    """:math:`\\partial (\\partial p/\\partial U \\cdot g) / \\partial U` for a fixed vector ``g``."""
+    rho = U[0]
+    u = wp.vec3d(U[1], U[2], U[3]) / rho
+    gm = wp.vec3d(g[1], g[2], g[3])
+    out = vec6d()
+    out[0] = GAMMA1 * (-wp.dot(u, u) * g[0] + wp.dot(u, gm)) / rho
+    for k in range(3):
+        out[1 + k] = GAMMA1 * (u[k] * g[0] - gm[k]) / rho
+    return out
+
+
+@wp.func
+def _enthalpy_grad(U: vec6d, g: vec6d) -> vec6d:
+    """Derivative of :math:`(\\rho, \\rho\\mathbf u, \\rho h_t, \\rho\\tilde\\nu)` along ``g = dU``."""
+    out = g
+    out[4] = g[4] + wp.dot(_dp_du(U), g)
+    return out
+
+
+@wp.func
+def _enthalpy_matrix(U: vec6d) -> mat66d:
+    """:math:`\\partial (\\rho, \\rho\\mathbf u, \\rho h_t, \\rho\\tilde\\nu) / \\partial U`."""
+    T = wp.identity(n=6, dtype=wp.float64)
+    d = _dp_du(U)
+    for c in range(6):
+        T[4, c] = T[4, c] + d[c]
+    return T
+
+
 # ----------------------------------------------------------------------------
 # Kernels
 # ----------------------------------------------------------------------------
@@ -401,6 +458,7 @@ def _coefficients_kernel(
     sc_beta: int,
     sc_kappa: wp.float64,
     sc_method: int,
+    sc_par: wp.vec3d,
     hs: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     wd: wp.array(dtype=wp.float64),
@@ -475,6 +533,17 @@ def _coefficients_kernel(
     nu[e] = wp.float64(0.0)
     if sc_coef > wp.float64(0.0) and sc_method == 1:
         nu[e] = sc_coef * (wp.length(u) + c) * hs[e] * _larsson_switch(Uc, gx, gy, gz, c, hs[e])
+    elif sc_coef > wp.float64(0.0) and sc_method == 2:
+        # pressure switch of Ahrabi and Mavriplis: compression along the streamline across the cell
+        un = wp.length(u)
+        he = wp.float64(1.0) / wp.sqrt(s_v)
+        if un > wp.float64(0.0):
+            dpu = _dp_du(Uc)
+            gp = wp.vec3d(wp.dot(dpu, gx), wp.dot(dpu, gy), wp.dot(dpu, gz))
+            dps = he * wp.dot(u, gp) / un
+            if dps > wp.float64(0.0):
+                eps_s = dps / (dps + sc_par[0])
+                nu[e] = sc_coef * _ramp(eps_s, sc_par[1], sc_par[2]) * (un + c) * he
     elif sc_coef > wp.float64(0.0):
         grho = wp.vec3d(gx[0], gy[0], gz[0])
         lg = wp.length(grho)
@@ -519,6 +588,7 @@ def _residual_kernel(
     Sz: wp.array2d(dtype=vec6d),
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
+    sc_h: int,
     R: wp.array(dtype=vec6d),
 ):
     e, a = wp.tid()
@@ -534,8 +604,10 @@ def _residual_kernel(
         gz = M * _state_gradient(U, conn, e, jinv_t, dN, q, 2)
         Z = _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
         ga = _grad_n(jinv_t, dN, q, a)
-        val = (-flux(Uh, ga) + flux_jacobian(Uh, ga) * (tau[e] * Z)
-               + nu[e] * (ga[0] * gx + ga[1] * gy + ga[2] * gz) - N[q, a] * S[e, q])
+        gsc = ga[0] * gx + ga[1] * gy + ga[2] * gz
+        if sc_h != 0:  # diffuse rho h_t instead of rho E
+            gsc = _enthalpy_grad(Uh, gsc)
+        val = (-flux(Uh, ga) + flux_jacobian(Uh, ga) * (tau[e] * Z) + nu[e] * gsc - N[q, a] * S[e, q])
         acc += weights[q] * wp.determinant(J) * val
     wp.atomic_add(R, conn[e, a], acc)
 
@@ -553,6 +625,7 @@ def _jacobian_kernel(
     Sz: wp.array2d(dtype=vec6d),
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
+    sc_h: int,
     blocks: wp.array2d(dtype=wp.int32),
     values: wp.array(dtype=mat66d),
 ):
@@ -581,14 +654,30 @@ def _jacobian_kernel(
         Aa = flux_jacobian(Uh, ga)
         B = flux_jacobian_dir(Uh, ex, gx) + flux_jacobian_dir(Uh, ey, gy) + flux_jacobian_dir(Uh, ez, gz)
         K = (-Nb * Aa + Aa * tau[e] * (flux_jacobian(Uh, gb) + Nb * B)
-             + Nb * flux_jacobian_dir(Uh, ga, tZ) + (nu[e] * wp.dot(ga, gb)) * I)
+             + Nb * flux_jacobian_dir(Uh, ga, tZ))
+        Ksc = wp.dot(ga, gb) * I  # d(grad(phi_a) . grad U)/dU_b
         if vs != 0:
             # d(grad U)/dX_b = grad(phi_b) M + phi_b M'[grad X]
             Hx = state_jacobian_dir(Xh, qx, vs)
             Hy = state_jacobian_dir(Xh, qy, vs)
             Hz = state_jacobian_dir(Xh, qz, vs)
             dZ = flux_jacobian(Uh, ex) * Hx + flux_jacobian(Uh, ey) * Hy + flux_jacobian(Uh, ez) * Hz
-            K = K * M + Nb * (Aa * tau[e] * dZ + nu[e] * (ga[0] * Hx + ga[1] * Hy + ga[2] * Hz))
+            K = K * M + Nb * (Aa * tau[e] * dZ)
+            Ksc = Ksc * M + Nb * (ga[0] * Hx + ga[1] * Hy + ga[2] * Hz)
+        if sc_h != 0:
+            # rho h_t: d(T(U) g)/dX_b = T(U) dg/dX_b + phi_b e_4 (d(dp/dU . g)/dU) M
+            gsc = ga[0] * gx + ga[1] * gy + ga[2] * gz
+            row = _dp_du_dir(Uh, gsc)
+            Ksc = _enthalpy_matrix(Uh) * Ksc
+            for c in range(6):
+                v = wp.float64(0.0)
+                for k in range(6):
+                    mk = I[k, c]
+                    if vs != 0:
+                        mk = M[k, c]
+                    v += row[k] * mk
+                Ksc[4, c] = Ksc[4, c] + Nb * v
+        K = K + nu[e] * Ksc
         acc += (weights[q] * wp.determinant(J)) * K
     wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
 
@@ -722,6 +811,8 @@ class EulerDiscretization:
         self.freestream = freestream
         self.settings = settings or EulerSettings()
         self._vs = variable_set_id(self.settings.variables)
+        #: 1: the shock-capturing term diffuses rho h_t instead of rho E ("pressure" switch)
+        self._sc_enthalpy = int(self.settings.shock_capturing and self.settings.sc_method == "pressure")
         self.dmesh = mesh.to_device(device)
         self.device = self.dmesh.device
         self.pattern: SparsityPattern = build_sparsity(self.dmesh)
@@ -938,7 +1029,9 @@ class EulerDiscretization:
                 _coefficients_kernel, dim=ne,
                 inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._vs, Sc, self._Yinv,
                         wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta,
-                        wp.float64(st.sc_smoothing), SC_METHODS[st.sc_method], self._shock_width(ct),
+                        wp.float64(st.sc_smoothing), SC_METHODS[st.sc_method],
+                        wp.vec3d(st.sc_pressure_kappa * self.freestream.pressure, *st.sc_pressure_ramp),
+                        self._shock_width(ct),
                         *self._viscous_coefficient_args()],
                 outputs=[tau[ct], nu[ct], dt[ct]], device=self.device,
             )
@@ -970,7 +1063,7 @@ class EulerDiscretization:
             wp.launch(
                 _residual_kernel, dim=(conn.shape[0], conn.shape[1]),
                 inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
-                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct]],
+                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct], self._sc_enthalpy],
                 outputs=[R], device=self.device,
             )
         for ft, faces in self.dmesh.faces.items():
@@ -1011,7 +1104,7 @@ class EulerDiscretization:
             wp.launch(
                 _jacobian_kernel, dim=(conn.shape[0], nv, nv),
                 inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
-                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct],
+                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct], self._sc_enthalpy,
                         self.pattern.element_blocks[ct]],
                 outputs=[A.values], device=self.device,
             )

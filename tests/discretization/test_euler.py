@@ -377,3 +377,69 @@ def test_primitive_jacobian_matches_finite_differences(cpu_device):
         2 * h)
     np.testing.assert_allclose(T[:, :, 2], fd, rtol=1e-8, atol=1e-10)
     assert EulerDiscretization(m, FS, bcs, device=cpu_device).time_matrix(X) is None
+
+
+# ----------------------------------------------------------------------------
+# Pressure switch of Ahrabi and Mavriplis (2020), enthalpy-form dissipation
+# ----------------------------------------------------------------------------
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_pressure_sc_jacobian_matches_finite_differences(variables, cpu_device):
+    """The rho h_t form of the shock-capturing term is linearized exactly (with nu frozen)."""
+    from rans_warp.physics.variables import primitive_from_conservative
+
+    m = box_mesh("mixed", 2, perturb=0.2, seed=3)
+    disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_method="pressure", variables=variables),
+                               device=cpu_device)
+    X0 = _smooth_state(m.coords)
+    if variables == "primitive":
+        X0 = primitive_from_conservative(X0)
+    X = wp.array(X0, dtype=vec6d, device=cpu_device)
+    coeffs = disc.coefficients(X)
+    for v in coeffs.nu.values():
+        v.fill_(0.3)  # the switch need not fire on this smooth state: test the term itself
+    J = _dense_jacobian(disc.jacobian(X, coeffs), m.n_nodes)
+    Jfd = _fd_jacobian(disc, X0, coeffs)
+    assert np.abs(J - Jfd).max() < 1e-7 * np.abs(Jfd).max()
+    # the term differs from the rho E form only in the energy row
+    ref = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_method="larsson", variables=variables),
+                              device=cpu_device)
+    R1 = disc.residual(X, coeffs).numpy()
+    R0 = ref.residual(X, coeffs).numpy()
+    np.testing.assert_allclose(np.delete(R1, 4, axis=1), np.delete(R0, 4, axis=1), atol=1e-13)
+    assert np.abs(R1[:, 4] - R0[:, 4]).max() > 1e-6
+
+
+def _pressure_case(m, dpdx, cpu_device, **kw):
+    """Uniform velocity along x, linear pressure p = p0 + dpdx x, density from constant temperature."""
+    p = FS.pressure + dpdx * m.coords[:, 0]
+    rho = p / FS.pressure
+    U0 = primitive_to_conservative(rho, np.tile([0.8, 0.0, 0.0], (m.n_nodes, 1)), p, np.ones(m.n_nodes))
+    disc = EulerDiscretization(m, FS, _farfield(m), EulerSettings(sc_method="pressure", **kw), device=cpu_device)
+    co = disc.coefficients(wp.array(U0, dtype=vec6d, device=cpu_device))
+    return np.concatenate([v.numpy() for v in co.nu.values()]), rho, p
+
+
+def test_pressure_switch(cpu_device):
+    from rans_warp.mesh.mesh import CellType
+
+    m = box_mesh("hex", 4)  # uniform cubes of side 1/4: h_e = (1.5 / h^2)^(-1/2) = h sqrt(2/3)
+    he = 0.25 * np.sqrt(2.0 / 3.0)
+    assert not np.any(_pressure_case(m, 0.0, cpu_device)[0])  # uniform flow
+    assert not np.any(_pressure_case(m, -0.3, cpu_device)[0])  # expansion along the flow: off
+    kappa, (xs, xe) = 0.5, (0.05, 0.2)
+    for dpdx in (0.05, 0.3, 3.0):  # weak (ramp), medium, strong (saturated) compressions
+        nu, rho, p = _pressure_case(m, dpdx, cpu_device, sc_pressure_kappa=kappa, sc_pressure_ramp=(xs, xe))
+        conn = m.cells[CellType.HEX]
+        rc, pc = rho[conn].mean(axis=1), p[conn].mean(axis=1)
+        c = np.sqrt(1.4 * pc / rc)
+        dps = he * dpdx
+        eps = dps / (dps + kappa * FS.pressure)
+        th = 0.5 * np.pi * (2 * eps - (xs + xe)) / (xe - xs)
+        psi = 0.0 if eps <= xs else 1.0 if eps >= xe else 0.5 * (np.sin(th) + 1)
+        np.testing.assert_allclose(nu, psi * (0.8 + c) * he, rtol=1e-10, atol=1e-15)
+        assert (psi == 0.0) == (dpdx == 0.05)
+    with pytest.raises(ValueError, match="sc_pressure_ramp"):
+        EulerSettings(sc_pressure_ramp=(0.2, 0.1))
+    with pytest.raises(ValueError, match="sc_pressure_kappa"):
+        EulerSettings(sc_pressure_kappa=0.0)
+    assert EulerSettings(sc_pressure_ramp=[0.0, 0.3]).sc_pressure_ramp == (0.0, 0.3)

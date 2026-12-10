@@ -17,6 +17,7 @@ from rans_warp.discretization.rans import RANSDiscretization
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.pyvista_io import write_boundary, write_volume
 from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.mesh.ordering import rcm_order, renumber_nodes
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
 from rans_warp.runtime import initialize
@@ -132,6 +133,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     initialize()
     if mesh is None:
         mesh = read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device)
+        if case.mesh.reorder == "rcm":
+            mesh = renumber_nodes(mesh, rcm_order(mesh))
     if verbose:
         print(mesh.summary(), flush=True)
     disc = build_discretization(case, mesh)
