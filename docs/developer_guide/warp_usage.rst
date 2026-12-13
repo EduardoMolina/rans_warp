@@ -230,9 +230,24 @@ Survey of Warp 1.19 before writing the block ILU:
   reverse Cuthill-McKee renumbering of that grid cuts the bandwidth tenfold
   but gives 688 levels; whether its better ILU quality pays for the
   longer schedule is to be measured on the GPU. The
-  fine-grained variant needs one launch per sweep. On GPUs, the launches
-  can later be captured in a CUDA graph (``wp.capture_begin``), which the
-  CPU device does not support.
+  fine-grained variant needs one launch per sweep. A profile of a 61-step
+  ONERA M6 RANS solve on an A10G (Nsight Systems, before graph capture):
+  42.8 million launches, 87 % of the GPU time in the two triangular-solve
+  kernels (21.3 million instances each, about 43 microseconds per level),
+  6.3 microseconds of driver time per launch, and 2.2 ms per
+  device-to-host copy (waiting for the queue to drain).
+* **Graph capture**: :class:`rans_warp.linalg.graph.GraphRunner` runs a fixed
+  launch sequence eagerly once (which loads the modules), captures it with
+  ``wp.ScopedCapture(force_module_load=False)`` on the second call and then
+  only calls ``wp.capture_launch``. A captured sequence must not read device
+  data on the host, so the ILUB stopping tests write their norms with
+  ``array_inner(..., out=...)`` and set a device flag. ``wp.copy``,
+  ``array_inner`` with ``out`` and ``bsr_mv`` without aliasing are
+  capturable; Warp 1.19 also captures on the CPU device, which the tests use.
+  ``RANS_WARP_CAPTURE=0``/``1`` overrides the default (on for CUDA).
+* **Thread blocks**: ``wp.launch`` uses 256 threads per block by default, so
+  a launch of fewer than 256 threads runs on one multiprocessor. The
+  level-scheduled kernels pass ``block_dim=32``.
 * **Operators called with** :math:`\beta = 0`: Krylov solvers call
   ``matvec(x, y, z, alpha, 0.0)`` with ``y`` an uninitialized buffer
   (``wp.empty``), and in one case ``z`` is the same array as ``y``.

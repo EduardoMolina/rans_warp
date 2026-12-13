@@ -22,17 +22,23 @@ partition. Here a single block is used: the whole matrix, with the
 level-scheduled ILU(0) of :mod:`rans_warp.linalg.precond.ilu`. The operator
 changes with its input (it is not linear when the iteration stops early), so it
 must be used with flexible GMRES (:func:`rans_warp.linalg.krylov.fgmres`).
+
+The stopping tests run on the device: the norms go to device scalars and a
+one-thread kernel sets a stop flag that the later updates of the iteration
+read, so an application has no host synchronization and its fixed sequence of
+launches (all the sweeps, each with its level-scheduled solves) is replayed as
+one graph on a GPU (:mod:`rans_warp.linalg.graph`). The sweeps after a stop
+are still launched but leave the iterate unchanged.
 """
 
 from __future__ import annotations
-
-import math
 
 import warp as wp
 import warp.sparse as wps
 from warp.optim.linear import LinearOperator
 from warp.utils import array_inner
 
+from rans_warp.linalg.graph import GraphRunner
 from rans_warp.linalg.precond.ilu import BlockILU0
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.types import vec6d
@@ -47,8 +53,48 @@ def _axpby_kernel(a: wp.array(dtype=vec6d), b: wp.array(dtype=vec6d), alpha: wp.
     out[i] = alpha * a[i] + beta * b[i]
 
 
-def _norm(v: wp.array) -> float:
-    return math.sqrt(max(float(array_inner(v, v)), 0.0))
+# state[0]: 0 running, 1 stopped by tol_C, 2 stopped by tol_D; state[1]: iterations;
+# state[2]: 1 if the iterate must be restored from x_prev (divergence after the first iteration)
+@wp.kernel
+def _start_kernel(state: wp.array(dtype=wp.int32)):
+    state[0] = 0
+    state[1] = 1
+    state[2] = 0
+
+
+@wp.kernel
+def _check_kernel(norms: wp.array(dtype=wp.float64), tol2: wp.float64, div2: wp.float64,
+                  state: wp.array(dtype=wp.int32), diverged: wp.array(dtype=wp.int32)):
+    # norms = (|v|^2, |r|^2)
+    if state[0] != 0 or not norms[0] > wp.float64(0.0):
+        return
+    r2 = norms[1]
+    if not wp.isfinite(r2) or r2 > div2 * norms[0]:
+        state[0] = 2
+        diverged[0] = diverged[0] + 1
+        if state[1] > 1:
+            state[2] = 1
+    elif r2 <= tol2 * norms[0]:
+        state[0] = 1
+
+
+@wp.kernel
+def _save_kernel(state: wp.array(dtype=wp.int32), x: wp.array(dtype=vec6d), x_prev: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    if state[0] == 0:
+        x_prev[i] = x[i]
+
+
+@wp.kernel
+def _update_kernel(state: wp.array(dtype=wp.int32), d: wp.array(dtype=vec6d), w: wp.float64,
+                   x_prev: wp.array(dtype=vec6d), x: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    if state[0] == 0:
+        x[i] = x[i] + w * d[i]
+        if i == 0:
+            state[1] = state[1] + 1
+    elif state[2] == 1:  # idempotent: x_prev is frozen once stopped
+        x[i] = x_prev[i]
 
 
 class BlockILUSmoother:
@@ -70,15 +116,16 @@ class BlockILUSmoother:
         return the last iterate before it; checked only when ``tol > 0`` or ``check_divergence``.
     check_divergence : bool, optional
         Check the divergence test every iteration even when ``tol = 0``.
+    capture : bool or None, optional
+        Replay each application as a graph; ``None``: on CUDA devices
+        (:func:`rans_warp.linalg.graph.capture_default`).
+    component_threads : bool or None, optional
+        Passed to :class:`BlockILU0`.
 
     Attributes
     ----------
     ilu : BlockILU0
         Factors of :math:`P`.
-    last_iterations : int
-        Richardson iterations of the last application.
-    diverged : int
-        Number of applications stopped by the divergence test since construction.
 
     Raises
     ------
@@ -87,7 +134,8 @@ class BlockILUSmoother:
     """
 
     def __init__(self, pattern: SparsityPattern, sweeps: int = 20, relaxation: float = 0.4, tol: float = 0.0,
-                 divergence: float = 1.0e6, check_divergence: bool = True):
+                 divergence: float = 1.0e6, check_divergence: bool = True, capture: bool | None = None,
+                 component_threads: bool | None = None):
         if sweeps < 1:
             raise ValueError("sweeps must be at least 1")
         if not 0.0 < relaxation < 2.0:
@@ -98,7 +146,7 @@ class BlockILUSmoother:
         self.tol = float(tol)
         self.divergence = float(divergence)
         self.check_divergence = bool(check_divergence)
-        self.ilu = BlockILU0(pattern, "levels", "levels")
+        self.ilu = BlockILU0(pattern, "levels", "levels", capture=capture, component_threads=component_threads)
         self.A: wps.BsrMatrix | None = None
         dev = self.device = pattern.device
         n = pattern.n_rows
@@ -106,13 +154,32 @@ class BlockILUSmoother:
         self._d = wp.zeros(n, dtype=vec6d, device=dev)
         self._x = wp.zeros(n, dtype=vec6d, device=dev)
         self._xprev = wp.zeros(n, dtype=vec6d, device=dev)
-        self.last_iterations = 0
-        self.diverged = 0
+        self._v_in = wp.zeros(n, dtype=vec6d, device=dev)  # fixed buffers of the captured application
+        self._x_out = wp.zeros(n, dtype=vec6d, device=dev)
+        self._norms = wp.zeros(2, dtype=wp.float64, device=dev)
+        self._state = wp.zeros(3, dtype=wp.int32, device=dev)
+        self._diverged = wp.zeros(1, dtype=wp.int32, device=dev)
+        self._graph = GraphRunner(dev, lambda: self._iterate(self._v_in, self._x_out), capture)
 
     @property
     def shape(self) -> tuple[int, int]:
         """tuple of int: Scalar shape of the operator."""
         return (6 * self.pattern.n_rows, 6 * self.pattern.n_rows)
+
+    @property
+    def capture(self) -> bool:
+        """bool: Whether applications are replayed as graphs."""
+        return self._graph.enabled
+
+    @property
+    def last_iterations(self) -> int:
+        """int: Richardson iterations of the last application (reads the device)."""
+        return int(self._state.numpy()[1])
+
+    @property
+    def diverged(self) -> int:
+        """int: Number of applications stopped by the divergence test since construction (reads the device)."""
+        return int(self._diverged.numpy()[0])
 
     def factorize(self, A: wps.BsrMatrix, P: wps.BsrMatrix | None = None) -> BlockILUSmoother:
         """Set the system matrix and factor the preconditioner matrix.
@@ -143,31 +210,36 @@ class BlockILUSmoother:
         x : warp.array
             Output (``vec6d``), overwritten; may not alias ``v``.
         """
+        if not self.capture:
+            self._iterate(v, x)
+            return
+        A = self.A
+        wp.copy(self._v_in, v)
+        # the graph reads the matrix arrays: capture again if they move
+        self._graph((A.values.ptr, A.offsets.ptr, A.columns.ptr, A.nnz))
+        wp.copy(x, self._x_out)
+
+    def _iterate(self, v: wp.array, x: wp.array) -> None:
         n, dev, w = self.pattern.n_rows, self.device, wp.float64(self.relaxation)
-        r, d = self._r, self._d
+        r, d, xprev, state, norms = self._r, self._d, self._xprev, self._state, self._norms
         check = self.tol > 0.0 or self.check_divergence
-        vnorm = _norm(v) if check else 0.0
+        tol2, div2 = wp.float64(self.tol**2), wp.float64(self.divergence**2)
+        wp.launch(_start_kernel, dim=1, outputs=[state], device=dev)
+        if check:
+            array_inner(v, v, out=norms[0:1])
         # k = 0: x^0 = 0, so r^0 = v and x^1 = omega (LU)^{-1} v
-        self.ilu.apply(v, d)
+        self.ilu.solve(v, d)
         wp.launch(_axpby_kernel, dim=n, inputs=[d, d, w, wp.float64(0.0)], outputs=[x], device=dev)
-        its = 1
         for _ in range(1, self.sweeps):
             wp.copy(r, v)
             wps.bsr_mv(self.A, x, r, alpha=-1.0, beta=1.0)  # r = v - A x
-            if check and vnorm > 0.0:
-                rn = _norm(r)
-                if not math.isfinite(rn) or rn > self.divergence * vnorm:
-                    self.diverged += 1
-                    if its > 1:
-                        wp.copy(x, self._xprev)
-                    break
-                if rn <= self.tol * vnorm:
-                    break
-                wp.copy(self._xprev, x)
-            self.ilu.apply(r, d)
-            wp.launch(_axpby_kernel, dim=n, inputs=[x, d, wp.float64(1.0), w], outputs=[x], device=dev)
-            its += 1
-        self.last_iterations = its
+            if check:
+                array_inner(r, r, out=norms[1:2])
+                wp.launch(_check_kernel, dim=1, inputs=[norms, tol2, div2], outputs=[state, self._diverged],
+                          device=dev)
+                wp.launch(_save_kernel, dim=n, inputs=[state, x], outputs=[xprev], device=dev)
+            self.ilu.solve(r, d)
+            wp.launch(_update_kernel, dim=n, inputs=[state, d, w, xprev], outputs=[x], device=dev)
 
     def as_operator(self) -> LinearOperator:
         """The smoother as a Warp linear operator (:math:`z = \\alpha M^{-1}x + \\beta y`).

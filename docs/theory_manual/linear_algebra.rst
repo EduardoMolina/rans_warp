@@ -114,6 +114,27 @@ on any device. The number of levels depends on the node ordering: on a
 structured grid in lexicographic order it grows like the sum of the grid
 dimensions.
 
+**GPU implementation.** After the factorization the strictly upper blocks are
+stored row-scaled, :math:`\hat U_{ij} = U_{ii}^{-1}U_{ij}`, so that the
+backward sweep reads
+
+.. math::
+
+   x_i = U_{ii}^{-1} y_i - \sum_{j>i} \hat U_{ij} x_j ,
+
+and, like the forward sweep, gives each of the six components of a row by an
+independent sum. Each level is then processed by six threads per row, in
+small thread blocks (32 threads) so that a level of a few dozen rows runs on
+several multiprocessors. A level-scheduled solve is still a few hundred to a
+few thousand launches (699 forward and 699 backward levels on the ONERA M6
+hexahedral grid in RCM order); on a GPU the factorization, each solve and
+each ILUB application are captured once and replayed as CUDA graphs
+(:mod:`rans_warp.linalg.graph`), with the stopping tests of ILUB evaluated on
+the device. On an A10G, before these changes, 87 % of the GPU time of a
+61-step ONERA M6 RANS solve went to the two triangular-solve kernels, at
+about 43 microseconds per level of 66 rows (one thread per row, all rows of a
+level in one thread block on one multiprocessor).
+
 **Fine-grained iterative variant** (``ilu0_iterative``, :cite:t:`chow2015`).
 For GPUs, where thousands of levels would mean thousands of small launches,
 the defining equations are instead solved by fixed-point sweeps. All blocks

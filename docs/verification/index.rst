@@ -282,6 +282,13 @@ theory in :doc:`../theory_manual/linear_algebra`.
   with every sweep and vanishes after a finite number (28 sweeps for 15
   levels in the test); the Jacobi triangular solves become exact after as
   many sweeps as there are levels.
+* **Graph replay** (``tests/linalg/test_graph.py``): the runner runs the body
+  eagerly, then captures once and replays; a new key captures again; a
+  failed capture falls back to eager execution. Captured ILU(0) (levels and
+  iterative, odd and even sweep counts) and ILUB give bitwise the eager
+  results over several matrices and right-hand sides, including the early
+  stop and the divergence stop of ILUB inside the graph and an FGMRES solve
+  with the captured operator; on every available device.
 * **Operator**: :math:`z = \alpha M^{-1}x + \beta y`, and with
   :math:`\beta = 0` a ``nan``-filled ``y`` is not read (same test for the
   JFNK operator); PTC converges with each preconditioner.

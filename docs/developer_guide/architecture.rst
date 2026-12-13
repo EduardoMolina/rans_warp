@@ -40,6 +40,7 @@ yet; the milestone that adds them is given in brackets.
                            residual, strong no-slip/Dirichlet rows, wall forces
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
+     linalg/graph.py       replay of fixed launch sequences as (CUDA) graphs
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
                            fine-grained iterative); line Jacobi / line Gauss-Seidel
      linalg/               distributed vectors/operators                 (planned, M7)

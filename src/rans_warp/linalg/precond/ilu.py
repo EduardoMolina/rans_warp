@@ -43,6 +43,12 @@ in two flavours:
   solves are exact after as many sweeps as there are levels.
 
 The quality of ILU(0) depends on the node ordering.
+
+The upper factor is stored row-scaled, :math:`U_{ii}^{-1}U_{ij}`, so that the
+backward solve, like the forward one, updates the six components of a row
+independently: on a GPU the level-scheduled solves use six threads per row
+(one per row on the CPU device, where that is faster), and the level loops
+are captured and replayed as graphs (:mod:`rans_warp.linalg.graph`).
 """
 
 from __future__ import annotations
@@ -55,10 +61,16 @@ import warp.sparse as wps
 from warp.fem.linalg import inverse_qr
 from warp.optim.linear import LinearOperator
 
+from rans_warp.linalg.graph import GraphRunner
 from rans_warp.mesh.connectivity import SparsityPattern, find_block
 from rans_warp.types import mat66d, vec6d
 
-__all__ = ["BlockILU0", "LevelSchedule", "level_schedule"]
+__all__ = ["TRISOLVE_BLOCK_DIM", "BlockILU0", "LevelSchedule", "level_schedule"]
+
+#: Threads per CUDA block of the level-scheduled kernels. A level holds a few
+#: dozen to a few hundred rows; small blocks spread it over many
+#: multiprocessors (with Warp's default of 256 a level of 66 rows ran on one).
+TRISOLVE_BLOCK_DIM = 32
 
 
 # ----------------------------------------------------------------------------
@@ -228,9 +240,63 @@ def _diag_inverse_kernel(diag: wp.array(dtype=wp.int32), LU: wp.array(dtype=mat6
 
 
 @wp.kernel
+def _scale_upper_kernel(offsets: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
+                        Dinv: wp.array(dtype=mat66d), LU: wp.array(dtype=mat66d)):
+    # U_ij <- U_ii^{-1} U_ij (j > i): the backward solve then needs no coupled 6x6 step per row
+    i = wp.tid()
+    for p in range(diag[i] + 1, offsets[i + 1]):
+        LU[p] = Dinv[i] * LU[p]
+
+
+# The level-scheduled triangular solves use six threads per block row, one per
+# component (thread 6r + k handles component k of the r-th row of the level):
+# a level of a few dozen rows then spreads over several hundred threads, and
+# the six threads of a row read one 6x6 block as 36 contiguous values. They
+# are launched with small thread blocks (TRISOLVE_BLOCK_DIM) so that a level
+# runs on many multiprocessors instead of one.
+@wp.kernel
 def _forward_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
                          columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
-                         LU: wp.array(dtype=mat66d), b: wp.array(dtype=vec6d), y: wp.array(dtype=vec6d)):
+                         LU: wp.array3d(dtype=wp.float64), b: wp.array2d(dtype=wp.float64),
+                         y: wp.array2d(dtype=wp.float64)):
+    t = wp.tid()
+    r = t // 6
+    k = t - 6 * r
+    i = rows[start + r]
+    s = b[i, k]
+    for p in range(offsets[i], diag[i]):
+        c = columns[p]
+        for m in range(6):
+            s -= LU[p, k, m] * y[c, m]
+    y[i, k] = s
+
+
+@wp.kernel
+def _backward_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
+                          columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
+                          LU: wp.array3d(dtype=wp.float64), Dinv: wp.array3d(dtype=wp.float64),
+                          y: wp.array2d(dtype=wp.float64), x: wp.array2d(dtype=wp.float64)):
+    # x_i = U_ii^{-1} y_i - sum_j (U_ii^{-1} U_ij) x_j, with the scaled upper blocks
+    t = wp.tid()
+    r = t // 6
+    k = t - 6 * r
+    i = rows[start + r]
+    s = wp.float64(0.0)
+    for m in range(6):
+        s += Dinv[i, k, m] * y[i, m]
+    for p in range(diag[i] + 1, offsets[i + 1]):
+        c = columns[p]
+        for m in range(6):
+            s -= LU[p, k, m] * x[c, m]
+    x[i, k] = s
+
+
+# One thread per row on the CPU device, where Warp runs the threads of a launch
+# one after the other and six threads per row only add indexing (30 % slower).
+@wp.kernel
+def _forward_rows_cpu_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
+                             columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
+                             LU: wp.array(dtype=mat66d), b: wp.array(dtype=vec6d), y: wp.array(dtype=vec6d)):
     i = rows[start + wp.tid()]
     s = b[i]
     for p in range(offsets[i], diag[i]):
@@ -239,15 +305,15 @@ def _forward_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp
 
 
 @wp.kernel
-def _backward_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
-                          columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
-                          LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d), y: wp.array(dtype=vec6d),
-                          x: wp.array(dtype=vec6d)):
+def _backward_rows_cpu_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
+                              columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
+                              LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d), y: wp.array(dtype=vec6d),
+                              x: wp.array(dtype=vec6d)):
     i = rows[start + wp.tid()]
-    s = y[i]
-    for p in range(diag[i] + 1, offsets[i + 1]):
+    s = Dinv[i] * y[i]
+    for p in range(diag[i] + 1, offsets[i + 1]):  # scaled upper blocks U_ii^{-1} U_ij
         s = s - LU[p] * x[columns[p]]
-    x[i] = Dinv[i] * s
+    x[i] = s
 
 
 @wp.kernel
@@ -266,10 +332,10 @@ def _backward_jacobi_kernel(offsets: wp.array(dtype=wp.int32), columns: wp.array
                             diag: wp.array(dtype=wp.int32), LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d),
                             y: wp.array(dtype=vec6d), x_old: wp.array(dtype=vec6d), x: wp.array(dtype=vec6d)):
     i = wp.tid()
-    s = y[i]
-    for p in range(diag[i] + 1, offsets[i + 1]):
+    s = Dinv[i] * y[i]
+    for p in range(diag[i] + 1, offsets[i + 1]):  # scaled upper blocks U_ii^{-1} U_ij
         s = s - LU[p] * x_old[columns[p]]
-    x[i] = Dinv[i] * s
+    x[i] = s
 
 
 @wp.kernel
@@ -302,6 +368,12 @@ class BlockILU0:
     :meth:`factorize` whenever the matrix values change and :meth:`apply`
     (or the operator from :meth:`as_operator`) inside the Krylov solver.
 
+    The level-scheduled factorization and triangular solves are replayed as
+    graphs (:class:`rans_warp.linalg.graph.GraphRunner`): on a GPU each is
+    then one graph launch instead of one kernel launch per level. The
+    right-hand side and the solution pass through fixed buffers for that
+    (two copies per application).
+
     Parameters
     ----------
     pattern : SparsityPattern
@@ -315,6 +387,12 @@ class BlockILU0:
         Number of sweeps of the iterative factorization.
     trisolve_sweeps : int, optional
         Number of Jacobi sweeps per triangular solve.
+    capture : bool or None, optional
+        Replay the factorization and the solves as graphs; ``None``: on CUDA
+        devices (:func:`rans_warp.linalg.graph.capture_default`).
+    component_threads : bool or None, optional
+        Level-scheduled solves with six threads per row (one per component)
+        instead of one; ``None``: on CUDA devices. Same result either way.
 
     Attributes
     ----------
@@ -323,9 +401,13 @@ class BlockILU0:
     schedule : LevelSchedule or None
         Level schedule (``None`` when no level-scheduled step is used).
     LU : warp.array
-        Factors on the pattern (``mat66d``, one per stored block).
+        Factors on the pattern (``mat66d``, one per stored block): the strictly
+        lower blocks hold :math:`L_{ij}`, the diagonal blocks :math:`U_{ii}`,
+        and the strictly upper blocks the row-scaled :math:`U_{ii}^{-1}U_{ij}`.
     Dinv : warp.array
         Inverses of the diagonal blocks of :math:`U`.
+    component_threads : bool
+        Whether the level-scheduled solves use six threads per row.
 
     Raises
     ------
@@ -334,7 +416,8 @@ class BlockILU0:
     """
 
     def __init__(self, pattern: SparsityPattern, factorization: str = "levels", trisolve: str = "levels",
-                 sweeps: int = 3, trisolve_sweeps: int = 3):
+                 sweeps: int = 3, trisolve_sweeps: int = 3, capture: bool | None = None,
+                 component_threads: bool | None = None):
         if factorization not in ("levels", "iterative"):
             raise ValueError(f"factorization must be 'levels' or 'iterative', got {factorization!r}")
         if trisolve not in ("levels", "jacobi"):
@@ -347,15 +430,20 @@ class BlockILU0:
         self.sweeps = int(sweeps)
         self.trisolve_sweeps = int(trisolve_sweeps)
         dev = self.device = pattern.device
+        self.component_threads = dev.is_cuda if component_threads is None else bool(component_threads)
         n, nnz = pattern.n_rows, pattern.nnz
         self.diag = pattern.diagonal_blocks()
         if n and int(self.diag.numpy().min()) < 0:
             raise ValueError("Every row needs a diagonal block for ILU(0).")
         self.LU = wp.zeros(nnz, dtype=mat66d, device=dev)
         self.Dinv = wp.zeros(n, dtype=mat66d, device=dev)
+        self._LU3 = self.LU.view(wp.float64)  # (nnz, 6, 6) views for the per-component kernels
+        self._Dinv3 = self.Dinv.view(wp.float64)
         self._y = wp.zeros(n, dtype=vec6d, device=dev)
         self._t = wp.zeros(n, dtype=vec6d, device=dev)
         self._x = wp.zeros(n, dtype=vec6d, device=dev)
+        self._b_in = wp.zeros(n, dtype=vec6d, device=dev)  # fixed buffers of the captured solve
+        self._x_out = wp.zeros(n, dtype=vec6d, device=dev)
         self.schedule = None
         if factorization == "levels" or trisolve == "levels":
             self.schedule = level_schedule(pattern.offsets.numpy(), pattern.columns.numpy())
@@ -370,11 +458,19 @@ class BlockILU0:
             self._block_rows = wp.empty(nnz, dtype=wp.int32, device=dev)
             wp.launch(_row_index_kernel, dim=n, inputs=[pattern.offsets], outputs=[self._block_rows], device=dev)
             self._LU_old = wp.zeros(nnz, dtype=mat66d, device=dev)
+        self._factor_graph = GraphRunner(dev, self._factor_body, capture)
+        self._solve_graph = GraphRunner(dev, lambda: self.solve(self._b_in, self._x_out), capture)
+        self._factor_vals: wp.array | None = None
 
     @property
     def shape(self) -> tuple[int, int]:
         """tuple of int: Scalar shape of the operator."""
         return (6 * self.pattern.n_rows, 6 * self.pattern.n_rows)
+
+    @property
+    def capture(self) -> bool:
+        """bool: Whether the factorization and the solves are replayed as graphs."""
+        return self._solve_graph.enabled
 
     def factorize(self, A: wps.BsrMatrix) -> BlockILU0:
         """Compute the factors of a matrix on :attr:`pattern`.
@@ -390,25 +486,38 @@ class BlockILU0:
         BlockILU0
             ``self``.
         """
-        p, dev = self.pattern, self.device
-        vals = A.values[: p.nnz]
+        vals = A.values[: self.pattern.nnz]
         if self.factorization == "levels":
             wp.copy(self.LU, vals)
+            self._factor_graph(())
+        else:  # the iterative sweeps read A: capture per matrix buffer
+            self._factor_vals = vals
+            self._factor_graph((vals.ptr,))
+        return self
+
+    def _factor_body(self) -> None:
+        p, dev = self.pattern, self.device
+        if self.factorization == "levels":
             for start, size in self._lower_sizes:
                 wp.launch(_ilu_rows_kernel, dim=size,
                           inputs=[self._lower_rows, start, p.offsets, p.columns, self.diag],
-                          outputs=[self.LU, self.Dinv], device=dev)
-            return self
-        wp.launch(_iterative_init_kernel, dim=p.n_rows, inputs=[p.offsets, p.columns, self.diag, vals],
-                  outputs=[self.LU, self.Dinv], device=dev)
-        for _ in range(self.sweeps):
-            self.LU, self._LU_old = self._LU_old, self.LU
-            wp.launch(_iterative_sweep_kernel, dim=p.nnz,
-                      inputs=[self._block_rows, p.offsets, p.columns, vals, self._LU_old, self.Dinv],
-                      outputs=[self.LU], device=dev)
-            wp.launch(_diag_inverse_kernel, dim=p.n_rows, inputs=[self.diag, self.LU], outputs=[self.Dinv],
-                      device=dev)
-        return self
+                          outputs=[self.LU, self.Dinv], device=dev, block_dim=TRISOLVE_BLOCK_DIM)
+        else:
+            vals = self._factor_vals
+            bufs = (self.LU, self._LU_old)
+            wp.launch(_iterative_init_kernel, dim=p.n_rows, inputs=[p.offsets, p.columns, self.diag, vals],
+                      outputs=[bufs[0], self.Dinv], device=dev)
+            for s in range(self.sweeps):
+                old, new = bufs[s % 2], bufs[(s + 1) % 2]
+                wp.launch(_iterative_sweep_kernel, dim=p.nnz,
+                          inputs=[self._block_rows, p.offsets, p.columns, vals, old, self.Dinv],
+                          outputs=[new], device=dev)
+                wp.launch(_diag_inverse_kernel, dim=p.n_rows, inputs=[self.diag, new], outputs=[self.Dinv],
+                          device=dev)
+            if self.sweeps % 2:  # the result is in the second buffer: keep self.LU fixed
+                wp.copy(self.LU, self._LU_old)
+        wp.launch(_scale_upper_kernel, dim=p.n_rows, inputs=[p.offsets, self.diag, self.Dinv], outputs=[self.LU],
+                  device=dev)
 
     def apply(self, b: wp.array, x: wp.array) -> None:
         """Solve :math:`LU x = b` (exactly or by sweeps, see ``trisolve``).
@@ -420,17 +529,46 @@ class BlockILU0:
         x : warp.array
             Output (``vec6d``), overwritten; may not alias ``b``.
         """
+        if not self.capture:
+            self.solve(b, x)
+            return
+        wp.copy(self._b_in, b)
+        self._solve_graph(())
+        wp.copy(x, self._x_out)
+
+    def solve(self, b: wp.array, x: wp.array) -> None:
+        """Launch the triangular solves directly (no graph); for callers that capture them themselves.
+
+        Parameters
+        ----------
+        b : warp.array
+            Right-hand side (``vec6d``, contiguous).
+        x : warp.array
+            Output (``vec6d``, contiguous), overwritten; may not alias ``b``.
+        """
         p, dev, n = self.pattern, self.device, self.pattern.n_rows
         y = self._y
-        if self.trisolve == "levels":
+        if self.trisolve == "levels" and not self.component_threads:
             for start, size in self._lower_sizes:
-                wp.launch(_forward_rows_kernel, dim=size,
+                wp.launch(_forward_rows_cpu_kernel, dim=size,
                           inputs=[self._lower_rows, start, p.offsets, p.columns, self.diag, self.LU, b],
                           outputs=[y], device=dev)
             for start, size in self._upper_sizes:
-                wp.launch(_backward_rows_kernel, dim=size,
+                wp.launch(_backward_rows_cpu_kernel, dim=size,
                           inputs=[self._upper_rows, start, p.offsets, p.columns, self.diag, self.LU, self.Dinv, y],
                           outputs=[x], device=dev)
+            return
+        if self.trisolve == "levels":
+            b2, y2, x2 = b.view(wp.float64), y.view(wp.float64), x.view(wp.float64)
+            for start, size in self._lower_sizes:
+                wp.launch(_forward_rows_kernel, dim=6 * size,
+                          inputs=[self._lower_rows, start, p.offsets, p.columns, self.diag, self._LU3, b2],
+                          outputs=[y2], device=dev, block_dim=TRISOLVE_BLOCK_DIM)
+            for start, size in self._upper_sizes:
+                wp.launch(_backward_rows_kernel, dim=6 * size,
+                          inputs=[self._upper_rows, start, p.offsets, p.columns, self.diag, self._LU3,
+                                  self._Dinv3, y2],
+                          outputs=[x2], device=dev, block_dim=TRISOLVE_BLOCK_DIM)
             return
         # Jacobi sweeps, starting from y = b and x = U_D^{-1} y
         wp.copy(y, b)

@@ -53,14 +53,16 @@ def _dense(pattern, vals):
 
 
 def _factors(pattern, LU):
-    """Dense unit-lower L and upper U from the packed factors."""
+    """Dense unit-lower L and upper U from the packed factors (upper blocks stored as U_ii^{-1} U_ij)."""
     n = pattern.n_rows
     offs, cols = pattern.offsets.numpy(), pattern.columns.numpy()
+    diag = pattern.diagonal_blocks().numpy()
     L, U = np.eye(6 * n), np.zeros((6 * n, 6 * n))
     for i in range(n):
         for p in range(offs[i], offs[i + 1]):
             j = cols[p]
-            (L if j < i else U)[6 * i:6 * i + 6, 6 * j:6 * j + 6] = LU[p]
+            block = LU[diag[i]] @ LU[p] if j > i else LU[p]
+            (L if j < i else U)[6 * i:6 * i + 6, 6 * j:6 * j + 6] = block
     return L, U
 
 
@@ -101,12 +103,13 @@ def test_level_schedule_of_a_chain():
     assert s.lower_rows.tolist() == list(range(n)) and s.upper_rows.tolist() == list(range(n))[::-1]
 
 
+@pytest.mark.parametrize("component_threads", [False, True], ids=["row-threads", "component-threads"])
 @pytest.mark.parametrize("kind", ["tet", "hex", "mixed"])
-def test_ilu0_matches_matrix_on_pattern(kind, device):
+def test_ilu0_matches_matrix_on_pattern(kind, component_threads, device):
     """Defining property of ILU(0): (LU)_ij = A_ij on every stored block."""
     pat = _mesh_pattern(kind, 2, device, perturb=0.1)
     A, vals = _random_matrix(pat, seed=1)
-    ilu = BlockILU0(pat).factorize(A)
+    ilu = BlockILU0(pat, component_threads=component_threads).factorize(A)
     L, U = _factors(pat, ilu.LU.numpy())
     LU = L @ U
     offs, cols = pat.offsets.numpy(), pat.columns.numpy()
@@ -122,13 +125,24 @@ def test_ilu0_matches_matrix_on_pattern(kind, device):
     np.testing.assert_allclose(_apply(ilu, b, device).ravel(), np.linalg.solve(LU, b.ravel()), rtol=1e-10, atol=1e-12)
 
 
-def test_ilu0_is_exact_on_block_tridiagonal(device):
+@pytest.mark.parametrize("component_threads", [False, True], ids=["row-threads", "component-threads"])
+def test_ilu0_is_exact_on_block_tridiagonal(component_threads, device):
     pat = _tridiagonal_pattern(12, device)
     A, vals = _random_matrix(pat, seed=3, dominance=2.0)
-    ilu = BlockILU0(pat).factorize(A)
+    ilu = BlockILU0(pat, component_threads=component_threads).factorize(A)
     x = np.random.default_rng(4).normal(size=(12, 6))
     b = (_dense(pat, vals) @ x.ravel()).reshape(12, 6)
     np.testing.assert_allclose(_apply(ilu, b, device), x, rtol=1e-11, atol=1e-11)
+
+
+def test_thread_layouts_agree(device):
+    """Six threads per row (GPU default) and one (CPU default) give the same solves to round-off."""
+    pat = _mesh_pattern("mixed", 3, device, perturb=0.1)
+    A, _ = _random_matrix(pat, seed=11)
+    b = np.random.default_rng(12).normal(size=(pat.n_rows, 6))
+    rows = _apply(BlockILU0(pat, component_threads=False).factorize(A), b, device)
+    comps = _apply(BlockILU0(pat, component_threads=True).factorize(A), b, device)
+    np.testing.assert_allclose(comps, rows, rtol=1e-13, atol=1e-14 * np.abs(rows).max())
 
 
 def test_iterative_ilu_converges_to_exact(cpu_device):

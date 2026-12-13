@@ -1,0 +1,120 @@
+"""Replay of fixed launch sequences as Warp graphs (CUDA graphs on GPUs).
+
+Level-scheduled triangular solves issue one kernel launch per level, more
+than a thousand per solve on the meshes of interest. Each ``wp.launch``
+costs several microseconds of Python and driver time, so on a GPU the
+solve is limited by launch overhead, not by the kernels. A sequence of
+launches that always runs on the same buffers can be captured once and
+replayed with a single :func:`warp.capture_launch`.
+
+:class:`GraphRunner` wraps such a sequence (the *body*, a function without
+arguments and without host synchronization). The first call runs the body
+eagerly, which also loads the Warp modules it needs; the second call
+captures it and launches the graph; later calls only launch. A change of
+``key`` (e.g. the pointers of a matrix the body reads) captures again. If
+capture fails (e.g. a CUDA device without a memory pool and a body that
+allocates), the runner falls back to eager execution for good.
+
+Capture is on by default on CUDA devices and off on the CPU (where it also
+works, which the tests use). The environment variable ``RANS_WARP_CAPTURE``
+(``0`` or ``1``) overrides the default, for profiling with and without it.
+"""
+
+from __future__ import annotations
+
+import os
+import warnings
+from collections.abc import Callable, Hashable
+
+import warp as wp
+
+__all__ = ["GraphRunner", "capture_default"]
+
+
+def capture_default(device) -> bool:
+    """Whether graph capture is on by default on a device.
+
+    Parameters
+    ----------
+    device : warp.context.Device or str
+        The device.
+
+    Returns
+    -------
+    bool
+        ``RANS_WARP_CAPTURE`` if set (``"0"``/``"1"``), else ``True`` on CUDA devices.
+    """
+    env = os.environ.get("RANS_WARP_CAPTURE", "").strip()
+    if env in ("0", "1"):
+        return env == "1"
+    return wp.get_device(device).is_cuda
+
+
+class GraphRunner:
+    """Run a fixed launch sequence, captured as a graph after its first call.
+
+    Parameters
+    ----------
+    device : warp.context.Device or str
+        Device the body launches on.
+    body : callable
+        Function without arguments that issues the launches. It must not read
+        device data on the host, and must use the same buffers on every call
+        (for a given ``key``).
+    enabled : bool or None, optional
+        Capture on or off; ``None`` uses :func:`capture_default`.
+
+    Attributes
+    ----------
+    enabled : bool
+        Whether capture is (still) used.
+    captures : int
+        Number of captures made (for tests and diagnostics).
+    """
+
+    def __init__(self, device, body: Callable[[], None], enabled: bool | None = None):
+        self.device = wp.get_device(device)
+        self.body = body
+        self.enabled = capture_default(self.device) if enabled is None else bool(enabled)
+        self.captures = 0
+        self._graph = None
+        self._key: Hashable = None
+        self._warm_key: Hashable = None
+
+    def reset(self) -> None:
+        """Drop the captured graph (the next call runs eagerly, the one after captures)."""
+        self._graph = None
+        self._key = self._warm_key = None
+
+    def __call__(self, key: Hashable = ()) -> None:
+        """Run the body: eagerly, or by launching the graph captured for ``key``.
+
+        Parameters
+        ----------
+        key : hashable, optional
+            Identifies the buffers the body uses; a new key captures again.
+        """
+        if not self.enabled:
+            self.body()
+            return
+        if self._graph is not None and key == self._key:
+            wp.capture_launch(self._graph)
+            return
+        if key != self._warm_key:  # first call for this key: eager, loads the modules
+            self._graph = None
+            self._warm_key = key
+            self.body()
+            return
+        try:
+            with wp.ScopedCapture(device=self.device, force_module_load=False) as cap:
+                self.body()
+        except Exception as err:  # noqa: BLE001 -- any capture failure: run eagerly from now on
+            warnings.warn(f"graph capture failed on {self.device} ({err}); running eagerly", RuntimeWarning,
+                          stacklevel=2)
+            self.enabled = False
+            self._graph = None
+            self.body()
+            return
+        self._graph, self._key = cap.graph, key
+        self.captures += 1
+        wp.capture_launch(self._graph)
