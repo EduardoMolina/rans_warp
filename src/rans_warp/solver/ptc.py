@@ -114,8 +114,8 @@ from rans_warp.linalg.precond import Preconditioner
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.types import mat66d, vec6d
 
-__all__ = ["CONTROLLERS", "PTCResult", "PTCSettings", "PTCStep", "cubic_minimum", "next_cfl", "next_cfl_ahrabi",
-           "solve_ptc"]
+__all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCResult", "PTCSettings", "PTCStep",
+           "cubic_minimum", "next_cfl", "next_cfl_ahrabi", "solve_ptc"]
 
 #: Accepted values of :attr:`PTCSettings.controller`.
 CONTROLLERS = ("ser", "ahrabi")
@@ -314,6 +314,9 @@ class PTCStep:
         ``"rho"`` or ``"T"``: the variable whose change sets the bound at ``limit_node``.
     extra : dict of str to float
         Values recorded by the ``callback`` of :func:`solve_ptc` (e.g. force coefficients).
+    attempts : list of PTCAttempt
+        Every linear solve of the step and its line search, in order (JFNK, then
+        the assembled retry); the last one is the step taken, if any.
     """
 
     iteration: int
@@ -327,6 +330,75 @@ class PTCStep:
     limit_node: int = -1
     limit_variable: str = ""
     extra: dict = field(default_factory=dict)
+    attempts: list = field(default_factory=list)
+
+    @property
+    def rejections(self) -> str:
+        """str: One-line summary of the attempts that were not taken (empty if none)."""
+        return "; ".join(a.summary() for a in self.attempts if not a.accepted)
+
+
+#: Values of :attr:`PTCAttempt.reason`.
+REJECTION_REASONS = ("linear", "limiter", "line search", "inadmissible")
+
+
+@dataclass
+class PTCAttempt:
+    """Diagnostics of one linear solve of a step and of its line search.
+
+    Attributes
+    ----------
+    operator : str
+        Krylov operator: ``"jfnk"`` or ``"assembled"``.
+    linear : KrylovResult
+        Outcome of the linear solve.
+    linear_relative : float
+        Linear residual over the norm of the right-hand side.
+    accepted : bool
+        Whether the step was taken with this attempt.
+    reason : str
+        Why it was not taken, one of :data:`REJECTION_REASONS` (empty when accepted):
+        ``"linear"``, the linear solve was not accepted (``linear_accept_tol`` with
+        ``"ahrabi"``, not converged for a JFNK attempt with ``"ser"``), so there was
+        no line search; ``"limiter"``, the update limiter bounds the relaxation below
+        :math:`\\omega_{min}`; ``"line search"``, the residual along the update gives
+        no acceptable relaxation; ``"inadmissible"``, no trial state was admissible
+        (negative pressure or temperature, or a non-finite residual).
+    limit : float
+        Relaxation bound of the update limiter (0 when there was no line search).
+    limit_node : int
+        Node that sets ``limit`` when it is below 1 (-1 otherwise).
+    limit_variable : str
+        ``"rho"``, ``"T"`` (``"ahrabi"``) or empty: the variable limited at ``limit_node``.
+    samples : list of tuple of float
+        ``(omega, norm)`` of every residual evaluation of the line search, in
+        order, starting with :math:`\\omega = 0`; the norm is the one the line search
+        tests (pseudo-transient or steady), ``inf`` for an inadmissible trial state.
+    omega : float
+        Relaxation chosen by the line search (:math:`\\omega_{opt}` with ``"ahrabi"``;
+        0 if none).
+    """
+
+    operator: str
+    linear: KrylovResult
+    linear_relative: float
+    accepted: bool = False
+    reason: str = ""
+    limit: float = 0.0
+    limit_node: int = -1
+    limit_variable: str = ""
+    samples: list = field(default_factory=list)
+    omega: float = 0.0
+
+    def summary(self) -> str:
+        """str: Compact description, e.g. ``jfnk: line search (lin 1.2e-01/100, limit 0.43, omega 0.05)``."""
+        s = f"{self.operator}: {self.reason or 'accepted'} (lin {self.linear_relative:.1e}/{self.linear.iterations}"
+        if self.reason != "linear":
+            s += f", limit {self.limit:.3g}"
+            if self.limit_node >= 0:
+                s += f" {self.limit_variable}@{self.limit_node}"
+            s += f", omega {self.omega:.3g}"
+        return s + ")"
 
 
 @dataclass
@@ -787,6 +859,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         lin_ok = False
         limit = 0.0
         limit_info = (-1, "")
+        attempts = []
         for attempt in ("jfnk", "assembled"):
             if attempt == "jfnk":
                 if not use_jfnk:
@@ -800,9 +873,12 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
                                      maxiter=st.linear_maxiter, precond=M)
             lin_ok = lin.converged or (ahrabi and lin.residual <= st.linear_accept_tol * bnorm)
+            info = PTCAttempt(attempt, lin, lin.residual / bnorm if bnorm > 0 else 0.0)
+            attempts.append(info)
             if not lin_ok and (attempt == "jfnk" or ahrabi):
                 # JFNK: e.g. non-smooth coefficients, fall back to the assembled Jacobian;
                 # ahrabi: a linear residual above tol_a rejects the step
+                info.reason = "linear"
                 continue
             if scaling.active:  # back to the unscaled unknowns: dU = D dU_hat
                 scaling.apply(dU, scaling.d, dU)
@@ -810,11 +886,16 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 Pt.zero_()
                 _add_pseudo_time(disc, dts, cfl, mask, Tm, dU, Pt, n, dev, irs)
             if ahrabi:
-                accepted, omega, rt, coeffs_t, limit, limit_info = _cubic_line_search(
+                accepted, omega, rt, coeffs_t, ls = _cubic_line_search(
                     disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs, scaling.norm, Pt, Rs)
+                limit, limit_info = ls["limit"], (ls["node"], ls["variable"])
             else:
-                accepted, omega, rt, coeffs_t = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev,
-                                                             vs, scaling.norm, Pt, Rs)
+                accepted, omega, rt, coeffs_t, ls = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n,
+                                                                 dev, vs, scaling.norm, Pt, Rs)
+            info.accepted = accepted
+            info.reason = "" if accepted else ls["reason"]
+            info.limit, info.limit_node, info.limit_variable = ls["limit"], ls["node"], ls["variable"]
+            info.samples, info.omega = ls["samples"], omega
             if accepted:
                 break
             # a rejected JFNK step is retried with the assembled Jacobian before the CFL number is cut
@@ -834,7 +915,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             else:
                 new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
         step = PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt,
-                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info)
+                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info, attempts=attempts)
         if callback is not None:
             step.extra = dict(callback(it, U) or {})
         result.history.append(step)
@@ -847,6 +928,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             rel = lin.residual / bnorm if bnorm > 0 else 0.0
             print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e}"
                   f"{'  jfnk' if attempt == 'jfnk' else ''}{'  dual' if dual else ''}{extra}", flush=True)
+            if any(not a.accepted for a in attempts):
+                for a in attempts:
+                    print(_attempt_line(a, disc.mesh.coords), flush=True)
         if not accepted and cfl <= st.cfl_min:
             break
         cfl = new_cfl
@@ -857,6 +941,19 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     return result
 
 
+def _attempt_line(a: PTCAttempt, coords) -> str:
+    """Verbose line of one attempt: linear solve, limiter bound and line-search samples."""
+    s = f"      {a.operator:>9}: {a.reason or 'accepted':<12} lin {a.linear.iterations:4d} its {a.linear_relative:8.2e}"
+    if a.reason == "linear":
+        return s
+    s += f" | limit {a.limit:.3g}"
+    if a.limit_node >= 0:
+        x = coords[a.limit_node]
+        s += f" {a.limit_variable or ''}@{a.limit_node} ({x[0]:.4g}, {x[1]:.4g}, {x[2]:.4g})"
+    s += " | R(w) " + " ".join(f"{w:.3g}:{v:.4e}" for w, v in a.samples)
+    return s + f" | omega {a.omega:.3g}"
+
+
 def _variable_set(disc) -> int:
     """1 for primitive unknowns, 0 for conservative ones."""
     return int(getattr(disc, "variables", "conservative") == "primitive")
@@ -864,17 +961,23 @@ def _variable_set(disc) -> int:
 
 def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int = 0,
                  norm=_norm, Pt=None, Rs=None):
-    """Limit and backtrack the update; return (accepted, omega, new steady residual norm, new coefficients).
+    """Limit and backtrack the update; return (accepted, omega, new steady residual norm, new coefficients,
+    diagnostics).
 
     With ``Pt`` (the pseudo-time term :math:`V/(\\sigma\\Delta t)\\,M\\Delta U`) the acceptance test uses the
     pseudo-transient residual :math:`R(U + \\omega\\Delta U) + \\omega P_t` (work array ``Rs``).
+    The diagnostics are a dict with the limiter bound ``limit`` (``node`` -1 and ``variable`` empty: the
+    limiter kernel does not locate it), the ``samples`` ``(omega, norm)`` and the rejection ``reason``.
     """
     omega_arr.fill_(1.0)
     wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[omega_arr], device=dev)
     omega = float(omega_arr.numpy()[0])
+    diag = {"limit": omega, "node": -1, "variable": "", "samples": [(0.0, r)], "reason": "line search"}
+    admissible = False
     for _ in range(st.max_backtracks + 1):
         bad.zero_()
         wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega), vs], outputs=[Ut, bad], device=dev)
+        rs = math.inf
         if int(bad.numpy()[0]) == 0:
             coeffs_t = disc.coefficients(Ut)
             disc.residual(Ut, coeffs_t, out=Rt)
@@ -885,16 +988,24 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
                 wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(omega)],
                           outputs=[Rs], device=dev)
                 rs = norm(Rs)
-            if math.isfinite(rt) and math.isfinite(rs) and rs <= st.ls_growth * r:
-                return True, omega, rt, coeffs_t
+            if not (math.isfinite(rt) and math.isfinite(rs)):
+                rs = math.inf
+        diag["samples"].append((omega, rs))
+        if math.isfinite(rs):
+            admissible = True
+            if rs <= st.ls_growth * r:
+                return True, omega, rt, coeffs_t, diag
         omega *= 0.5
-    return False, 0.0, None, None
+    if not admissible:
+        diag["reason"] = "inadmissible"
+    return False, 0.0, None, None, diag
 
 
 def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int,
                        norm, Pt, Rs):
-    """Line search of :cite:t:`ahrabi2020`; return (accepted, omega_opt, steady residual norm, coefficients, limit,
-    (limiting node, limiting variable)).
+    """Line search of :cite:t:`ahrabi2020`; return (accepted, omega_opt, steady residual norm, coefficients,
+    diagnostics): a dict with the limiter bound ``limit``, the limiting ``node`` and ``variable``, the
+    ``samples`` ``(omega, norm)`` in evaluation order and the rejection ``reason``.
 
     The pseudo-transient residual :math:`R(U + \\omega\\Delta U) + \\omega P_t` is evaluated at
     :math:`\\omega = \\tfrac14, \\tfrac12, 1` times the limiter bound :math:`\\omega_{\\rho T}` (at
@@ -910,24 +1021,31 @@ def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr
     wn = wnode.numpy()
     k = int(np.argmin(wn))
     limit = min(float(wn[k]), 1.0)
-    info = (k, "T" if int(which.numpy()[k]) else "rho") if limit < 1.0 else (-1, "")
+    node, variable = (k, "T" if int(which.numpy()[k]) else "rho") if limit < 1.0 else (-1, "")
+    diag = {"limit": limit, "node": node, "variable": variable, "samples": [(0.0, r)], "reason": ""}
+
+    def reject(w_opt, reason):
+        diag["reason"] = reason
+        return False, w_opt, None, None, diag
+
     if not limit > 0.0:
-        return False, 0.0, None, None, 0.0, info
+        return reject(0.0, "limiter")
 
     def evaluate(w):
         bad.zero_()
         wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(w), vs], outputs=[Ut, bad], device=dev)
-        if int(bad.numpy()[0]) != 0:
-            return math.inf, None, None
-        coeffs_t = disc.coefficients(Ut)
-        disc.residual(Ut, coeffs_t, out=Rt)
-        rt = norm(Rt)
-        wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(w)], outputs=[Rs],
-                  device=dev)
-        rs = norm(Rs)
-        if not (math.isfinite(rt) and math.isfinite(rs)):
-            return math.inf, None, None
-        return rs, rt, coeffs_t
+        out = (math.inf, None, None)
+        if int(bad.numpy()[0]) == 0:
+            coeffs_t = disc.coefficients(Ut)
+            disc.residual(Ut, coeffs_t, out=Rt)
+            rt = norm(Rt)
+            wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(w)], outputs=[Rs],
+                      device=dev)
+            rs = norm(Rs)
+            if math.isfinite(rt) and math.isfinite(rs):
+                out = (rs, rt, coeffs_t)
+        diag["samples"].append((w, out[0]))
+        return out
 
     omegas = [0.0, 0.25 * limit, 0.5 * limit, limit]
     values = [r]
@@ -935,9 +1053,13 @@ def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr
     for w in omegas[1:]:
         last = evaluate(w)
         values.append(last[0])
+    if not any(math.isfinite(v) for v in values[1:]):
+        return reject(0.0, "inadmissible")
+    # below omega_min: the limiter bound itself is too small, or the residual along the update is
+    why = "limiter" if limit < st.omega_min else "line search"
     w_opt = cubic_minimum(omegas, values)
     if w_opt < st.omega_min:
-        return False, w_opt, None, None, limit, info
+        return reject(w_opt, why)
     if w_opt == omegas[3]:
         rs, rt, coeffs_t = last
     else:
@@ -946,11 +1068,11 @@ def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr
         if not rs <= values[best]:  # the cubic was a poor model: take the best sample
             w_opt = omegas[best]
             if w_opt < st.omega_min:
-                return False, w_opt, None, None, limit, info
+                return reject(w_opt, why)
             rs, rt, coeffs_t = evaluate(w_opt)
     if coeffs_t is None:
-        return False, 0.0, None, None, limit, info
-    return True, w_opt, rt, coeffs_t, limit, info
+        return reject(0.0, "inadmissible")
+    return True, w_opt, rt, coeffs_t, diag
 
 
 def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev, mask=None,

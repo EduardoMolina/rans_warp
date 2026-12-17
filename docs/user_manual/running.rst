@@ -34,6 +34,23 @@ has walls, the force coefficients (see ``force_interval`` below):
        1   3.1773e-03  5.000e+00  0.938       7  2.76e-05
      ...
 
+When a step, or one of its attempts, is not taken (a JFNK solve retried with
+the assembled Jacobian, or a rejected step), one line per attempt follows:
+the operator, the reason (``linear``: linear residual above
+``linear_accept_tol``; ``limiter``: the density/temperature limiter bounds the
+relaxation below ``omega_min``; ``line search``: the residual along the update
+gives no acceptable relaxation; ``inadmissible``: every trial state was
+inadmissible), the GMRES iterations and relative linear residual, the
+limiter bound with the node and variable that set it, the line-search samples
+:math:`\omega{:}\,\|R\|` (pseudo-transient norm with ``controller =
+"ahrabi"``) and the chosen relaxation:
+
+.. code-block:: text
+
+     42   3.1415e-06  1.139e+03  0.000     100  1.02e-01  dual
+             jfnk: line search  lin  100 its 1.02e-01 | limit 1 | R(w) 0:3.14e-06 0.25:3.3e-06 ... | omega 0.0312
+        assembled: line search  lin  100 its 1.10e-01 | limit 0.61 T@73484 (12.65, -18.51, -0.1603) | ...
+
 The command exits with status 0 if the residual reached the tolerance and 1
 otherwise.
 
@@ -51,8 +68,10 @@ Output files
    The slip-wall surfaces with the same fields, for surface :math:`C_p` plots.
 ``<name>_history.csv``
    Convergence history (one row per step: residual, CFL, relaxation,
-   linear iterations and residual, wall time, and ``CL``, ``CD``, ``CM``
-   when recorded).
+   linear iterations and residual, wall time, Krylov operator of the last
+   attempt, limiter bound, a summary of the attempts that were not taken
+   (``rejections``, e.g. ``jfnk: line search (lin 1.0e-01/100, limit 1,
+   omega 0.0312)``), and ``CL``, ``CD``, ``CM`` when recorded).
 ``<name>_summary.json``
    Final state: convergence flag, steps, initial and final residual norms,
    wall time, node count, equations, whether the reconstructed viscous flux

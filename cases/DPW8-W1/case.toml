@@ -1,11 +1,17 @@
 # DPW-8 scatter test case 1d: DPW-III wing W1, steady RANS, SA-neg (all terms)
 # M 0.76, Re 5e6 on Cref = 7.7778 in, T 322.22 K (580 R), alpha 0.5 deg, chi_inf 3,
 # Pr 0.72, Pr_t 0.9, adiabatic wall. Grid in inches (semispan 30), symmetry plane y = 0.
-# Status (M6): with primitive unknowns the wall survives the start-up transient (30 steps run);
-# a full run is pending. See docs/verification (airfoil and wing cases).
+# Solver and discretization: those of cases/onera_m6/turb_hexa.toml (Ahrabi-Mavriplis controller,
+# ILUB with a dual-CFL matrix, JFNK from the first step, RCM ordering, pressure shock switch).
+# Status (2026-12-16): drops 5 orders in 150 steps, then cycles at the CFL cap: every step above
+# CFL 1000 ("dual") is rejected (JFNK and the assembled retry), the CFL number falls by 1.5^3 and
+# climbs back. The attempt lines printed under a rejected step (and the "rejections" column of the
+# history CSV) give the reason: linear, limiter, line search or inadmissible.
+# Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
 
 [mesh]
 file = "L1.cgns"
+reorder = "rcm"                        # ILU(0) ordering, as on the ONERA M6 grid
 
 [flow]
 equations = "rans"
@@ -37,22 +43,34 @@ moment_center = [6.0726, 0.0, 0.0]
 
 [discretization]
 variables = "primitive"                # (p, u, T, nu_tilde): the wall density is well determined
-shock_capturing = false                # sc_method = "larsson" removes the shock oscillations but stalls (M6)
-viscous_strong_residual = true
+shock_capturing = true
+sc_method = "pressure"                 # Ahrabi-Mavriplis switch, rho h_t dissipation
+sc_pressure_kappa = 0.5                # untuned
+sc_pressure_ramp = [0.05, 0.2]         # untuned
+viscous_strong_residual = false
 
-[solver]
-max_iterations = 400
+[solver]                               # Ahrabi and Mavriplis (2020), see the theory manual
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+omega_min = 0.1
+max_change = 0.2                       # theta: relative change of density and temperature
+linear_tol = 1e-3
+linear_restart = 100                   # no restarts
+linear_maxiter = 100
+preconditioner = "ilub"                # 20 Richardson sweeps on ILU(0) of the dual-CFL matrix
+cfl_cap = 1000.0
+ilub_sweeps = 20
+ilub_relaxation = 0.4
+jfnk_below = inf                       # exact Jacobian action from the first step
+max_iterations = 150
 rel_tol = 1e-10
-cfl_initial = 10.0
-cfl_growth_min = 1.2
-cfl_floor_above = 1e-8
-preconditioner = "ilu0"
 turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no longer dominates the norms
 
 [output]
 directory = "output"
 name = "w1_L1"
-force_interval = 5
+force_interval = 1
 
 [runtime]
 device = "cpu"

@@ -77,11 +77,12 @@ def write_history(path: str | Path, result: PTCResult) -> Path:
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["iteration", "residual", "cfl", "relaxation", "linear_iterations", "linear_residual", "seconds",
-                    *keys])
-        w.writerow([0, f"{result.initial_residual:.6e}", "", "", "", "", ""] + [""] * len(keys))
+                    "operator", "limit", "rejections", *keys])
+        w.writerow([0, f"{result.initial_residual:.6e}", "", "", "", "", "", "", "", ""] + [""] * len(keys))
         for h in result.history:
             w.writerow([h.iteration, f"{h.residual:.6e}", f"{h.cfl:.4e}", f"{h.relaxation:.4f}",
-                        h.linear.iterations, f"{h.linear.residual:.4e}", f"{h.seconds:.3f}"]
+                        h.linear.iterations, f"{h.linear.residual:.4e}", f"{h.seconds:.3f}",
+                        h.operator, f"{h.limit:.4g}", h.rejections]
                        + [f"{h.extra[k]:.8e}" if k in h.extra else "" for k in keys])
     return path
 

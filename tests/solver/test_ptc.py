@@ -198,6 +198,15 @@ def test_rejected_jfnk_step_is_retried_with_assembled_jacobian(cpu_device):
     assert all(h.relaxation > 0 for h in res.history)  # no rejected step
     assert res.history[6].operator == "assembled"  # step 7: JFNK rejected, retried with the assembled Jacobian
     assert any(h.operator == "jfnk" for h in res.history[7:])
+    # the attempts record why: the JFNK update failed the (SER backtracking) line search
+    jf, asm = res.history[6].attempts
+    assert (jf.operator, jf.accepted, jf.reason) == ("jfnk", False, "line search")
+    assert (asm.operator, asm.accepted, asm.reason) == ("assembled", True, "")
+    assert len(jf.samples) == 1 + 1 + PTCSettings().max_backtracks  # omega = 0, then every halving
+    assert jf.samples[0] == (0.0, res.history[5].residual)
+    assert all(v > PTCSettings().ls_growth * jf.samples[0][1] for _, v in jf.samples[1:])
+    assert res.history[6].rejections.startswith("jfnk: line search (lin ")
+    assert all(h.rejections == "" for i, h in enumerate(res.history) if i != 6)
 
 
 def test_ptc_primitive_variables(cpu_device):
@@ -325,6 +334,16 @@ def test_ptc_ahrabi_controller_reaches_the_same_solution(variables, cpu_device):
         else:
             assert nxt.cfl == pytest.approx(max(s.cfl / 8.0, st.cfl_min))
     assert any(s.limit < 1.0 for s in h)  # the rho/T limiter acted in the transient
+    for s, prev in zip(h, [b.initial_residual] + [s.residual for s in h[:-1]]):
+        a_ = s.attempts[-1]  # the cubic line search sampled 0, 1/4, 1/2 and 1 times the bound
+        assert [w for w, _ in a_.samples[:4]] == pytest.approx([0.0, 0.25 * s.limit, 0.5 * s.limit, s.limit])
+        assert a_.samples[0][1] == prev and a_.limit == s.limit
+        if a_.accepted:
+            assert a_.omega == s.relaxation >= st.omega_min
+        else:  # omega_opt is kept for the report; the step itself took none of the update
+            assert s.relaxation == 0.0 and a_.omega < st.omega_min
+            assert a_.reason == ("limiter" if a_.limit < st.omega_min else "line search")
+        assert len(a_.samples) in (4, 5, 6)  # plus omega_opt, plus the best sample if the cubic was poor
     assert all(0.0 <= s.relaxation <= s.limit + 1e-15 for s in h)
     for s in h:  # the node and variable that set the bound are reported
         if 0.0 < s.limit < 1.0:
@@ -342,6 +361,11 @@ def test_ptc_ahrabi_rejects_a_poor_linear_solve(cpu_device):
     res = solve_ptc(disc, disc.freestream_state(), st)
     assert all(h.relaxation == 0.0 for h in res.history)
     assert res.history[1].cfl == pytest.approx(1e3 / 8.0)
+    for h in res.history:  # no line search after a rejected linear solve
+        (a,) = h.attempts
+        assert (a.operator, a.reason, a.samples) == ("assembled", "linear", [])
+        assert a.linear_relative > 1e-12
+        assert h.rejections == f"assembled: linear (lin {a.linear_relative:.1e}/1)"
     np.testing.assert_array_equal(res.U.numpy(), disc.freestream_state().numpy())
 
 
@@ -358,3 +382,47 @@ def test_ptc_dual_cfl_and_ilub(pc, cpu_device):
     np.testing.assert_allclose(res.U.numpy(), ref.U.numpy(), atol=1e-8)
     assert any(h.cfl > 50.0 for h in res.history)  # the cap was active
     assert all(h.operator == "jfnk" for h in res.history)
+
+
+def test_ptc_ahrabi_reports_a_limiter_rejection(cpu_device, capsys):
+    """A limiter bound below omega_min rejects the step with reason "limiter" and names the node."""
+    disc, _ = _mms_problem("hex", 3, cpu_device, variables="primitive")
+    X0 = disc.freestream_state().numpy()
+    X0[:, 4] *= 0.5  # a strong temperature transient: the first update changes T by far more than 1 %
+    st = PTCSettings(controller="ahrabi", cfl_initial=1e4, max_change=0.01, omega_min=0.5, max_iterations=1,
+                     rel_tol=1e-30, abs_tol=0.0, jfnk_below=float("inf"), verbose=True)
+    res = solve_ptc(disc, wp.array(X0, dtype=vec6d, device=cpu_device), st)
+    (h,) = res.history
+    assert h.relaxation == 0.0 and h.operator == "assembled"
+    assert [a.operator for a in h.attempts] == ["jfnk", "assembled"]  # JFNK rejected, then the retry
+    for a in h.attempts:
+        assert not a.accepted and a.reason == "limiter"
+        assert 0.0 < a.limit < st.omega_min and a.omega < st.omega_min
+        assert 0 <= a.limit_node < disc.mesh.n_nodes and a.limit_variable in ("rho", "T")
+        assert len(a.samples) == 4 and a.samples[0] == (0.0, res.initial_residual)
+    out = capsys.readouterr().out.splitlines()
+    i = next(k for k, line in enumerate(out) if line.split()[:1] == ["1"])
+    assert out[i + 1].split()[:2] == ["jfnk:", "limiter"]
+    assert out[i + 2].split()[:2] == ["assembled:", "limiter"]
+    assert "R(w) 0:" in out[i + 1] and f"@{h.attempts[0].limit_node} (" in out[i + 1]
+
+
+def test_ptc_attempts_of_clean_steps_and_history_columns(cpu_device, tmp_path, capsys):
+    """Accepted steps carry one attempt, print no attempt lines, and the CSV has the diagnostic columns."""
+    import csv
+
+    from rans_warp.solver.driver import write_history
+
+    disc, _ = _mms_problem("hex", 2, cpu_device)
+    res = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-8, jfnk=False, verbose=True))
+    assert res.converged
+    for h in res.history:
+        (a,) = h.attempts
+        assert (a.operator, a.accepted, a.reason, a.omega) == ("assembled", True, "", h.relaxation)
+        assert a.linear is h.linear and a.linear_relative < 1e-8
+    assert not any(":" in line for line in capsys.readouterr().out.splitlines())
+    with open(write_history(tmp_path / "h.csv", res)) as fh:
+        rows = list(csv.DictReader(fh))
+    assert {"operator", "limit", "rejections"} <= set(rows[0])
+    assert [r["operator"] for r in rows[1:]] == ["assembled"] * len(res.history)
+    assert all(r["rejections"] == "" for r in rows)
