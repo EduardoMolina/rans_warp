@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import warp as wp
 
 from rans_warp.config.case import CaseConfig
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
@@ -16,14 +18,17 @@ from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.discretization.rans import RANSDiscretization
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.pyvista_io import write_boundary, write_volume
+from rans_warp.io.restart import RestartData, read_restart, write_restart
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
+from rans_warp.physics.variables import to_conservative
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
 from rans_warp.runtime import initialize
-from rans_warp.solver.ptc import PTCResult, solve_ptc
+from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
+from rans_warp.types import vec6d
 
-__all__ = ["RunResult", "build_discretization", "run_case", "write_history"]
+__all__ = ["RunResult", "build_discretization", "history_csv", "load_restart", "run_case", "write_history"]
 
 
 @dataclass
@@ -42,7 +47,7 @@ class RunResult:
         Solver result (final state and history).
     files : dict of str to pathlib.Path
         Written files: ``volume`` (.vtu), ``walls`` (.vtp, if any), ``history``
-        (.csv) and ``summary`` (.json).
+        (.csv), ``restart`` (.h5) and ``summary`` (.json).
     seconds : float
         Total wall time.
     forces : ForceCoefficients or None
@@ -57,7 +62,50 @@ class RunResult:
     forces: ForceCoefficients | None = field(default=None)
 
 
-def write_history(path: str | Path, result: PTCResult) -> Path:
+def history_csv(result: PTCResult, previous: str = "") -> str:
+    """The convergence history as CSV text.
+
+    Parameters
+    ----------
+    result : PTCResult
+        Solver result.
+    previous : str, optional
+        History of the runs before a restart (CSV text, as stored in the restart
+        file): its rows come first, then the steps of ``result`` (the restart state
+        itself, row ``result.first_iteration``, is the last previous row). Columns
+        that only one of them has are left empty in the other's rows.
+
+    Returns
+    -------
+    str
+        Header and one row per step, starting with the initial state.
+    """
+    keys = list(dict.fromkeys(k for h in result.history for k in h.extra))
+    header = ["iteration", "residual", "cfl", "relaxation", "linear_iterations", "linear_residual", "seconds",
+              "operator", "limit", "rejections", *keys]
+    rows = []
+    if not previous:
+        r0 = result.initial_residual if result.start_residual is None else result.start_residual
+        rows.append({"iteration": result.first_iteration, "residual": f"{r0:.6e}"})
+    for h in result.history:
+        rows.append({"iteration": h.iteration, "residual": f"{h.residual:.6e}", "cfl": f"{h.cfl:.4e}",
+                     "relaxation": f"{h.relaxation:.4f}", "linear_iterations": h.linear.iterations,
+                     "linear_residual": f"{h.linear.residual:.4e}", "seconds": f"{h.seconds:.3f}",
+                     "operator": h.operator, "limit": f"{h.limit:.4g}", "rejections": h.rejections,
+                     **{k: f"{v:.8e}" for k, v in h.extra.items()}})
+    if previous:
+        reader = csv.DictReader(io.StringIO(previous))
+        old = list(reader)
+        header = list(dict.fromkeys([*(reader.fieldnames or []), *header]))
+        rows = old + rows
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=header, restval="", lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()
+
+
+def write_history(path: str | Path, result: PTCResult, previous: str = "") -> Path:
     """Write the convergence history as CSV.
 
     Parameters
@@ -66,6 +114,8 @@ def write_history(path: str | Path, result: PTCResult) -> Path:
         Output file.
     result : PTCResult
         Solver result.
+    previous : str, optional
+        History of the runs before a restart (see :func:`history_csv`).
 
     Returns
     -------
@@ -73,18 +123,47 @@ def write_history(path: str | Path, result: PTCResult) -> Path:
         The written file.
     """
     path = Path(path)
-    keys = list(dict.fromkeys(k for h in result.history for k in h.extra))
-    with open(path, "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["iteration", "residual", "cfl", "relaxation", "linear_iterations", "linear_residual", "seconds",
-                    "operator", "limit", "rejections", *keys])
-        w.writerow([0, f"{result.initial_residual:.6e}", "", "", "", "", "", "", "", ""] + [""] * len(keys))
-        for h in result.history:
-            w.writerow([h.iteration, f"{h.residual:.6e}", f"{h.cfl:.4e}", f"{h.relaxation:.4f}",
-                        h.linear.iterations, f"{h.linear.residual:.4e}", f"{h.seconds:.3f}",
-                        h.operator, f"{h.limit:.4g}", h.rejections]
-                       + [f"{h.extra[k]:.8e}" if k in h.extra else "" for k in keys])
+    path.write_text(history_csv(result, previous))
     return path
+
+
+def load_restart(path: str | Path, disc: EulerDiscretization, equations: str | None = None,
+                 cfl: float | None = None) -> tuple:
+    """Initial state and controller state of a run that continues from a restart file.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Restart file (:mod:`rans_warp.io.restart`).
+    disc : EulerDiscretization
+        Discretization of the run (its mesh numbering and variables).
+    equations : str, optional
+        Governing equations of the run (checked against the file).
+    cfl : float, optional
+        CFL number of the first step (default: the saved one).
+
+    Returns
+    -------
+    U0 : warp.array
+        Initial state in the variables of ``disc`` (the saved state itself when the
+        variables are the same, converted through the conservative state otherwise).
+    start : PTCRestart
+        Steps taken, first CFL number and reference residual.
+    history : str
+        Convergence history so far (CSV text).
+
+    Raises
+    ------
+    rans_warp.io.restart.RestartError
+        If the file does not match the mesh or the equations.
+    """
+    data = read_restart(path)
+    data.check_mesh(disc.mesh.coords, equations)
+    if data.variables == disc.variables:
+        U0 = wp.array(data.state, dtype=vec6d, device=disc.device)
+    else:
+        U0 = disc.solver_state(to_conservative(data.state, data.variables))
+    return U0, PTCRestart(data.iteration, data.cfl if cfl is None else cfl, data.initial_residual), data.history
 
 
 def build_discretization(case: CaseConfig, mesh: UnstructuredMesh) -> EulerDiscretization:
@@ -158,10 +237,29 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
             return {"CL": c.CL, "CD": c.CD, "CM": c.CM}
         return None
 
-    result = solve_ptc(disc, disc.freestream_state(), solver, callback=monitor)
+    U0, start, previous = disc.freestream_state(), None, ""
+    if case.restart is not None:
+        U0, start, previous = load_restart(case.restart.file, disc, case.flow.equations, case.restart.cfl)
+        if verbose:
+            print(f"restart from {case.restart.file} (step {start.iteration}, CFL {start.cfl:.4g})", flush=True)
 
     out = case.output.directory
     out.mkdir(parents=True, exist_ok=True)
+    restart_file = case.output.restart_file
+
+    def save(res):
+        return write_restart(restart_file, RestartData(
+            state=res.U.numpy(), variables=disc.variables, coords=np.asarray(mesh.coords), iteration=res.iteration,
+            cfl=res.cfl, initial_residual=res.initial_residual, residual=res.residual,
+            equations=case.flow.equations, history=history_csv(res, previous)))
+
+    interval = case.output.restart_interval
+
+    def checkpoint(res):
+        if interval and res.iteration % interval == 0:
+            save(res)
+
+    result = solve_ptc(disc, U0, solver, callback=monitor, restart=start, checkpoint=checkpoint if interval else None)
     Uc = disc.conservative(result.U)
     fields = flow_fields(Uc, fs)
     files = {"volume": None}
@@ -180,10 +278,12 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     if walls:
         files["walls"] = write_boundary(out / f"{case.output.name}_walls.vtp", mesh, point_data=fields, markers=walls)
         forces = force_coefficients(disc, result.U, case.reference)
-    files["history"] = write_history(out / f"{case.output.name}_history.csv", result)
+    files["history"] = write_history(out / f"{case.output.name}_history.csv", result, previous)
+    files["restart"] = save(result)
     seconds = time.perf_counter() - t0
     summary = {
-        "converged": bool(result.converged), "steps": len(result.history),
+        "converged": bool(result.converged), "steps": len(result.history), "iteration": result.iteration,
+        "restarted_from": str(case.restart.file) if case.restart is not None else None,
         "initial_residual": result.initial_residual, "residual": result.residual, "seconds": seconds,
         "nodes": mesh.n_nodes, "equations": case.flow.equations,
         "viscous_strong_residual": bool(getattr(disc, "viscous_strong_residual", False)),

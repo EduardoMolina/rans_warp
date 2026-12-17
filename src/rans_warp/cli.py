@@ -10,7 +10,9 @@ Commands
     (``.vtu``); with ``--boundary FILE.vtp`` also write the boundary surface.
 ``run CASE.toml``
     Run a case file (see :mod:`rans_warp.config.case`); ``--device`` overrides
-    the case's device.
+    the case's device; ``--restart FILE`` continues from a restart file (and
+    ``--restart-cfl X`` sets the first CFL number), overriding ``[solver]
+    restart`` and ``restart_cfl``.
 ``devices``
     List the Warp devices.
 """
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 __all__ = ["main"]
 
@@ -51,10 +54,24 @@ def _cmd_run(args) -> int:
     from rans_warp.config.case import load_case
     from rans_warp.solver.driver import run_case
 
+    from rans_warp.config.case import RestartConfig
+    from rans_warp.io.restart import RestartError
+
     case = load_case(args.case)
     if args.device is not None:
         case = replace(case, device=args.device)
-    result = run_case(case, verbose=not args.quiet)
+    if args.restart is not None:
+        case = replace(case, restart=RestartConfig(Path(args.restart).resolve(), args.restart_cfl))
+    elif args.restart_cfl is not None:
+        if case.restart is None:
+            print("error: --restart-cfl needs --restart or [solver] restart", file=sys.stderr)
+            return 2
+        case = replace(case, restart=replace(case.restart, cfl=args.restart_cfl))
+    try:
+        result = run_case(case, verbose=not args.quiet)
+    except RestartError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0 if result.solution.converged else 1
 
 
@@ -95,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("run", help="run a case file")
     p.add_argument("case")
     p.add_argument("--quiet", action="store_true", help="no progress output")
+    p.add_argument("--restart", metavar="FILE", help="continue from this restart file (overrides [solver] restart)")
+    p.add_argument("--restart-cfl", metavar="CFL", type=float,
+                   help="CFL number of the first step of a restart (default: the saved one)")
     p.set_defaults(func=_cmd_run)
 
     p = sub.add_parser("devices", help="list Warp devices")

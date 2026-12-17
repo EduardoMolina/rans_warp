@@ -72,6 +72,17 @@ force coefficients (grid units)::
     length = 7.7778
     moment_center = [6.0726, 0.0, 0.0]
 
+A run continues a previous one from its restart file (written to the output
+directory as ``<name>_restart.h5`` at the end of every run, and every
+``restart_interval`` steps)::
+
+    [solver]
+    restart = "output/w1_L1_restart.h5"  # relative to the case file
+    restart_cfl = 500.0                  # optional: first CFL number (default: the saved one)
+
+    [output]
+    restart_interval = 10                # also write the restart file every 10 steps
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -88,8 +99,8 @@ from rans_warp.post.forces import ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
 __all__ = [
-    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "TURBULENCE_MODELS",
-    "WallConfig", "load_case", "parse_case",
+    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "RestartConfig",
+    "TURBULENCE_MODELS", "WallConfig", "load_case", "parse_case",
 ]
 
 EQUATIONS = ("euler", "navier_stokes", "rans")
@@ -231,11 +242,40 @@ class OutputConfig:
     force_interval : int
         Record the force coefficients in the history every this many steps
         (0: only at the end).
+    restart_interval : int
+        Also write the restart file ``<name>_restart.h5`` every this many steps
+        (0: only at the end of the run).
     """
 
     directory: Path
     name: str = "solution"
     force_interval: int = 1
+    restart_interval: int = 0
+
+    @property
+    def restart_file(self) -> Path:
+        """pathlib.Path: The restart file this run writes."""
+        return self.directory / f"{self.name}_restart.h5"
+
+
+@dataclass(frozen=True)
+class RestartConfig:
+    """Start from a restart file (``[solver] restart`` and ``restart_cfl``).
+
+    Attributes
+    ----------
+    file : pathlib.Path
+        Restart file (:mod:`rans_warp.io.restart`), absolute.
+    cfl : float or None
+        CFL number of the first step (``None``: the one saved in the file).
+    """
+
+    file: Path
+    cfl: float | None = None
+
+    def __post_init__(self):
+        if self.cfl is not None and not self.cfl > 0.0:
+            raise ValueError("restart_cfl must be positive")
 
 
 @dataclass(frozen=True)
@@ -265,6 +305,8 @@ class CaseConfig:
         Turbulence model options (``equations = "rans"`` only).
     reference : ReferenceValues
         Reference values of the force coefficients.
+    restart : RestartConfig or None
+        Continue from a restart file (``None``: start from the free stream).
     """
 
     mesh: MeshConfig
@@ -277,6 +319,7 @@ class CaseConfig:
     device: str | None = None
     turbulence: SAModel | None = None
     reference: ReferenceValues = field(default_factory=ReferenceValues)
+    restart: RestartConfig | None = None
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
@@ -364,7 +407,18 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
                             f"choose from {[k.name.lower() for k in BCKind]}") from None
 
     disc = _build(EulerSettings, data.get("discretization", {}), "discretization")
-    solver = _build(PTCSettings, data.get("solver", {}), "solver")
+    sdata = dict(data.get("solver", {}))
+    restart_file, restart_cfl = sdata.pop("restart", None), sdata.pop("restart_cfl", None)
+    solver = _build(PTCSettings, sdata, "solver")
+    restart = None
+    if restart_file is not None:
+        try:
+            restart = RestartConfig((base / str(restart_file)).resolve(),
+                                    None if restart_cfl is None else float(restart_cfl))
+        except (TypeError, ValueError) as exc:
+            raise CaseError(f"Invalid [solver]: {exc}") from exc
+    elif restart_cfl is not None:
+        raise CaseError("[solver] 'restart_cfl' needs 'restart'")
     out = dict(data.get("output", {}))
     out_cfg = _build(OutputConfig, out, "output", directory=(base / out.get("directory", "output")).resolve())
     runtime = dict(data.get("runtime", {}))
@@ -373,8 +427,10 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
         raise CaseError(f"Unknown key(s) in [runtime]: {sorted(unknown)}; allowed: ['device']")
     if out_cfg.force_interval < 0:
         raise CaseError("Invalid [output]: force_interval must be non-negative")
+    if out_cfg.restart_interval < 0:
+        raise CaseError("Invalid [output]: restart_interval must be non-negative")
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
-                      reference)
+                      reference, restart)
 
 
 def load_case(path: str | Path) -> CaseConfig:

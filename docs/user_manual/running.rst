@@ -72,8 +72,14 @@ Output files
    attempt, limiter bound, a summary of the attempts that were not taken
    (``rejections``, e.g. ``jfnk: line search (lin 1.0e-01/100, limit 1,
    omega 0.0312)``), and ``CL``, ``CD``, ``CM`` when recorded).
+``<name>_restart.h5``
+   Restart file: the final state, the step count, the CFL number of the next
+   step and the history so far (see `Restarting a run`_). Written at the end
+   of every run, and every ``restart_interval`` steps when that is set.
 ``<name>_summary.json``
-   Final state: convergence flag, steps, initial and final residual norms,
+   Final state: convergence flag, steps of this run, total steps
+   (``iteration``), the restart file it started from (``restarted_from``),
+   initial and final residual norms,
    wall time, node count, equations, whether the reconstructed viscous flux
    was used, and the force coefficients (total, pressure and viscous parts;
    :class:`~rans_warp.post.forces.ForceCoefficients`).
@@ -372,8 +378,51 @@ Sections
    the viscous traction on the wall divided by :math:`q_\infty`.
    ``force_interval`` (default 1) records the force coefficients in the
    history every this many steps (0: only at the end).
+   ``restart_interval`` (default 0) also writes the restart file every this
+   many steps, so that a run that is stopped (or killed) can be continued.
 ``[runtime]``
    ``device``: a Warp device alias (``"cpu"``, ``"cuda:0"``).
+
+Restarting a run
+----------------
+
+Every run writes ``<name>_restart.h5`` (:mod:`rans_warp.io.restart`). A later
+run continues from it when the case names it, or with ``--restart``:
+
+.. code-block:: toml
+
+   [solver]
+   restart = "output/w1_L1_restart.h5"   # relative to the case file
+   restart_cfl = 500.0                   # optional: CFL number of the first step
+
+.. code-block:: bash
+
+   rans-warp run cases/DPW8-W1/case.toml --restart cases/DPW8-W1/output/w1_L1_restart.h5
+   rans-warp run cases/DPW8-W1/case.toml --restart cases/DPW8-W1/output/w1_L1_restart.h5 --restart-cfl 500
+
+``--restart`` and ``--restart-cfl`` override ``[solver] restart`` and
+``restart_cfl``; the ``--restart`` path is relative to the current directory,
+the ``[solver] restart`` one to the case file. The restarted run
+
+* starts from the saved state; the steps are numbered after the saved step
+  count, and ``max_iterations`` counts the steps of the new run;
+* starts with the saved CFL number (the one the controller would have used
+  for the next step), unless ``restart_cfl`` is given; ``cfl_initial`` is not
+  used;
+* measures ``rel_tol`` (and ``jfnk_below``, ``cfl_floor_above``) against the
+  initial residual of the first run, so the target does not move;
+* writes a history file that holds the earlier steps as well, and its own
+  restart file (which may overwrite the one it started from: it is written
+  to a temporary file and renamed).
+
+The mesh must be the same grid with the same node numbering (the same
+``[mesh] reorder``), and the equations the same; the run stops with an error
+otherwise. Everything else (discretization, solver settings, the output name,
+the device) may change, which is what a restart is for, e.g. to continue a
+stalled run with other controller settings. A restart between
+``variables = "conservative"`` and ``"primitive"`` converts the state; with
+the same variables (and settings, on the same device) the restarted run
+repeats the steps of an uninterrupted one exactly.
 
 Running from Python
 -------------------

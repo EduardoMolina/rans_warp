@@ -4,8 +4,9 @@ Input and output files
 .. admonition:: Status
 
    Mesh input (CGNS, SU2, VTK), mesh conversion and PyVista output of meshes
-   and nodal fields are implemented (M1). Solution and restart files follow
-   with the flow solver.
+   and nodal fields are implemented (M1). Solutions are written as VTK files and
+   restart files as HDF5 (:mod:`rans_warp.io.restart`; see
+   :doc:`running`, "Restarting a run").
 
 Reading a mesh
 --------------

@@ -125,7 +125,7 @@ rans_warp/
 | M6 | SA-neg RANS | Wall distance (wp.Mesh BVH), SA-neg terms + Jacobian, then QCR2000, RC, CC as switchable options | SA MMS (Oliver/Eça manufactured solutions); NASA TMR 2D flat plate (extruded), bump-in-channel, NACA0012 vs CFL3D/FUN3D reference Cf/CL/CD; negative-ν̃ branch unit tests |
 | M7 | Multi-GPU | Partitioner (RCB default, pymetis optional), halo exchange, distributed residual/Jacobian/FGMRES, local (additive-Schwarz) preconditioners | **CPU simulated ranks on Mac**: partitioned residual/J·v/GMRES ≡ serial to round-off; `multigpu` marker tests + strong/weak scaling on AWS |
 | M8 | URANS BDF2 | BDF2 with PTC sub-iterations, BDF1 start, physical-time restart | temporal order O(Δt²) via time-MMS; convected vortex; oscillating-airfoil / cylinder shedding Strouhal |
-| M9 | Post & robustness | Forces/moments by family, Cp/Cf, sectional cuts, restart, convergence monitors, memory budget report | force integration on analytic surfaces; restart bitwise continuation |
+| M9 | Post & robustness | Forces/moments by family, Cp/Cf, sectional cuts, restart (steady restart done early, M6v9), convergence monitors, memory budget report | force integration on analytic surfaces; restart bitwise continuation |
 | M10 | Applications | DPW-8 CRM WB (Re sweep, buffet URANS) and HLPW-6 CRM-HL: grid ingestion, memory sizing, AWS run scripts, comparison with workshop data | ingest + 1-iteration smoke tests on coarse grids; full runs on AWS |
 
 **Memory / risk notes for the user**

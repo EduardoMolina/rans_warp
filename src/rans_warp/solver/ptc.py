@@ -114,7 +114,7 @@ from rans_warp.linalg.precond import Preconditioner
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.types import mat66d, vec6d
 
-__all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCResult", "PTCSettings", "PTCStep",
+__all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCRestart", "PTCResult", "PTCSettings", "PTCStep",
            "cubic_minimum", "next_cfl", "next_cfl_ahrabi", "solve_ptc"]
 
 #: Accepted values of :attr:`PTCSettings.controller`.
@@ -412,20 +412,76 @@ class PTCResult:
     converged : bool
         Whether the tolerance was met.
     initial_residual : float
-        :math:`\\|R(U_0)\\|`.
+        :math:`\\|R(U_0)\\|`, or for a restarted run that of the first run
+        (:attr:`PTCRestart.initial_residual`): ``rel_tol`` refers to it.
     history : list of PTCStep
-        One record per step.
+        One record per step of this run.
+    start_residual : float or None
+        :math:`\\|R(U_0)\\|` of this run (``None``: :attr:`initial_residual`).
+    first_iteration : int
+        Steps taken before this run (0 unless restarted); the steps of this run
+        are numbered from ``first_iteration + 1``.
+    cfl : float
+        CFL number of the next step (what a restart continues with).
     """
 
     U: wp.array
     converged: bool
     initial_residual: float
     history: list[PTCStep] = field(default_factory=list)
+    start_residual: float | None = None
+    first_iteration: int = 0
+    cfl: float = math.nan
 
     @property
     def residual(self) -> float:
         """float: Final residual norm."""
-        return self.history[-1].residual if self.history else self.initial_residual
+        if self.history:
+            return self.history[-1].residual
+        return self.initial_residual if self.start_residual is None else self.start_residual
+
+    @property
+    def iteration(self) -> int:
+        """int: Steps taken in total, including those before a restart."""
+        return self.history[-1].iteration if self.history else self.first_iteration
+
+    def restart_state(self) -> PTCRestart:
+        """The controller state to continue from (with :attr:`U`).
+
+        Returns
+        -------
+        PTCRestart
+            Steps taken, next CFL number and the reference residual.
+        """
+        return PTCRestart(self.iteration, self.cfl, self.initial_residual)
+
+
+@dataclass(frozen=True)
+class PTCRestart:
+    """Where :func:`solve_ptc` continues a previous run.
+
+    Attributes
+    ----------
+    iteration : int
+        Steps taken before; the next one is numbered ``iteration + 1``.
+    cfl : float or None
+        CFL number of the first step (``None``: :attr:`PTCSettings.cfl_initial`).
+    initial_residual : float
+        Residual norm of the initial state of the first run: the reference of
+        ``rel_tol``, ``jfnk_below`` and ``cfl_floor_above``.
+    """
+
+    iteration: int
+    cfl: float | None
+    initial_residual: float
+
+    def __post_init__(self):
+        if self.iteration < 0:
+            raise ValueError("iteration must be non-negative")
+        if self.cfl is not None and not self.cfl > 0.0:
+            raise ValueError("cfl must be positive")
+        if not self.initial_residual > 0.0:
+            raise ValueError("initial_residual must be positive")
 
 
 # ----------------------------------------------------------------------------
@@ -767,7 +823,8 @@ def cubic_minimum(omegas, values) -> float:
     return float(cand[np.argmin(np.polyval(c, cand))])
 
 
-def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=None) -> PTCResult:
+def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=None,
+              restart: PTCRestart | None = None, checkpoint=None) -> PTCResult:
     """Drive the steady residual of a discretization to zero with PTC Newton-Krylov.
 
     Parameters
@@ -781,6 +838,16 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     callback : callable, optional
         ``callback(iteration, U) -> dict or None`` after every step; a returned
         dict is stored in :attr:`PTCStep.extra` (and printed when verbose).
+    restart : PTCRestart, optional
+        Continue a previous run from ``U0``: the steps are numbered after
+        ``restart.iteration``, the first CFL number is ``restart.cfl`` (unless
+        ``None``) and ``rel_tol`` (with ``jfnk_below`` and ``cfl_floor_above``)
+        refers to ``restart.initial_residual``. ``max_iterations`` counts the
+        steps of this run.
+    checkpoint : callable, optional
+        ``checkpoint(result)`` after every step, with :attr:`PTCResult.U` the
+        current state and :attr:`PTCResult.cfl` the CFL number of the next step
+        (e.g. to write a restart file; :meth:`PTCResult.restart_state`).
 
     Returns
     -------
@@ -819,14 +886,16 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     coeffs = disc.coefficients(U)
     disc.residual(U, coeffs, out=R)
     r = scaling.norm(R)
-    result = PTCResult(U, False, r)
-    target = max(st.rel_tol * r, st.abs_tol)
-    cfl = st.cfl_initial
+    first = 0 if restart is None else restart.iteration
+    cfl = st.cfl_initial if restart is None or restart.cfl is None else restart.cfl
+    result = PTCResult(U, False, r if restart is None else restart.initial_residual, start_residual=r,
+                       first_iteration=first, cfl=cfl)
+    target = max(st.rel_tol * result.initial_residual, st.abs_tol)
     if st.verbose:
         print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9}")
-        print(f"{0:5d} {r:12.4e}")
+        print(f"{first:5d} {r:12.4e}" + (f"  restart, next CFL {cfl:.4g}" if restart is not None else ""))
 
-    for it in range(1, st.max_iterations + 1):
+    for it in range(first + 1, first + st.max_iterations + 1):
         if r <= target:
             result.converged = True
             break
@@ -931,13 +1000,17 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if any(not a.accepted for a in attempts):
                 for a in attempts:
                     print(_attempt_line(a, disc.mesh.coords), flush=True)
-        if not accepted and cfl <= st.cfl_min:
-            break
+        stop = not accepted and cfl <= st.cfl_min
         cfl = new_cfl
+        result.U, result.cfl = U, cfl
+        if checkpoint is not None:
+            checkpoint(result)
+        if stop:
+            break
     else:
         result.converged = r <= target
 
-    result.U = U
+    result.U, result.cfl = U, cfl
     return result
 
 

@@ -71,6 +71,7 @@ turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no
 directory = "output"
 name = "w1_L1"
 force_interval = 1
+restart_interval = 10                  # output/w1_L1_restart.h5; continue with --restart
 
 [runtime]
 device = "cpu"

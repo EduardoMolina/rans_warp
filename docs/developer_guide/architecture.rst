@@ -81,7 +81,7 @@ Euler solver objects
       |
    solve_ptc(disc, U0, PTCSettings) --> fgmres(A or JFNK operator, preconditioner)
       |
-   flow_fields (post.fields) --> <name>.vtu, <name>_walls.vtp, <name>_history.csv
+   flow_fields (post.fields) --> <name>.vtu, <name>_walls.vtp, <name>_history.csv, <name>_restart.h5 (io.restart)
 
 The nonlinear solver only needs the discretization interface
 (``coefficients``, ``residual``, ``jacobian``, ``nodal_time_scale``,

@@ -75,6 +75,9 @@ def test_parse_case(tmp_path):
      r"Unknown key\(s\) in \[turbulence\]"),
     ({"mesh": {"file": "m.su2"}, "reference": {"area": -1.0}}, r"Invalid \[reference\]"),
     ({"mesh": {"file": "m.su2"}, "output": {"force_interval": -1}}, "force_interval"),
+    ({"mesh": {"file": "m.su2"}, "output": {"restart_interval": -1}}, "restart_interval"),
+    ({"mesh": {"file": "m.su2"}, "solver": {"restart_cfl": 10.0}}, "'restart_cfl' needs 'restart'"),
+    ({"mesh": {"file": "m.su2"}, "solver": {"restart": "r.h5", "restart_cfl": -1.0}}, r"Invalid \[solver\]"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes"}}, "needs 'reynolds'"),
     ({"mesh": {"file": "m.su2"}, "flow": {"reynolds": 1e6}}, "only used with"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1e6, "viscosity_law": "x"}},
@@ -126,7 +129,7 @@ def test_run_case_writes_output(tmp_path, capsys):
     result = run_case(load_case(_write_case(tmp_path)))
     assert result.solution.converged
     files = result.files
-    assert set(files) == {"volume", "walls", "history", "summary"}
+    assert set(files) == {"volume", "walls", "history", "restart", "summary"}
     grid = pv.read(files["volume"])
     assert grid.n_points == result.mesh.n_nodes
     for name in ("density", "velocity", "pressure", "mach", "cp", "entropy"):
@@ -264,3 +267,104 @@ def test_run_case_rcm_same_forces(tmp_path):
     np.testing.assert_allclose(sorted(map(tuple, rcm.mesh.coords)), sorted(map(tuple, base.mesh.coords)))
     for k, v in base.forces.as_dict().items():
         assert abs(rcm.forces.as_dict()[k] - v) < 1e-8 * max(1.0, abs(v))
+
+
+def _write_ns_case(tmp_path):
+    from rans_warp.mesh.generators import flat_plate_mesh
+
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 6)))
+    (tmp_path / "case.toml").write_text(NS_CASE)
+    return tmp_path / "case.toml"
+
+
+def _case_text(path, **subs):
+    text = path.read_text()
+    for old, new in subs.items():
+        assert old in text
+        text = text.replace(old, new)
+    return text
+
+
+def test_run_case_restart_continues_the_run(tmp_path, monkeypatch, capsys):
+    """A case stopped after 4 steps and restarted from its restart file ([solver] restart) ends with
+    the state of the uninterrupted run; the history file continues the first one; restart_interval
+    writes the file during the run as well."""
+    import json
+
+    import rans_warp.solver.driver as driver
+    from rans_warp.io.restart import read_restart
+
+    path = _write_ns_case(tmp_path)
+    full = run_case(load_case(path), verbose=False)
+    assert full.solution.converged and len(full.solution.history) > 6
+
+    written = []
+    real = driver.write_restart
+
+    def spy(p, data):
+        written.append(data.iteration)
+        return real(p, data)
+
+    monkeypatch.setattr(driver, "write_restart", spy)
+    path.write_text(_case_text(path, **{"max_iterations = 40": "max_iterations = 4", 'name = "plate"':
+                                        'name = "part1"\nrestart_interval = 3'}))
+    part1 = run_case(load_case(path), verbose=False)
+    assert written == [3, 4]  # every 3 steps, and at the end
+    r = read_restart(part1.files["restart"])
+    assert part1.files["restart"] == tmp_path / "out" / "part1_restart.h5"
+    assert r.iteration == 4 and r.cfl == full.solution.history[4].cfl and r.variables == "conservative"
+    assert r.initial_residual == full.solution.initial_residual and r.equations == "navier_stokes"
+
+    path.write_text(_case_text(path, **{
+        "max_iterations = 4": "max_iterations = 40\nrestart = 'out/part1_restart.h5'",
+        'name = "part1"': 'name = "part2"'}))
+    case = load_case(path)
+    assert case.restart.file == tmp_path / "out" / "part1_restart.h5" and case.restart.cfl is None
+    part2 = run_case(case, verbose=True)
+    assert "restart from" in capsys.readouterr().out
+    assert part2.solution.converged and part2.solution.first_iteration == 4
+    np.testing.assert_array_equal(part2.solution.U.numpy(), full.solution.U.numpy())
+    with open(full.files["history"]) as fh:
+        ref = list(csv.DictReader(fh))
+    with open(part2.files["history"]) as fh:
+        rows = list(csv.DictReader(fh))
+    cols = ("iteration", "residual", "cfl", "relaxation", "linear_iterations", "operator")
+    assert [[x[c] for c in cols] for x in rows] == [[x[c] for c in cols] for x in ref]
+    summary = json.loads(part2.files["summary"].read_text())
+    assert summary["iteration"] == len(ref) - 1 and summary["steps"] == len(ref) - 5
+    assert summary["restarted_from"] == str(tmp_path / "out" / "part1_restart.h5")
+    assert read_restart(part2.files["restart"]).history.count("\n") == len(ref) + 1  # header and every row
+
+
+def test_cli_restart_options_and_mismatch(tmp_path, capsys):
+    """--restart and --restart-cfl override the case file; a restart from another numbering is refused;
+    a restart between variable sets converts the state."""
+    from dataclasses import replace
+
+    from rans_warp.config.case import RestartConfig
+
+    path = _write_ns_case(tmp_path)
+    path.write_text(_case_text(path, **{"max_iterations = 40": "max_iterations = 3"}))
+    assert main(["--device", "cpu", "run", str(path), "--quiet"]) == 1  # not converged in 3 steps
+    rfile = tmp_path / "out" / "plate_restart.h5"
+    path.write_text(_case_text(path, **{'name = "plate"': 'name = "next"'}))
+    assert main(["--device", "cpu", "run", str(path), "--quiet", "--restart", str(rfile),
+                 "--restart-cfl", "123"]) == 1
+    with open(tmp_path / "out" / "next_history.csv") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [int(x["iteration"]) for x in rows] == list(range(7))
+    assert float(rows[4]["cfl"]) == 123.0
+    assert main(["--device", "cpu", "run", str(path), "--quiet", "--restart-cfl", "5"]) == 2
+    assert "--restart-cfl needs" in capsys.readouterr().err
+
+    rcm = path.read_text().replace('file = "plate.su2"', 'file = "plate.su2"\nreorder = "rcm"')
+    path.write_text(rcm)
+    assert main(["--device", "cpu", "run", str(path), "--quiet", "--restart", str(rfile)]) == 2
+    assert "node ordering" in capsys.readouterr().err
+
+    path.write_text(_case_text(path, **{'reorder = "rcm"': 'reorder = "none"', "max_iterations = 3":
+                                        "max_iterations = 40", "shock_capturing = false":
+                                        'shock_capturing = false\nvariables = "primitive"'}))
+    res = run_case(replace(load_case(path), restart=RestartConfig(rfile)), verbose=False)
+    assert res.solution.converged and res.discretization.variables == "primitive"
+    assert res.solution.first_iteration == 3

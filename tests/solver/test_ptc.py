@@ -426,3 +426,67 @@ def test_ptc_attempts_of_clean_steps_and_history_columns(cpu_device, tmp_path, c
     assert {"operator", "limit", "rejections"} <= set(rows[0])
     assert [r["operator"] for r in rows[1:]] == ["assembled"] * len(res.history)
     assert all(r["rejections"] == "" for r in rows)
+
+
+@pytest.mark.parametrize("controller", ["ser", "ahrabi"])
+def test_ptc_restart_continues_bitwise(controller, cpu_device):
+    """A run stopped after k steps and continued from its state and restart_state() repeats the
+    uninterrupted run exactly: same steps, CFL numbers, residuals and final state."""
+    from rans_warp.solver.ptc import PTCRestart
+
+    disc, _ = _mms_problem("mixed", 3, cpu_device, variables="primitive")
+    kw = dict(rel_tol=1e-10, max_iterations=60)
+    if controller == "ahrabi":  # dual CFL, ILUB and JFNK: the CFL number must carry over across the cap
+        kw.update(controller="ahrabi", preconditioner="ilub", cfl_initial=1.0, cfl_beta=4.0, cfl_cap=50.0,
+                  ilub_sweeps=10, ilub_relaxation=0.6, jfnk_below=float("inf"), linear_restart=40, linear_maxiter=40)
+    else:
+        kw.update(cfl_initial=5.0, jfnk_below=1e-4)  # the switch to JFNK refers to the first run's residual
+    st = PTCSettings(**kw)
+    full = solve_ptc(disc, disc.freestream_state(), st)
+    assert full.converged and full.first_iteration == 0 and full.start_residual == full.initial_residual
+    k = 5
+    a = solve_ptc(disc, disc.freestream_state(), PTCSettings(**{**kw, "max_iterations": k}))
+    assert not a.converged and a.iteration == k
+    s = a.restart_state()
+    assert s == PTCRestart(k, full.history[k].cfl, full.initial_residual)
+    U0 = wp.array(a.U.numpy(), dtype=vec6d, device=cpu_device)
+    b = solve_ptc(disc, U0, st, restart=s)
+    assert b.converged and b.first_iteration == k and b.initial_residual == full.initial_residual
+    assert b.start_residual == a.residual == full.history[k - 1].residual
+    assert [h.iteration for h in b.history] == [h.iteration for h in full.history[k:]]
+    assert [h.cfl for h in a.history + b.history] == [h.cfl for h in full.history]
+    assert [h.residual for h in a.history + b.history] == [h.residual for h in full.history]
+    assert [h.operator for h in a.history + b.history] == [h.operator for h in full.history]
+    np.testing.assert_array_equal(b.U.numpy(), full.U.numpy())
+    assert b.cfl == full.cfl and b.iteration == full.iteration
+
+
+def test_ptc_restart_options_and_checkpoint(cpu_device):
+    """restart.cfl None uses cfl_initial; rel_tol refers to the restart's initial residual; checkpoint
+    sees every step with the next CFL number; max_iterations counts the steps of this run."""
+    from rans_warp.solver.ptc import PTCRestart
+
+    disc, _ = _mms_problem("hex", 2, cpu_device)
+    st = PTCSettings(cfl_initial=7.0, max_iterations=3, rel_tol=1e-30, abs_tol=0.0, jfnk=False)
+    seen = []
+
+    def checkpoint(res):
+        seen.append((res.iteration, res.cfl, res.U.numpy().copy()))
+
+    res = solve_ptc(disc, disc.freestream_state(), st, restart=PTCRestart(10, None, 1.0), checkpoint=checkpoint)
+    assert [h.iteration for h in res.history] == [11, 12, 13]
+    assert res.history[0].cfl == 7.0
+    assert [i for i, _, _ in seen] == [11, 12, 13]
+    assert [c for _, c, _ in seen[:-1]] == [h.cfl for h in res.history[1:]] and seen[-1][1] == res.cfl
+    np.testing.assert_array_equal(seen[-1][2], res.U.numpy())
+    # a restart whose reference residual is large is already converged: no step
+    big = solve_ptc(disc, disc.freestream_state(), PTCSettings(rel_tol=1e-3),
+                    restart=PTCRestart(4, 9.0, 1e12 * res.initial_residual))
+    assert big.converged and big.history == [] and big.iteration == 4 and big.cfl == 9.0
+    assert big.residual == big.start_residual
+    with pytest.raises(ValueError):
+        PTCRestart(-1, None, 1.0)
+    with pytest.raises(ValueError):
+        PTCRestart(0, 0.0, 1.0)
+    with pytest.raises(ValueError):
+        PTCRestart(0, None, 0.0)
