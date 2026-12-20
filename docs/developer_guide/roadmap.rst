@@ -58,8 +58,9 @@ repository root; this page tracks status.
        capturing added; OAT15A Level 3, W1 and shock-capturing convergence
        open (see Known risks); RC, QCR2000, CC to do
    * - M7
-     - Multi-GPU
-     - Partitioning, halo exchange, distributed GMRES, scaling on AWS
+     - Multi-GPU and performance
+     - Partitioning, halo exchange, distributed GMRES, scaling on AWS;
+       multi-block ILUB for the GPU; faster Jacobian assembly
      - Planned
    * - M8
      - URANS
