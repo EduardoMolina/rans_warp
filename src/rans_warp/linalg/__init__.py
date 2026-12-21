@@ -4,4 +4,6 @@
 * :mod:`rans_warp.linalg.krylov` -- GMRES on one device.
 * :mod:`rans_warp.linalg.graph` -- replay of fixed launch sequences as graphs.
 * :mod:`rans_warp.linalg.precond` -- preconditioners (block ILU(0)).
+* :mod:`rans_warp.linalg.distributed` -- halo exchange, distributed vectors,
+  matrices, FGMRES and additive-Schwarz preconditioners (several devices).
 """

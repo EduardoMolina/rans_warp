@@ -10,8 +10,10 @@ stored, the preconditioner may change from one iteration to the next
 
 Warp's own GMRES (:func:`warp.optim.linear.gmres`) remains available with
 ``method="warp"``. It always runs whole restart cycles, and its tile kernels
-are slow on the CPU device; on GPUs both solvers are usable. A distributed
-version for several GPUs is planned (milestone M7).
+are slow on the CPU device; on GPUs both solvers are usable. The Arnoldi loop
+(:func:`fgmres_core`) only uses the operations of a :class:`VectorSpace`, so the
+distributed solver of :mod:`rans_warp.linalg.distributed` runs the same code on
+vectors split over partitions (milestone M7).
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from warp.fem.linalg import array_axpy
 from warp.optim.linear import LinearOperator, aslinearoperator, gmres, preconditioner
 from warp.utils import array_inner
 
-__all__ = ["KrylovResult", "fgmres", "solve_gmres"]
+__all__ = ["LOCAL_SPACE", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core", "solve_gmres"]
 
 
 @dataclass
@@ -56,10 +58,6 @@ class KrylovResult:
 
 def _as_operator(A) -> LinearOperator:
     return A if isinstance(A, LinearOperator) else aslinearoperator(A)
-
-
-def _norm(v: wp.array) -> float:
-    return math.sqrt(max(float(array_inner(v, v)), 0.0))
 
 
 def fgmres(
@@ -98,17 +96,79 @@ def fgmres(
     KrylovResult
         Iterations and the true final residual.
     """
-    op = _as_operator(A)
+    return fgmres_core(_as_operator(A), b, x, M, tol, atol, restart, maxiter, LOCAL_SPACE)
+
+
+class VectorSpace:
+    """Vector operations used by :func:`fgmres_core`.
+
+    The default implementation acts on single-device Warp arrays; the
+    distributed solver (:mod:`rans_warp.linalg.distributed`) supplies one for
+    vectors split over partitions.
+    """
+
+    def zeros_like(self, v):
+        """A zero vector shaped like ``v``."""
+        return wp.zeros_like(v)
+
+    def empty_like(self, v):
+        """An uninitialized vector shaped like ``v``."""
+        return wp.empty_like(v)
+
+    def copy(self, dst, src) -> None:
+        """``dst = src``."""
+        wp.copy(dst, src)
+
+    def inner(self, a, b) -> float:
+        """Euclidean inner product."""
+        return float(array_inner(a, b))
+
+    def norm(self, v) -> float:
+        """Euclidean norm."""
+        return math.sqrt(max(self.inner(v, v), 0.0))
+
+    def axpy(self, x, y, alpha: float, beta: float) -> None:
+        """``y = alpha x + beta y``."""
+        array_axpy(x, y, alpha, beta)
+
+
+#: Vector operations on one device.
+LOCAL_SPACE = VectorSpace()
+
+
+def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int, space: VectorSpace) -> KrylovResult:
+    """Restarted flexible GMRES on any vector space (see :func:`fgmres`).
+
+    Parameters
+    ----------
+    op : object
+        Operator with ``matvec(x, y, z, alpha, beta)``: :math:`z = \\alpha A x + \\beta y`.
+    b, x : vector
+        Right-hand side and initial guess (overwritten with the solution).
+    M : object or None
+        Preconditioner with the same ``matvec`` interface.
+    tol, atol : float
+        Relative and absolute tolerances.
+    restart, maxiter : int
+        Krylov subspace size and maximum total iterations.
+    space : VectorSpace
+        Vector operations.
+
+    Returns
+    -------
+    KrylovResult
+        Iterations and the true final residual.
+    """
     m = max(1, int(restart))
-    r = wp.empty_like(b)
+    r = space.empty_like(b)
     # zeroed, not empty: operators are called with beta = 0 on these buffers,
     # and an operator that computes beta * y would turn garbage nan into nan
-    V = [wp.zeros_like(b) for _ in range(m + 1)]
-    Z = V if M is None else [wp.zeros_like(b) for _ in range(m)]
-    target = max(tol * _norm(b), atol)
+    V = [space.zeros_like(b) for _ in range(m + 1)]
+    Z = V if M is None else [space.zeros_like(b) for _ in range(m)]
+    target = max(tol * space.norm(b), atol)
 
     op.matvec(x, b, r, -1.0, 1.0)  # r = b - A x
-    beta = _norm(r)
+    beta = space.norm(r)
     its = 0
     while beta > target and its < maxiter:
         H = np.zeros((m + 1, m))
@@ -116,8 +176,8 @@ def fgmres(
         sn = np.zeros(m)
         g = np.zeros(m + 1)
         g[0] = beta
-        wp.copy(V[0], r)
-        array_axpy(r, V[0], 0.0, 1.0 / beta)
+        space.copy(V[0], r)
+        space.axpy(r, V[0], 0.0, 1.0 / beta)
         k = 0
         for j in range(m):
             if M is not None:
@@ -125,11 +185,11 @@ def fgmres(
             op.matvec(Z[j], V[j + 1], V[j + 1], 1.0, 0.0)
             w = V[j + 1]
             for i in range(j + 1):
-                H[i, j] = float(array_inner(w, V[i]))
-                array_axpy(V[i], w, -H[i, j], 1.0)
-            H[j + 1, j] = _norm(w)
+                H[i, j] = space.inner(w, V[i])
+                space.axpy(V[i], w, -H[i, j], 1.0)
+            H[j + 1, j] = space.norm(w)
             if H[j + 1, j] > 0.0:
-                array_axpy(w, w, 0.0, 1.0 / H[j + 1, j])
+                space.axpy(w, w, 0.0, 1.0 / H[j + 1, j])
             # apply the previous rotations to the new column, then a new rotation
             for i in range(j):
                 t = cs[i] * H[i, j] + sn[i] * H[i + 1, j]
@@ -150,9 +210,9 @@ def fgmres(
         for i in range(k - 1, -1, -1):
             y[i] = (g[i] - H[i, i + 1:k] @ y[i + 1:]) / H[i, i] if H[i, i] != 0.0 else 0.0
         for i in range(k):
-            array_axpy(Z[i], x, y[i], 1.0)
+            space.axpy(Z[i], x, y[i], 1.0)
         op.matvec(x, b, r, -1.0, 1.0)
-        new_beta = _norm(r)
+        new_beta = space.norm(r)
         if new_beta >= beta:
             beta = new_beta
             break  # no progress over a whole cycle: stagnation

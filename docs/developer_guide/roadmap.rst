@@ -60,7 +60,8 @@ repository root; this page tracks status.
    * - M7
      - Multi-GPU
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS
-     - Planned
+     - In progress (partitioning, partitioned residual/Jacobian,
+       distributed FGMRES with additive Schwarz done)
    * - M8
      - URANS
      - BDF2 with PTC sub-iterations

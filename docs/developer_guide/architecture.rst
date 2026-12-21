@@ -28,7 +28,8 @@ yet; the milestone that adds them is given in brackets.
      mesh/generators.py    analytic test meshes (all cell types, mixed; wedge ramp, bump,
                            wall clustering, flat plate)
      mesh/lines.py         geometric lines for the line-implicit preconditioners
-     mesh/                 partitioning, wall distance                   (planned, M6/M7)
+     mesh/wall_distance.py nodal distance to no-slip walls (wp.Mesh BVH)
+     mesh/partition.py     RCB / METIS partitioning, overlapping local meshes, halo lists
      physics/gas.py        ideal gas relations, FreeStream (nondimensional)
      physics/inviscid.py   Euler flux, Jacobians, |A_n| (wp.func)
      physics/viscous.py    ViscousGas, viscous flux and its tangent (wp.func), NumPy reference
@@ -43,7 +44,9 @@ yet; the milestone that adds them is given in brackets.
      linalg/graph.py       replay of fixed launch sequences as (CUDA) graphs
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
                            fine-grained iterative); line Jacobi / line Gauss-Seidel
-     linalg/               distributed vectors/operators                 (planned, M7)
+     linalg/distributed.py halo exchange, distributed vectors/matrices, FGMRES,
+                           additive-Schwarz preconditioners
+     discretization/distributed.py  one serial discretization per partition
      verification/mms.py   manufactured solutions, error norms, convergence studies
      verification/euler_mms.py  Euler manufactured solution (complex-step source)
      verification/ns_mms.py     Navier-Stokes manufactured solution, Couette flow, studies

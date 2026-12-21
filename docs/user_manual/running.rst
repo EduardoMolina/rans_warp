@@ -455,7 +455,9 @@ Choosing devices
    select_devices(["cuda:1"])  # a specific GPU
    select_devices("cpu")       # force the CPU
 
-Runs use a single device until multi-GPU support (M7). The CPU device works
+``rans-warp run`` uses a single device; the partitioned solver of M7
+(:doc:`../theory_manual/parallelization`) is not yet wired into the run
+driver. The CPU device works
 for small cases and tests; production cases target GPUs.
 
 Other commands

@@ -96,6 +96,37 @@ GPUs run one after another. It is a reference for ``wp.copy`` between
 devices, ``wp.ScopedDevice``, ``wp.ScopedStream``, ``wp.wait_stream`` and
 ``wp.ScopedMempool``, not a design to copy.
 
+Survey for M7 (Warp 1.20.1):
+
+* ``wp.copy(dest, src, stream=...)`` copies between any two devices. Without
+  ``stream`` it uses the current stream of the destination (CUDA) device, so a
+  copy must be ordered after the kernel that filled the source buffer on the
+  other GPU: the halo exchange makes the receiving stream wait for the sending
+  one (``Stream.wait_stream``), copies on the receiving stream, and makes the
+  sending stream wait for the copy before reusing the buffer.
+  ``wp.synchronize_device`` orders copies that involve the CPU device (no
+  streams there).
+* Kernels with ``wp.array(dtype=typing.Any)`` arguments are generic: one
+  pack/unpack kernel serves ``vec6d`` and ``float64`` arrays.
+* One-dimensional slices (``a[:n]``) are views without copies, accepted by
+  kernels, ``array_inner`` and our preconditioner operators: the owned values
+  and the level prefixes of a local array are used in place.
+* ``warp.utils.array_inner(a, b, out=...)`` writes the partial sum to a device
+  array without a host synchronization, so the partial inner products of all
+  partitions are launched before any is read.
+* ``warp.sparse.bsr_mv`` multiplies every row of a matrix; the distributed
+  product needs only the owned rows (the first rows of the local matrix), so a
+  small row-range BSR product kernel is used instead of a second matrix
+  structure.
+* No distributed or multi-device Krylov solver or preconditioner exists in
+  Warp; ``warp.fem.LinearGeometryPartition`` partitions cells for assembly, not
+  nodes with halos.
+
+**Decision**: our own partitioner with overlapping local meshes (owner
+computes), halo exchange with ``wp.copy`` between devices and stream waits, the
+serial FGMRES loop on a distributed vector space, and additive Schwarz around
+the existing serial preconditioners.
+
 Mesh geometry and sparsity (M1)
 -------------------------------
 

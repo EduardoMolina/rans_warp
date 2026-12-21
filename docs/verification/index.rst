@@ -890,3 +890,75 @@ Validation (are we solving the right equations?)
 * NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate (M6,
   done), bump-in-channel, NACA 0012 (M6).
 * DPW-8 CRM wing-body and HLPW-6 CRM-HL against workshop results (M10).
+
+Results: partitioned solver (M7)
+--------------------------------
+
+Tests in ``tests/linalg/test_distributed.py``, with several partitions on one
+device (simulated ranks); the same tests marked ``multigpu`` place partitions
+on different GPUs.
+
+* Partitions: every node is owned exactly once; RCB parts differ by at most a
+  few nodes; nodes of level below the overlap see all their cells; local cells
+  and boundary faces are global ones; send and receive lists name the same
+  global nodes. METIS partitions (``pymetis``) are tested when installed.
+* Halo exchange restores every halo value from its owner.
+* Residual of 4 partitions vs the serial residual, on a perturbed mixed mesh
+  with every boundary condition and a non-uniform state:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Discretization
+       - overlap 1
+       - overlap 2
+       - overlap 3
+     * - Euler (shock capturing on)
+       - 0
+       - 0
+       - 0
+     * - Navier-Stokes
+       - 2.4e-2
+       - 3.7e-4
+       - 0
+     * - RANS (SA-neg)
+       - 6.5e-3
+       - 9.9e-5
+       - 0
+
+  (maximum difference relative to the largest residual). The viscous
+  discretizations need three cell layers because of the reconstructed viscous
+  flux (:doc:`../theory_manual/parallelization`); with them the residual and
+  the Jacobian-vector product equal the serial ones (bitwise on the CPU).
+* Distributed FGMRES without preconditioner takes the same iterations as the
+  serial solver and gives the same solution to 1e-9; with one partition,
+  additive Schwarz with ILU(0) is the serial ILU(0) solve.
+* Additive Schwarz with ILU(0), ILUB, line Gauss-Seidel and block Jacobi
+  local solvers converges on 4 partitions. GMRES iterations (tolerance 1e-8)
+  for an Euler Jacobian with a pseudo-time diagonal on a mixed
+  :math:`8^3` box:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - partitions
+       - overlap 0 (block Jacobi)
+       - overlap 1
+       - overlap 2
+     * - 1
+       - 8
+       - 8
+       - 8
+     * - 2
+       - 10
+       - 8
+       - 8
+     * - 4
+       - 11
+       - 8
+       - 8
+     * - 8
+       - 12
+       - 8
+       - 8
+
