@@ -45,3 +45,29 @@ def test_coefficients_axes_and_moment():
     assert c.CM == pytest.approx(-0.25 * dp / (q * 2.0 * 0.5))
     with pytest.raises(ValueError):
         ReferenceValues(area=0.0)
+
+
+def test_force_markers_skip_symmetry_planes():
+    """Viscous runs integrate over the no-slip walls by default, not over slip walls (symmetry planes)."""
+    from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
+    from rans_warp.physics.viscous import ViscousGas
+
+    m = box_mesh("hex", 2)
+    fs = FreeStream(mach=0.5)
+    # a closed box of slip walls with one no-slip wall: the uniform static state is exact
+    disc = NavierStokesDiscretization(m, fs, ViscousGas(reynolds=10.0),
+                                      {mk.name: "no_slip_adiabatic" if mk.name == "zmin" else "slip_wall"
+                                       for mk in m.markers})
+    dp = 0.05
+    U = primitive_to_conservative(np.ones(m.n_nodes), np.zeros((m.n_nodes, 3)),
+                                  np.full(m.n_nodes, 1.0 / GAMMA - dp))
+    U = wp.array(U, dtype=vec6d)
+    q = 0.5 * 0.5**2
+    c = force_coefficients(disc, U)  # zmin only: no side force from the ymin plane
+    assert c.CL == pytest.approx(dp / q) and c.CY == pytest.approx(0.0, abs=1e-14)
+    both = force_coefficients(disc, U, ReferenceValues(markers=["zmin", "ymin"]))
+    assert both.CL == pytest.approx(dp / q) and abs(both.CY) == pytest.approx(dp / q)
+    with pytest.raises(ValueError, match="not in the mesh"):
+        force_coefficients(disc, U, ReferenceValues(markers=["wing"]))
+    with pytest.raises(ValueError):
+        ReferenceValues(markers="zmin")

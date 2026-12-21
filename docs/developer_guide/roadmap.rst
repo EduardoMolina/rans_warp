@@ -55,11 +55,16 @@ repository root; this page tracks status.
      - In progress: wall distance, SA-neg with hand Jacobian, forces, ADF
        reader, MMS and TMR flat plate done; pressure-primitive unknowns
        converge DPW-8 OAT15A Level 1; turbulence scaling and Larsson shock
-       capturing added; OAT15A Level 3, W1 and shock-capturing convergence
-       open (see Known risks); RC, QCR2000, CC to do
+       capturing added; RC and QCR2000 done (any combination, second order
+       on the manufactured solutions); W1 Levels 1 and 2 run on an A10G
+       (150 steps, residual down 4e-6 and 2e-9; W1 convergence and Level 3
+       moved to M7); OAT15A Level 3 and shock-capturing convergence open
+       (see Known risks); CC, bump-in-channel and NACA 0012 validation to do
    * - M7
-     - Multi-GPU
-     - Partitioning, halo exchange, distributed GMRES, scaling on AWS
+     - Multi-GPU and performance
+     - Partitioning, halo exchange, distributed GMRES, scaling on AWS;
+       multi-block ILUB for the GPU; faster Jacobian assembly; DPW-8 W1
+       converged on Levels 1–3
      - Planned
    * - M8
      - URANS
@@ -104,7 +109,9 @@ Known risks
   \tilde\nu)` :cite:p:`kamenetskiy2014` (``variables = "primitive"``): the
   OAT15A Level-1 case converges with the wall at the recovery temperature.
   On the W1 wing the wall cools to :math:`T_w = 0.52` during the first
-  steps and then recovers; a full W1 run is pending.
+  steps and then recovers; 150 steps on Levels 1 and 2 drop the residual
+  by 4e-6 and 2e-9 (see :doc:`../verification/index`). Full convergence and
+  Level 3 wait for multi-GPU runs (M7).
 * **Turbulence equation convergence** (OAT15A Level 3): without scaling,
   the turbulence rows of the large far-field cells dominated the residual
   norm and the run stalled 30 times above its initial residual. A

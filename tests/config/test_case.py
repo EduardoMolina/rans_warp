@@ -73,7 +73,16 @@ def test_parse_case(tmp_path):
      "Unknown turbulence model"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6}, "turbulence": {"cb1": 0.2}},
      r"Unknown key\(s\) in \[turbulence\]"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6},
+      "turbulence": {"model": "sa-rc", "rc": False}}, "contradicts model"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6},
+      "turbulence": {"model": "sa-noft2", "ft2": True}}, "contradicts model"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6},
+      "turbulence": {"model": "sa-rc-rc"}}, "Unknown turbulence model"),
     ({"mesh": {"file": "m.su2"}, "reference": {"area": -1.0}}, r"Invalid \[reference\]"),
+    ({"mesh": {"file": "m.su2"}, "reference": {"markers": "wing"}}, r"Invalid \[reference\]"),
+    ({"mesh": {"file": "m.su2"}, "reference": {"markers": ["wing"]}, "boundaries": {"body": "slip_wall"}},
+     r"\[reference\] markers \['wing'\]"),
     ({"mesh": {"file": "m.su2"}, "output": {"force_interval": -1}}, "force_interval"),
     ({"mesh": {"file": "m.su2"}, "output": {"restart_interval": -1}}, "restart_interval"),
     ({"mesh": {"file": "m.su2"}, "solver": {"restart_cfl": 10.0}}, "'restart_cfl' needs 'restart'"),
@@ -251,6 +260,7 @@ def test_rans_case(tmp_path):
     assert {"CL", "CD", "CM"} <= set(rows[0]) and rows[-1]["CD"] != ""
     summary = json.loads(result.files["summary"].read_text())
     assert summary["equations"] == "rans" and summary["forces"]["CD"] > 0.0
+    assert summary["turbulence_model"] == "SA-neg-noft2"
     assert summary["forces"]["CD_viscous"] > 0.0  # skin friction drags the plate
     assert result.forces.CD == pytest.approx(summary["forces"]["CD"])
 
@@ -368,3 +378,27 @@ def test_cli_restart_options_and_mismatch(tmp_path, capsys):
     res = run_case(replace(load_case(path), restart=RestartConfig(rfile)), verbose=False)
     assert res.solution.converged and res.discretization.variables == "primitive"
     assert res.solution.first_iteration == 3
+
+
+@pytest.mark.parametrize("tdata, rc, qcr, ft2", [
+    ({}, False, False, True),
+    ({"model": "sarc"}, True, False, True),
+    ({"model": "saqcr"}, False, True, True),
+    ({"model": "sa-rc-qcr"}, True, True, True),
+    ({"model": "SA-neg-RC-QCR2000", "rc": True}, True, True, True),
+    ({"model": "sa-neg", "rc": True, "qcr2000": True}, True, True, True),
+    ({"model": "sa-noft2-qcr", "ft2": False}, False, True, False),
+])
+def test_turbulence_model_names(tdata, rc, qcr, ft2):
+    """The model name and the rc/qcr2000/ft2 keys select the SA corrections."""
+    case = parse_case({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6}, "turbulence": tdata})
+    t = case.turbulence
+    assert (t.rc, t.qcr2000, t.ft2) == (rc, qcr, ft2)
+
+
+def test_reference_markers():
+    """``[reference] markers`` selects the force markers."""
+    case = parse_case({"mesh": {"file": "m.su2"}, "reference": {"markers": ["wing", "body"]},
+                       "boundaries": {"wing": "slip_wall", "body": "slip_wall", "sym": "slip_wall"}})
+    assert case.reference.markers == ("wing", "body")
+    assert parse_case({"mesh": {"file": "m.su2"}}).reference.markers is None

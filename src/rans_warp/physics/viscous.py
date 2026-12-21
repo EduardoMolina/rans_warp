@@ -27,7 +27,19 @@ is added: :math:`\mu \to \mu + \mu_t` in the stress and
 :math:`c_{qt} = c_\mu/((\gamma-1)Pr_t)`, and the sixth component carries the
 SA diffusion flux
 :math:`F^v_{j,6} = (c_\mu/\sigma)(\mu + \rho\tilde\nu f_n)\,\partial_j\tilde\nu`.
-Kernels receive the coefficients in a :class:`ViscousParams` struct.
+With QCR2000 (:attr:`rans_warp.physics.sa_neg.SAModel.qcr2000`,
+:cite:t:`spalart2000qcr`) the turbulent part of the stress,
+:math:`\tau^t_{ij} = c_\mu\mu_t(\partial_j u_i + \partial_i u_j - \tfrac23\delta_{ij}\nabla\cdot\mathbf u)`,
+is replaced by
+
+.. math::
+
+   \tau^t_{ij} - c_{cr1}\big(O_{ik}\tau^t_{jk} + O_{jk}\tau^t_{ik}\big),\qquad
+   O_{ik} = \frac{\partial_k u_i - \partial_i u_k}{\sqrt{\partial_n u_m\,\partial_n u_m}},
+
+:math:`c_{cr1} = 0.3` (:math:`O = 0` where the velocity gradient vanishes);
+the stress work in the energy flux uses the modified stress, the heat flux
+is unchanged. Kernels receive the coefficients in a :class:`ViscousParams` struct.
 
 The flux is a function of the state and its gradient,
 :math:`F^v(U, \nabla U)`, and the code needs its exact linearization. Warp
@@ -51,7 +63,7 @@ import warp as wp
 
 from rans_warp.physics.gas import GAMMA as _GAMMA
 from rans_warp.physics.sa_neg import (
-    SA_CONSTANTS, SIGMA, sa_eddy_viscosity, sa_eddy_viscosity_tangent, sa_fn, sa_fn_dchi,
+    CCR1, SA_CONSTANTS, SIGMA, sa_eddy_viscosity, sa_eddy_viscosity_tangent, sa_fn, sa_fn_dchi,
 )
 from rans_warp.types import mat36d, vec6d
 
@@ -92,6 +104,10 @@ class ViscousParams:
         1 for Spalart-Allmaras RANS (eddy viscosity and SA diffusion), 0 for laminar flow.
     ft2 : int32
         1 to include the :math:`f_{t2}` terms of the SA source.
+    rc : int32
+        1 for the rotation/curvature correction of the SA source (SA-RC).
+    qcr : int32
+        1 for the QCR2000 turbulent stress.
     """
 
     c_mu: wp.float64
@@ -101,6 +117,8 @@ class ViscousParams:
     S: wp.float64
     turb: wp.int32
     ft2: wp.int32
+    rc: wp.int32
+    qcr: wp.int32
 
 
 @dataclass(frozen=True)
@@ -207,7 +225,7 @@ def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -
     """
     p = ViscousParams()
     p.c_mu = p.c_q = p.c_qt = p.S = wp.float64(0.0)
-    p.law = p.turb = p.ft2 = 0
+    p.law = p.turb = p.ft2 = p.rc = p.qcr = 0
     if gas is None:
         return p
     c_mu, c_q = gas.coefficients(mach)
@@ -216,6 +234,8 @@ def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -
     if turbulence is not None:
         p.turb = 1
         p.ft2 = int(turbulence.ft2)
+        p.rc = int(turbulence.rc)
+        p.qcr = int(turbulence.qcr2000)
         p.c_qt = wp.float64(c_mu / ((_GAMMA - 1.0) * turbulence.prandtl_turbulent))
     return p
 
@@ -263,7 +283,16 @@ def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: floa
         k = k + c_mu / ((g - 1.0) * turbulence.prandtl_turbulent) * mut
     div = np.trace(Gu, axis1=-2, axis2=-1)
     eye = np.eye(3)
-    tau = c_mu * (mu + mut)[..., None, None] * (Gu + np.swapaxes(Gu, -1, -2) - 2.0 / 3.0 * div[..., None, None] * eye)
+    s = Gu + np.swapaxes(Gu, -1, -2) - 2.0 / 3.0 * div[..., None, None] * eye
+    tau = c_mu * (mu + mut)[..., None, None] * s
+    if turbulence is not None and turbulence.qcr2000:
+        tau_t = c_mu * mut[..., None, None] * s
+        norm = np.sqrt(np.sum(Gu * Gu, axis=(-2, -1)))
+        pos = np.real(norm) > 0
+        O = (np.swapaxes(Gu, -1, -2) - Gu) / np.where(pos, norm, 1.0)[..., None, None]  # O_ik = (d_k u_i - d_i u_k)/|grad u|
+        O = np.where(pos[..., None, None], O, 0.0)
+        P = np.einsum("...ik,...jk->...ij", O, tau_t)
+        tau = tau - SA_CONSTANTS["ccr1"] * (P + np.swapaxes(P, -1, -2))
     F = np.zeros(np.broadcast_shapes(U.shape[:-1], G.shape[:-2]) + (3, 6), dtype=np.result_type(U, G))
     F[..., :, 1:4] = tau
     F[..., :, 4] = np.einsum("...ji,...i->...j", tau, u) + k[..., None] * gT
@@ -301,6 +330,42 @@ def _velocity_gradient(G: mat36d, u: wp.vec3d, rho: wp.float64) -> wp.mat33d:
 
 
 @wp.func
+def _strain(Gu: wp.mat33d, div: wp.float64) -> wp.mat33d:
+    """:math:`\\partial_j u_i + \\partial_i u_j - \\tfrac23\\delta_{ij}\\nabla\\cdot\\mathbf u` (symmetric)."""
+    s = Gu + wp.transpose(Gu)
+    for i in range(3):
+        s[i, i] = s[i, i] - (wp.float64(2.0) / wp.float64(3.0)) * div
+    return s
+
+
+@wp.func
+def _qcr_tangent(Gu: wp.mat33d, dGu: wp.mat33d, Tt: wp.mat33d, dTt: wp.mat33d) -> wp.mat33d:
+    """Derivative of :func:`_qcr_stress` along :math:`(\\delta\\nabla u, \\delta\\tau^t)`."""
+    n2 = wp.ddot(Gu, Gu)
+    if n2 <= wp.float64(0.0):
+        return wp.mat33d()
+    n = wp.sqrt(n2)
+    A = Gu - wp.transpose(Gu)  # A[i, k] = d_i u_k - d_k u_i: O = -A/n
+    dA = dGu - wp.transpose(dGu)
+    dn = wp.ddot(Gu, dGu) / n
+    O = (wp.float64(-1.0) / n) * A
+    dO = (wp.float64(-1.0) / n) * dA + (dn / n2) * A
+    dP = dO * Tt + O * dTt
+    return wp.float64(-1.0) * CCR1 * (dP + wp.transpose(dP))
+
+
+@wp.func
+def _qcr_stress(Gu: wp.mat33d, Tt: wp.mat33d) -> wp.mat33d:
+    """QCR2000 change of the stress for the turbulent stress ``Tt``."""
+    n2 = wp.ddot(Gu, Gu)
+    if n2 <= wp.float64(0.0):
+        return wp.mat33d()
+    O = (wp.float64(-1.0) / wp.sqrt(n2)) * (Gu - wp.transpose(Gu))
+    P = O * Tt
+    return wp.float64(-1.0) * CCR1 * (P + wp.transpose(P))
+
+
+@wp.func
 def viscous_flux(U: vec6d, G: mat36d, p: ViscousParams) -> mat36d:
     """Viscous flux tensor :math:`F^v(U, \\nabla U)` (rows: directions)."""
     rho = U[0]
@@ -316,16 +381,17 @@ def viscous_flux(U: vec6d, G: mat36d, p: ViscousParams) -> mat36d:
         mut = sa_eddy_viscosity(U[5], mu)
     mue = p.c_mu * (mu + mut)
     k = p.c_q * mu + p.c_qt * mut
+    sm = _strain(Gu, div)
+    Q = wp.mat33d()
+    if p.qcr != 0:
+        Q = _qcr_stress(Gu, (p.c_mu * mut) * sm)
     F = mat36d()
     for j in range(3):
         gp = GAMMA1 * (G[j, 4] - (u[0] * G[j, 1] + u[1] * G[j, 2] + u[2] * G[j, 3]) + wp.float64(0.5) * uu * G[j, 0])
         gT = (GAMMA * gp - T * G[j, 0]) / rho
         work = wp.float64(0.0)
         for i in range(3):
-            s = Gu[j, i] + Gu[i, j]
-            if i == j:
-                s = s - (wp.float64(2.0) / wp.float64(3.0)) * div
-            tau = mue * s
+            tau = mue * sm[j, i] + Q[i, j]
             F[j, 1 + i] = tau
             work += u[i] * tau
         F[j, 4] = work + k * gT
@@ -369,6 +435,14 @@ def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, p: ViscousP
             dGu[j, i] = (dG[j, 1 + i] - du[i] * G[j, 0] - u[i] * dG[j, 0] - Gu[j, i] * drho) / rho
     div = Gu[0, 0] + Gu[1, 1] + Gu[2, 2]
     ddiv = dGu[0, 0] + dGu[1, 1] + dGu[2, 2]
+    sm = _strain(Gu, div)
+    dsm = _strain(dGu, ddiv)
+    Q = wp.mat33d()
+    dQ = wp.mat33d()
+    if p.qcr != 0:
+        Tt = (p.c_mu * mut) * sm
+        Q = _qcr_stress(Gu, Tt)
+        dQ = _qcr_tangent(Gu, dGu, Tt, (p.c_mu * dmut) * sm + (p.c_mu * mut) * dsm)
     dF = mat36d()
     for j in range(3):
         gm = wp.vec3d(G[j, 1], G[j, 2], G[j, 3])
@@ -380,13 +454,8 @@ def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, p: ViscousP
         dgT = (GAMMA * dgp - dT * G[j, 0] - T * dG[j, 0] - gT * drho) / rho
         dwork = wp.float64(0.0)
         for i in range(3):
-            s = Gu[j, i] + Gu[i, j]
-            ds = dGu[j, i] + dGu[i, j]
-            if i == j:
-                s = s - (wp.float64(2.0) / wp.float64(3.0)) * div
-                ds = ds - (wp.float64(2.0) / wp.float64(3.0)) * ddiv
-            tau = mue * s
-            dtau = dmue * s + mue * ds
+            tau = mue * sm[j, i] + Q[i, j]
+            dtau = dmue * sm[j, i] + mue * dsm[j, i] + dQ[i, j]
             dF[j, 1 + i] = dtau
             dwork += du[i] * tau + u[i] * dtau
         dF[j, 4] = dwork + dk * gT + k * dgT

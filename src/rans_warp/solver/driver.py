@@ -220,6 +220,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     disc = build_discretization(case, mesh)
     fs = disc.freestream
     if verbose:
+        if case.turbulence is not None:
+            print(f"  turbulence model         {case.turbulence.name}")
         for name, kind in disc.bc_kinds.items():
             print(f"  {name:24s} {kind.name.lower()}")
     solver = case.solver
@@ -286,6 +288,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         "restarted_from": str(case.restart.file) if case.restart is not None else None,
         "initial_residual": result.initial_residual, "residual": result.residual, "seconds": seconds,
         "nodes": mesh.n_nodes, "equations": case.flow.equations,
+        "turbulence_model": case.turbulence.name if case.turbulence is not None else None,
         "viscous_strong_residual": bool(getattr(disc, "viscous_strong_residual", False)),
         "variables": disc.variables,
         "forces": forces.as_dict() if forces else None,

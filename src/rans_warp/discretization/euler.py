@@ -256,12 +256,16 @@ class CellCoefficients:
         quadrature point (``vec6d``, ``(n_cells, n_q)``), frozen like
         :math:`\\tau_e`; the Navier-Stokes discretization stores the divergence of
         the reconstructed viscous flux here. ``None`` means zero.
+    rc_hessian : warp.array, optional
+        Recovered nodal velocity Hessian of the SA-RC term (``mat36d``), frozen
+        like :math:`\\tau_e`; ``None`` without RC.
     """
 
     tau: dict[CellType, wp.array]
     nu: dict[CellType, wp.array]
     dt: dict[CellType, wp.array]
     strong_source: dict[CellType, wp.array] | None = None
+    rc_hessian: wp.array | None = None
 
 
 # ----------------------------------------------------------------------------
@@ -509,8 +513,9 @@ def _coefficients_kernel(
                 G[2, m] = gz[m]
             e5 = vec6d()
             e5[5] = wp.float64(1.0)
+            # RC: f_r1 without the r~ term (no recovered strain-rate gradient here)
             src = wp.abs(sa_source_tangent(Uc, G, wp.max(dc, wp.float64(1.0e-30)), mu, e5, mat36d(), wp.float64(0.0),
-                                           vp.c_mu, vp.ft2)[1])
+                                           vp.c_mu, vp.ft2, vp.rc, wp.mat33d(), wp.mat33d(), wp.mat33d())[1])
     tinv = mat66d()
     s_dt = wp.float64(0.0)
     s_v = wp.float64(0.0)

@@ -37,9 +37,10 @@ def _state(x, nut_offset=4.0):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_freestream_preservation(kind, device):
+@pytest.mark.parametrize("model", [SAModel(), SAModel(rc=True, qcr2000=True)], ids=["sa-neg", "rc-qcr2000"])
+def test_freestream_preservation(kind, model, device):
     m = box_mesh(kind, 3, perturb=0.25, seed=2)
-    disc = RANSDiscretization(m, FS, GAS, bcs={mk.name: "farfield" for mk in m.markers}, device=device)
+    disc = RANSDiscretization(m, FS, GAS, model, bcs={mk.name: "farfield" for mk in m.markers}, device=device)
     assert np.all(np.isinf(disc.wall_distance))
     U = disc.freestream_state()
     assert U.numpy()[0, 5] == pytest.approx(3.0)  # rho nut = chi_inf mu_inf
@@ -57,10 +58,13 @@ def _all_bcs_disc(device, settings=None, turbulence=None):
     return m, disc
 
 
-@pytest.mark.parametrize("nut_offset,ft2", [(4.0, True), (0.5, True), (4.0, False)],
-                         ids=["positive", "sign-change", "noft2"])
-def test_jacobian_matches_finite_differences(nut_offset, ft2, device):
-    m, disc = _all_bcs_disc(device, turbulence=SAModel(ft2=ft2))
+@pytest.mark.parametrize("nut_offset,model", [(4.0, SAModel()), (0.5, SAModel()), (4.0, SAModel(ft2=False)),
+                                               (4.0, SAModel(rc=True)), (4.0, SAModel(qcr2000=True)),
+                                               (0.5, SAModel(rc=True, qcr2000=True))],
+                         ids=["positive", "sign-change", "noft2", "rc", "qcr2000", "rc-qcr2000-sign-change"])
+def test_jacobian_matches_finite_differences(nut_offset, model, device):
+    """Exact Jacobian with frozen coefficients (with RC they include the recovered velocity Hessian)."""
+    m, disc = _all_bcs_disc(device, turbulence=model)
     U0 = _state(m.coords, nut_offset)
     if nut_offset < 1:
         assert np.any(U0[:, 5] < 0) and np.any(U0[:, 5] > 0)
@@ -159,3 +163,46 @@ def test_primitive_wall_and_outputs(cpu_device):
     U = _state(m.coords)
     np.testing.assert_allclose(disc.eddy_viscosity(wp.array(Xp, dtype=vec6d, device=cpu_device)),
                                cons.eddy_viscosity(wp.array(U, dtype=vec6d, device=cpu_device)), rtol=1e-12)
+
+
+def test_corrections_change_the_residual(cpu_device):
+    """RC changes only the turbulence rows, QCR2000 the mean flow (all rows through SUPG); the RC Hessian is frozen."""
+    m = box_mesh("mixed", 3, perturb=0.2, seed=3)
+    bcs = {mk.name: "farfield" for mk in m.markers}
+    U0 = _state(m.coords)
+    res = {}
+    for name in ("sa-neg", "sa-rc", "sa-qcr"):
+        disc = RANSDiscretization(m, FS, GAS, SAModel.from_name(name), bcs, device=cpu_device)
+        U = wp.array(U0, dtype=vec6d, device=cpu_device)
+        res[name] = disc.residual(U, disc.coefficients(U)).numpy()
+        if name == "sa-rc":
+            c = disc.coefficients(U)
+            assert c.rc_hessian is not None and c.rc_hessian.shape == (m.n_nodes,)
+            np.testing.assert_array_equal(disc.residual(U).numpy(), res[name])
+    d_rc, d_qcr = res["sa-rc"] - res["sa-neg"], res["sa-qcr"] - res["sa-neg"]
+    scale = np.abs(res["sa-neg"]).max(axis=0)
+    assert np.abs(d_rc[:, 5]).max() > 1e-3 * scale[5] and np.abs(d_rc[:, :5]).max() < 1e-15 * scale.max()
+    assert np.abs(d_qcr[:, 1:5]).max() > 1e-4 * scale[1:5].max()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_velocity_hessian_exact_for_quadratics(kind, variables, cpu_device):
+    """The least-squares fit recovers the Hessian of a quadratic velocity exactly, also at boundary nodes."""
+    from rans_warp.physics.variables import primitive_from_conservative
+
+    m = box_mesh(kind, 3, perturb=0.25, seed=4)
+    disc = RANSDiscretization(m, FS, GAS, SAModel(rc=True), {mk.name: "farfield" for mk in m.markers},
+                              EulerSettings(variables=variables), device=cpu_device)
+    rng = np.random.default_rng(5)
+    Hs = rng.standard_normal((3, 3, 3))
+    Hs = 0.5 * (Hs + np.swapaxes(Hs, 1, 2))  # Hs[c] = Hessian of u_c
+    b = rng.standard_normal((3, 3))
+    x = m.coords
+    vel = x @ b.T + 0.5 * np.einsum("nj,cjk,nk->nc", x, Hs, x)
+    rho = 1.0 + 0.3 * x[:, 0]  # the fit uses the velocity, not the momentum
+    U0 = primitive_to_conservative(rho, vel, np.full(m.n_nodes, 0.8), np.full(m.n_nodes, 3.0))
+    X0 = primitive_from_conservative(U0) if variables == "primitive" else U0
+    H = disc.velocity_hessian(wp.array(X0, dtype=vec6d, device=cpu_device)).numpy()
+    expected = np.stack([Hs[:, 0, 0], Hs[:, 1, 1], Hs[:, 2, 2], Hs[:, 0, 1], Hs[:, 0, 2], Hs[:, 1, 2]], axis=1)
+    np.testing.assert_allclose(H, np.broadcast_to(expected, H.shape), atol=1e-9 * np.abs(Hs).max())
