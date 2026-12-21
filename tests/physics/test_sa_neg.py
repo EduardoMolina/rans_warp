@@ -1,4 +1,4 @@
-"""Tests of the SA-neg source term and its linearization (milestone M6)."""
+"""Tests of the SA-neg source term and its linearization (milestone M6), with and without RC."""
 
 import numpy as np
 import pytest
@@ -14,23 +14,33 @@ C_MU = 0.7 / 1.0e4
 @wp.kernel
 def _eval_kernel(U: wp.array(dtype=vec6d), G: wp.array(dtype=mat36d), d: wp.array(dtype=wp.float64),
                  mu: wp.array(dtype=wp.float64), dU: wp.array(dtype=vec6d), dG: wp.array(dtype=mat36d),
-                 dmu: wp.array(dtype=wp.float64), c_mu: wp.float64, ft2: int, S: wp.array(dtype=wp.float64),
+                 dmu: wp.array(dtype=wp.float64), c_mu: wp.float64, ft2: int, rc: int,
+                 gS: wp.array2d(dtype=wp.mat33d), S: wp.array(dtype=wp.float64),
                  dS: wp.array(dtype=wp.float64), S0: wp.array(dtype=wp.float64)):
     i = wp.tid()
-    r = sa.sa_source_tangent(U[i], G[i], d[i], mu[i], dU[i], dG[i], dmu[i], c_mu, ft2)
+    r = sa.sa_source_tangent(U[i], G[i], d[i], mu[i], dU[i], dG[i], dmu[i], c_mu, ft2, rc, gS[i, 0], gS[i, 1],
+                             gS[i, 2])
     S[i] = r[0]
     dS[i] = r[1]
-    S0[i] = sa.sa_source(U[i], G[i], d[i], mu[i], c_mu, ft2)
+    S0[i] = sa.sa_source(U[i], G[i], d[i], mu[i], c_mu, ft2, rc, gS[i, 0], gS[i, 1], gS[i, 2])
 
 
-def _evaluate(U, G, d, mu, dU, dG, dmu, ft2=True, device="cpu"):
+def _evaluate(U, G, d, mu, dU, dG, dmu, ft2=True, device="cpu", gS=None):
     m = len(U)
     out = [wp.zeros(m, dtype=wp.float64, device=device) for _ in range(3)]
     arr = lambda a, t: wp.array(a, dtype=t, device=device)  # noqa: E731
+    rc = gS is not None
+    gS = np.zeros((m, 3, 3, 3)) if gS is None else gS
     wp.launch(_eval_kernel, dim=m, inputs=[arr(U, vec6d), arr(G, mat36d), arr(d, wp.float64), arr(mu, wp.float64),
                                            arr(dU, vec6d), arr(dG, mat36d), arr(dmu, wp.float64), wp.float64(C_MU),
-                                           int(ft2)], outputs=out, device=device)
+                                           int(ft2), int(rc), arr(gS, wp.mat33d)], outputs=out, device=device)
     return [o.numpy() for o in out]
+
+
+def _strain_gradient(m, seed):
+    """Random symmetric dS_ij/dx_k, shape (m, 3, 3, 3) indexed [k, i, j]."""
+    g = np.random.default_rng(seed).standard_normal((m, 3, 3, 3)) * 3.0
+    return 0.5 * (g + np.swapaxes(g, -1, -2))
 
 
 def _random(m, seed, nut=(-20.0, 400.0)):
@@ -53,22 +63,122 @@ def test_constants():
         sa.SAModel(prandtl_turbulent=0.0)
 
 
-@pytest.mark.parametrize("ft2", [True, False])
-def test_warp_source_matches_numpy(ft2, device):
+VARIANTS = [(True, False), (False, False), (True, True), (False, True)]
+VARIANT_IDS = ["sa-neg", "noft2", "rc", "noft2-rc"]
+
+
+@pytest.mark.parametrize("ft2,rc", VARIANTS, ids=VARIANT_IDS)
+def test_warp_source_matches_numpy(ft2, rc, device):
     U, G, d, mu, dU, dG, dmu = _random(400, seed=1)
-    S, _, S0 = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device)
-    ref = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2)
+    gS = _strain_gradient(400, 5) if rc else None
+    S, _, S0 = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device, gS)
+    ref = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2, gS)
     np.testing.assert_allclose(S, ref, rtol=1e-11, atol=1e-11 * np.max(np.abs(ref)))
     np.testing.assert_array_equal(S, S0)
+    if rc:  # the correction changes the source at many points
+        base = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2)
+        assert np.count_nonzero(np.abs(ref - base) > 1e-2 * np.abs(base)) > 50
 
 
-@pytest.mark.parametrize("ft2", [True, False])
-def test_tangent_matches_complex_step(ft2, device):
+@pytest.mark.parametrize("ft2,rc", VARIANTS, ids=VARIANT_IDS)
+def test_tangent_matches_complex_step(ft2, rc, device):
+    """Exact derivative along (dU, dG, dmu); with RC the strain-rate gradient is held fixed."""
     U, G, d, mu, dU, dG, dmu = _random(400, seed=2)
-    _, dS, _ = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device)
+    gS = _strain_gradient(400, 6) if rc else None
+    _, dS, _ = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device, gS)
     h = 1e-30
-    cs = sa.sa_source_numpy(U + 1j * h * dU, G + 1j * h * dG, d, mu + 1j * h * dmu, C_MU, ft2).imag / h
+    cs = sa.sa_source_numpy(U + 1j * h * dU, G + 1j * h * dG, d, mu + 1j * h * dmu, C_MU, ft2, gS).imag / h
     np.testing.assert_allclose(dS, cs, rtol=1e-9, atol=1e-10 * np.max(np.abs(cs)))
+
+
+def _fr1(Gu, u=np.zeros(3), gS=np.zeros((3, 3, 3))):
+    return float(sa.sa_rotation_function_numpy(np.asarray(Gu, float), np.asarray(u, float), gS))
+
+
+def test_rotation_function_limits():
+    """f_r1 = 1 in uniform flow and plane shear, -1 in solid-body rotation, 3 in irrotational strain."""
+    a = 0.8
+    assert _fr1(np.zeros((3, 3))) == 1.0
+    shear = np.zeros((3, 3))
+    shear[1, 0] = a  # du/dy: S = omega
+    assert _fr1(shear) == pytest.approx(1.0, abs=1e-15)
+    rotation = np.zeros((3, 3))
+    rotation[1, 0], rotation[0, 1] = -a, a  # u = (-a y, a x): S = 0
+    assert _fr1(rotation) == pytest.approx(-1.0, abs=1e-15)
+    strain = np.diag([a, -a, 0.0])  # u = (a x, -a y): omega = 0, r* infinite
+    assert _fr1(strain) == pytest.approx(3.0, abs=1e-15)
+
+
+@pytest.mark.parametrize("n", [0.5, -0.5, -2.0, -3.0])
+def test_rotation_function_on_swirl(n):
+    """Swirl u_theta = c r^n: f_r1 from the 3-D formula against the polar-coordinate form.
+
+    The principal strain axes turn with the fluid at u_theta/r, so
+    r~ = (u_theta/r) omega_z S^2 / D^4 and r* = S/|omega_z| with
+    omega_z = c (n + 1) r^(n-1), S = c |n - 1| r^(n-1). r~ > 0 (f_r1 < 2r*/(1 + r*))
+    where the angular momentum grows outwards (n > -1, stabilizing curvature)
+    and r~ < 0 for n < -1 (Rayleigh-unstable).
+    """
+    c, x0 = 0.7, np.array([0.6, 0.8, 0.0])  # r = 1
+
+    def velocity_gradient(x):  # [j, i] = d_j u_i of u = u_theta(r) (-y, x)/r = c r^(n-1) (-y, x)
+        X, Y = x[0], x[1]
+        r2 = X * X + Y * Y
+        f = c * r2 ** ((n - 1) / 2)
+        df = c * (n - 1) * r2 ** ((n - 3) / 2)  # (1/r) d f/dr
+        G = np.zeros((3, 3), dtype=np.result_type(x, float))
+        G[0, 0], G[0, 1] = -Y * df * X, f + X * df * X
+        G[1, 0], G[1, 1] = -f - Y * df * Y, X * df * Y
+        return G
+
+    h = 1e-30
+    gS = np.empty((3, 3, 3))
+    for k in range(3):
+        xc = x0.astype(complex)
+        xc[k] += 1j * h
+        Gk = velocity_gradient(xc)
+        gS[k] = (0.5 * (Gk + Gk.T)).imag / h
+    Gu = velocity_gradient(x0)
+    u = c * np.array([-x0[1], x0[0], 0.0])
+    om, S = c * (n + 1), c * abs(n - 1)
+    D2 = 0.5 * (S * S + om * om)
+    rt = c * om * S * S / D2**2
+    k = sa.SA_CONSTANTS
+    rstar = S / abs(om)
+    expected = (1 + k["cr1"]) * 2 * rstar / (1 + rstar) * (1 - k["cr3"] * np.arctan(k["cr2"] * rt)) - k["cr1"]
+    assert _fr1(Gu, u, gS) == pytest.approx(expected, rel=1e-12)
+    assert np.sign(rt) == np.sign(n + 1)
+
+
+def test_rc_only_in_positive_branch():
+    """nut < 0: the RC correction leaves the source unchanged."""
+    U, G, d, mu, *_ = _random(200, seed=7, nut=(-50.0, -1.0))
+    gS = _strain_gradient(200, 8)
+    np.testing.assert_array_equal(sa.sa_source_numpy(U, G, d, mu, C_MU, True, gS),
+                                  sa.sa_source_numpy(U, G, d, mu, C_MU))
+
+
+@pytest.mark.parametrize("name,rc,qcr,ft2", [
+    ("sa-neg", False, False, True), ("SA", False, False, True), ("sa-rc", True, False, True),
+    ("sarc", True, False, True), ("SA-neg-RC", True, False, True), ("saqcr", False, True, True),
+    ("sa-qcr2000", False, True, True), ("sa-rc-qcr", True, True, True), ("SA-neg-RC-QCR2000", True, True, True),
+    ("sa_qcr_rc", True, True, True), ("sarcqcr", True, True, True), ("SA-noft2-RC", True, False, False),
+])
+def test_model_names(name, rc, qcr, ft2):
+    assert sa.parse_model_name(name) == {"rc": rc, "qcr2000": qcr, "ft2": ft2}
+    m = sa.SAModel.from_name(name, chi_inf=5.0)
+    assert (m.rc, m.qcr2000, m.ft2, m.chi_inf) == (rc, qcr, ft2, 5.0)
+    assert sa.parse_model_name(m.name) == sa.parse_model_name(name)
+
+
+def test_invalid_model_names():
+    for bad in ("k-omega", "sa-rcrc", "sa-qcr-qcr2000", "sa-r", "sa-neg-comp", ""):
+        with pytest.raises(ValueError):
+            sa.parse_model_name(bad)
+    with pytest.raises(ValueError):
+        sa.SAModel.from_name("sa-rc", rc=False)
+    assert sa.SAModel.from_name("sa-rc", rc=True).rc
+    assert sa.SAModel().name == "SA-neg" and sa.SAModel(rc=True, qcr2000=True).name == "SA-neg-RC-QCR2000"
 
 
 def test_both_production_branches_are_sampled():

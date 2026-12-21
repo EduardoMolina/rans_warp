@@ -14,7 +14,9 @@ solution of :mod:`rans_warp.verification.ns_mms` with a turbulence field
 
    S = \\partial_j\\big(F_j(U) - F^v_j(U, \\nabla U)\\big) - S_{SA}(U, \\nabla U, d) \\mathbf e_6,
 
-where :math:`F^v` includes the eddy viscosity and the SA diffusion flux. As
+where :math:`F^v` includes the eddy viscosity and the SA diffusion flux (and the
+QCR2000 stress, if selected) and :math:`S_{SA}` the RC rotation function with
+the exact :math:`\\partial_k S_{ij}`, if selected. As
 in the laminar case the divergences are complex-step derivatives of fluxes
 evaluated with the analytic gradient, so the source is exact to round-off.
 Choosing :math:`\\hat\\nu > \\bar\\nu` makes :math:`\\tilde\\nu` change sign and
@@ -82,7 +84,19 @@ class RANSManufacturedSolution(NavierStokesManufacturedSolution):
         T = GAMMA * (GAMMA - 1.0) * (U[:, 4] - 0.5 * np.sum(U[:, 1:4] ** 2, 1) / U[:, 0]) / U[:, 0]
         c_mu, _ = self.gas.coefficients(self.mach)
         return sa_source_numpy(U, self.state_gradient(x), self.wall_distance(x), self.gas.viscosity(T), c_mu,
-                               self.turbulence.ft2)
+                               self.turbulence.ft2, self.strain_gradient(x) if self.turbulence.rc else None)
+
+    def strain_gradient(self, x: np.ndarray) -> np.ndarray:
+        """:math:`\\partial_k S_{ij}` of the exact velocity (complex step), shape ``(n, 3, 3, 3)`` indexed ``[k, i, j]``."""
+        x = np.asarray(x, dtype=np.float64)
+        h = 1e-30
+        out = np.empty((len(x), 3, 3, 3))
+        for k in range(3):
+            xc = x.astype(np.complex128)
+            xc[:, k] += 1j * h
+            gvel = self.primitive_gradient(xc)[1]  # [j, i] = d_j u_i
+            out[:, k] = 0.5 * (gvel + np.swapaxes(gvel, -1, -2)).imag / h
+        return out
 
     def source(self, x: np.ndarray) -> np.ndarray:
         """Source :math:`\\partial_j (F_j - F^v_j) - S_{SA}\\mathbf e_6`, shape ``(n, 6)``."""

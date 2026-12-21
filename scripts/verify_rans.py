@@ -5,7 +5,8 @@ Writes to ``<out>/data`` and ``<out>/figures``:
 * ``rans_mms.csv`` and ``rans_mms_{light,dark}.png`` -- manufactured solution
   on every cell type, with a positive :math:`\\tilde\\nu` field (with and
   without the reconstructed viscous strong residual, and with pressure-primitive
-  unknowns) and with a field that changes sign (negative SA branch);
+  unknowns), with a field that changes sign (negative SA branch), and both
+  fields with the RC and QCR2000 corrections (SA-neg-RC-QCR2000);
 * ``turbulent_plate_cf.csv`` and ``turbulent_plate_{light,dark}.png`` -- the
   TMR zero-pressure-gradient flat plate against the TMR SA value and a
   turbulent skin-friction correlation.
@@ -14,6 +15,8 @@ Usage::
 
     python scripts/verify_rans.py                 # everything (about 1 h on CPU)
     python scripts/verify_rans.py --only mms      # one study: mms or plate
+    python scripts/verify_rans.py --only mms --variants rc_qcr sign_change_rc_qcr
+                                                  # some MMS variants, merged into the existing table
     python scripts/verify_rans.py --plot-only     # redraw from the CSV files
 """
 
@@ -32,29 +35,38 @@ from verify_scalar_supg import KINDS, MARKERS, THEMES, plot  # noqa: E402  (shar
 
 MMS_TITLES = {"positive": "ν̃ > 0", "positive_no_recon": "ν̃ > 0, no viscous strong residual",
               "positive_primitive": "ν̃ > 0, primitive unknowns (p, u, T, ν̃)",
-              "sign_change": "ν̃ changes sign (SA-neg branch)"}
+              "sign_change": "ν̃ changes sign (SA-neg branch)",
+              "rc_qcr": "ν̃ > 0, SA-neg-RC-QCR2000", "sign_change_rc_qcr": "ν̃ changes sign, SA-neg-RC-QCR2000"}
 MMS_FIELDS = ("variant", "kind", "n", "n_nodes", "h", "error", "order", "steps")
 PLATE_FIELDS = ("x", "re_x", "cf", "cf_correlation")
 
 
 def _variants():
+    from rans_warp.physics.sa_neg import SAModel
     from rans_warp.physics.viscous import ViscousGas
     from rans_warp.verification.rans_mms import RANSManufacturedSolution
 
     gas = ViscousGas(reynolds=100.0)
+    sign_field = {"nut_mean": 0.5, "nut_amplitude": 2.0, "nut_frequency": 2.0}
+    rc_qcr = SAModel(rc=True, qcr2000=True)
     positive = RANSManufacturedSolution(gas=gas)
-    sign = RANSManufacturedSolution(gas=gas, nut_mean=0.5, nut_amplitude=2.0, nut_frequency=2.0)
+    sign = RANSManufacturedSolution(gas=gas, **sign_field)
     return {"positive": (positive, True, "conservative"), "positive_no_recon": (positive, False, "conservative"),
-            "positive_primitive": (positive, True, "primitive"), "sign_change": (sign, True, "conservative")}
+            "positive_primitive": (positive, True, "primitive"), "sign_change": (sign, True, "conservative"),
+            "rc_qcr": (RANSManufacturedSolution(gas=gas, turbulence=rc_qcr), True, "conservative"),
+            "sign_change_rc_qcr": (RANSManufacturedSolution(gas=gas, turbulence=rc_qcr, **sign_field), True,
+                                   "conservative")}
 
 
-def mms_study(ns, device=None) -> list[dict]:
-    """Manufactured-solution study, one row per solve."""
+def mms_study(ns, device=None, variants=None) -> list[dict]:
+    """Manufactured-solution study, one row per solve (``variants``: names to run, default all)."""
     from rans_warp.mesh.generators import box_mesh
     from rans_warp.verification.rans_mms import rans_convergence_study
 
     rows = []
     for variant, (ms, recon, variables) in _variants().items():
+        if variants and variant not in variants:
+            continue
         for kind in KINDS:
             t0 = time.perf_counter()
             r = rans_convergence_study(kind, ns, ms, viscous_strong_residual=recon, device=device, variables=variables)
@@ -128,6 +140,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "docs" / "verification")
     p.add_argument("--plot-only", action="store_true")
     p.add_argument("--device", default=None)
+    p.add_argument("--variants", nargs="+", default=None, choices=list(MMS_TITLES),
+                   help="MMS variants to run; the other rows of the existing table are kept")
     args = p.parse_args(argv)
     data, figs = args.out / "data", args.out / "figures"
     if not args.plot_only:
@@ -136,8 +150,13 @@ def main(argv=None) -> int:
         initialize(quiet=True)
     studies = [args.only] if args.only else ["mms", "plate"]
     if "mms" in studies:
-        rows = _read(data / "rans_mms.csv") if args.plot_only else mms_study(args.ns, args.device)
-        if not args.plot_only:
+        if args.plot_only:
+            rows = _read(data / "rans_mms.csv")
+        else:
+            rows = mms_study(args.ns, args.device, args.variants)
+            if args.variants:  # keep the other variants, in table order
+                rows = [r for r in _read(data / "rans_mms.csv") if r["variant"] not in args.variants] + rows
+                rows.sort(key=lambda r: list(MMS_TITLES).index(r["variant"]))
             _write(data / "rans_mms.csv", MMS_FIELDS, rows)
         for mode in THEMES:
             plot(rows, figs / f"rans_mms_{mode}.png", mode, titles=MMS_TITLES, group="variant",

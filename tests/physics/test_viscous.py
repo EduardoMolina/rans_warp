@@ -12,8 +12,9 @@ from rans_warp.types import mat36d, vec6d
 MACH = 0.6
 GASES = [vis.ViscousGas(reynolds=50.0), vis.ViscousGas(reynolds=20.0, prandtl=0.9, viscosity_law="constant")]
 # (gas, turbulence model): laminar and SA RANS
-MODELS = [(GASES[0], None), (GASES[1], None), (GASES[0], SAModel()), (GASES[1], SAModel(prandtl_turbulent=0.8))]
-MODEL_IDS = ["sutherland", "constant", "sa-sutherland", "sa-constant"]
+MODELS = [(GASES[0], None), (GASES[1], None), (GASES[0], SAModel()), (GASES[1], SAModel(prandtl_turbulent=0.8)),
+          (GASES[0], SAModel(qcr2000=True)), (GASES[1], SAModel(rc=True, qcr2000=True))]
+MODEL_IDS = ["sutherland", "constant", "sa-sutherland", "sa-constant", "qcr-sutherland", "rc-qcr-constant"]
 
 
 @wp.kernel
@@ -131,3 +132,36 @@ def test_viscosity_law():
     np.testing.assert_allclose(dmu, gas.viscosity(T + 1e-30j).imag / 1e-30, rtol=1e-12)
     _, _, mu0, dmu0 = _evaluate(GASES[1], U, G, dU, dG)
     assert np.all(mu0 == 1.0) and np.all(dmu0 == 0.0)
+
+
+def test_qcr2000_simple_shear():
+    """u = (a y, 0, 0): QCR2000 adds normal stresses -/+ 2 c_cr1 mu_t a to tau_xx/tau_yy, tau_xy unchanged."""
+    gas = vis.ViscousGas(reynolds=10.0, viscosity_law="constant")
+    c_mu, _ = gas.coefficients(MACH)
+    rho, a, chi = 1.0, 0.7, 20.0
+    U = primitive_to_conservative(rho, [0.0, 0, 0], 1 / GAMMA, chi)
+    G = np.zeros((3, 6))
+    G[1, 1] = rho * a
+    base = vis.viscous_flux_numpy(U, G, gas, MACH, SAModel())
+    F = vis.viscous_flux_numpy(U, G, gas, MACH, SAModel(qcr2000=True))
+    mut = chi * chi**3 / (chi**3 + 7.1**3)
+    dF = F - base
+    assert dF[0, 1] == pytest.approx(-2 * 0.3 * c_mu * mut * a)  # tau_xx
+    assert dF[1, 2] == pytest.approx(2 * 0.3 * c_mu * mut * a)  # tau_yy
+    dF[0, 1] = dF[1, 2] = 0.0
+    np.testing.assert_allclose(dF, 0.0, atol=1e-15)
+    # no eddy viscosity (nut < 0): no QCR stress
+    U[5] = -chi
+    np.testing.assert_array_equal(vis.viscous_flux_numpy(U, G, gas, MACH, SAModel(qcr2000=True)),
+                                  vis.viscous_flux_numpy(U, G, gas, MACH, SAModel()))
+
+
+def test_qcr2000_zero_gradient(device):
+    """No velocity gradient: QCR2000 is inactive and finite (O = 0)."""
+    gas = GASES[0]
+    U, G, dU, dG = _random(5, seed=9, nut=(5.0, 50.0))
+    G[:, :, 1:4] = G[:, :, :1] * (U[:, None, 1:4] / U[:, None, :1])  # grad(rho u) = u grad(rho): grad u = 0
+    F, dF, _, _ = _evaluate(gas, U, G, dU, dG, device, SAModel(qcr2000=True))
+    F0, _, _, _ = _evaluate(gas, U, G, dU, dG, device, SAModel())
+    np.testing.assert_allclose(F, F0, rtol=1e-13, atol=1e-15)
+    assert np.all(np.isfinite(dF))

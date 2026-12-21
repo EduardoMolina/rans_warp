@@ -18,6 +18,22 @@ active:
 * no-slip walls impose :math:`\\rho\\tilde\\nu = 0` strongly; the free stream
   has :math:`\\chi_\\infty = \\tilde\\nu_\\infty/\\nu_\\infty`
   (:attr:`rans_warp.physics.sa_neg.SAModel.chi_inf`).
+
+Corrections (:class:`~rans_warp.physics.sa_neg.SAModel`): QCR2000 lives in the
+viscous flux, so its Galerkin term, Jacobian, reconstructed strong residual
+and wall forces follow. The RC rotation function needs
+:math:`DS_{ij}/Dt = u_k\\partial_k S_{ij}`, a second derivative of the
+velocity, which is zero inside linear elements. The velocity Hessian is
+recovered at each node by a weighted least-squares fit of a quadratic to the
+nodal velocities of its neighbors (two rings of neighbors at boundary nodes
+and where one ring has fewer than 18 nodes), and interpolated to the
+quadrature points; this is consistent (first-order accurate) on any mesh,
+unlike differentiating a recovered gradient. Like :math:`\\tau_e` the Hessian
+is evaluated with the coefficients of a Newton step
+(:attr:`CellCoefficients.rc_hessian
+<rans_warp.discretization.euler.CellCoefficients.rc_hessian>`) and held fixed
+in the Jacobian; the rest of :math:`f_{r1}` is linearized exactly.
+:math:`\\tau_e` uses :math:`f_{r1}` without the :math:`\\tilde r` term.
 """
 
 from __future__ import annotations
@@ -29,7 +45,7 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
-from rans_warp.discretization.euler import BCKind, EulerSettings, _grad_n, _interp_state
+from rans_warp.discretization.euler import BCKind, CellCoefficients, EulerSettings, _grad_n, _interp_state
 from rans_warp.discretization.navier_stokes import (
     NavierStokesDiscretization, _col, _cons_gradient, _grad_tangent, _gradient, _row,
 )
@@ -41,7 +57,7 @@ from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.physics.sa_neg import SAModel, sa_eddy_viscosity, sa_source, sa_source_tangent
 from rans_warp.physics.variables import state_conservative, state_jacobian, state_jacobian_dir
 from rans_warp.physics.viscous import ViscousGas, ViscousParams, viscosity, viscosity_dT
-from rans_warp.types import mat66d, vec6d
+from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = ["RANSDiscretization"]
 
@@ -55,6 +71,142 @@ def _interp_scalar(v: wp.array(dtype=wp.float64), conn: wp.array2d(dtype=wp.int3
     for a in range(conn.shape[1]):
         s += N[q, a] * v[conn[e, a]]
     return s
+
+
+_vec9d = wp.types.vector(length=9, dtype=wp.float64)
+_mat99d = wp.types.matrix(shape=(9, 9), dtype=wp.float64)
+_mat39d = wp.types.matrix(shape=(3, 9), dtype=wp.float64)
+_MIN_RING = 18  # neighbors below which the Hessian fit takes two rings
+
+
+@wp.func
+def _velocity(X: vec6d, vs: int) -> wp.vec3d:
+    U = state_conservative(X, vs)
+    return wp.vec3d(U[1], U[2], U[3]) / U[0]
+
+
+@wp.func
+def _quadratic_basis(d: wp.vec3d) -> _vec9d:
+    """Monomials of the fit: :math:`d_x, d_y, d_z, d_x^2/2, d_y^2/2, d_z^2/2, d_xd_y, d_xd_z, d_yd_z`."""
+    h = wp.float64(0.5)
+    return _vec9d(d[0], d[1], d[2], h * d[0] * d[0], h * d[1] * d[1], h * d[2] * d[2], d[0] * d[1], d[0] * d[2],
+                  d[1] * d[2])
+
+
+@wp.kernel
+def _hessian_fit_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    U: wp.array(dtype=vec6d),
+    vs: int,
+    boundary: wp.array(dtype=wp.int32),
+    offsets: wp.array(dtype=wp.int32),
+    columns: wp.array(dtype=wp.int32),
+    H: wp.array(dtype=mat36d),
+):
+    """Velocity Hessian at a node by a weighted least-squares quadratic fit to its neighbors.
+
+    ``H[i][c, m]`` holds :math:`\\partial^2 u_c` for :math:`m` = xx, yy, zz, xy, xz, yz.
+    The fit uses :math:`u_m - u_i` at the neighbors (one ring; two at
+    boundary nodes and small rings), offsets scaled by the mean neighbor
+    distance and weights :math:`1/|d|^2`; a singular fit gives zero.
+    """
+    i = wp.tid()
+    xi = coords[i]
+    ui = _velocity(U[i], vs)
+    h = wp.float64(0.0)
+    cnt = int(0)
+    for blk in range(offsets[i], offsets[i + 1]):
+        m = columns[blk]
+        if m != i:
+            h += wp.length(coords[m] - xi)
+            cnt += 1
+    if cnt == 0:
+        H[i] = mat36d()
+        return
+    h = h / wp.float64(cnt)
+    two_rings = boundary[i] != 0 or cnt < _MIN_RING
+    A = _mat99d()
+    B = _mat39d()
+    for blk in range(offsets[i], offsets[i + 1]):
+        j = columns[blk]
+        if j == i:
+            continue
+        d = (coords[j] - xi) / h
+        p = _quadratic_basis(d)
+        w = wp.float64(1.0) / wp.dot(d, d)
+        A += w * wp.outer(p, p)
+        B += w * wp.outer(_velocity(U[j], vs) - ui, p)
+        if two_rings:
+            for blk2 in range(offsets[j], offsets[j + 1]):
+                m = columns[blk2]
+                if m == i or m == j:
+                    continue
+                d2 = (coords[m] - xi) / h
+                p2 = _quadratic_basis(d2)
+                w2 = wp.float64(1.0) / wp.dot(d2, d2)
+                A += w2 * wp.outer(p2, p2)
+                B += w2 * wp.outer(_velocity(U[m], vs) - ui, p2)
+    # Cholesky factorization A = L L^T
+    L = _mat99d()
+    ok = int(1)
+    for c in range(9):
+        s = A[c, c]
+        for k in range(c):
+            s -= L[c, k] * L[c, k]
+        if s <= wp.float64(1.0e-12) * A[c, c] or s <= wp.float64(0.0):
+            ok = 0
+        else:
+            L[c, c] = wp.sqrt(s)
+            for r in range(c + 1, 9):
+                t = A[r, c]
+                for k in range(c):
+                    t -= L[r, k] * L[c, k]
+                L[r, c] = t / L[c, c]
+    out = mat36d()
+    if ok != 0:
+        for comp in range(3):
+            y = _vec9d()
+            for r in range(9):
+                t = B[comp, r]
+                for k in range(r):
+                    t -= L[r, k] * y[k]
+                y[r] = t / L[r, r]
+            x = _vec9d()
+            for rr in range(9):
+                r = 8 - rr
+                t = y[r]
+                for k in range(r + 1, 9):
+                    t -= L[k, r] * x[k]
+                x[r] = t / L[r, r]
+            for m in range(6):
+                out[comp, m] = x[3 + m] / (h * h)
+    H[i] = out
+
+
+@wp.func
+def _interp_hessian(Hp: wp.array(dtype=mat36d), conn: wp.array2d(dtype=wp.int32), e: int,
+                    N: wp.array2d(dtype=wp.float64), q: int) -> mat36d:
+    s = mat36d()
+    for b in range(conn.shape[1]):
+        s += N[q, b] * Hp[conn[e, b]]
+    return s
+
+
+@wp.func
+def _hidx(a: int, b: int) -> int:
+    if a == b:
+        return a
+    return a + b + 2  # xy -> 3, xz -> 4, yz -> 5
+
+
+@wp.func
+def _strain_gradient(Hq: mat36d, k: int) -> wp.mat33d:
+    """:math:`\\partial_k S_{ij} = (\\partial_k\\partial_j u_i + \\partial_k\\partial_i u_j)/2` from the Hessian ``Hq``."""
+    out = wp.mat33d()
+    for i in range(3):
+        for j in range(3):
+            out[i, j] = wp.float64(0.5) * (Hq[i, _hidx(k, j)] + Hq[j, _hidx(k, i)])
+    return out
 
 
 @wp.func
@@ -81,6 +233,7 @@ def _sa_residual_kernel(
     vs: int,
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
+    Hp: wp.array(dtype=mat36d),
     R: wp.array(dtype=vec6d),
 ):
     e, a = wp.tid()
@@ -93,7 +246,16 @@ def _sa_residual_kernel(
         G = _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs))
         d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
         mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
-        acc -= weights[q] * wp.determinant(J) * N[q, a] * sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2)
+        gSx = wp.mat33d()
+        gSy = wp.mat33d()
+        gSz = wp.mat33d()
+        if vp.rc != 0:
+            Hq = _interp_hessian(Hp, conn, e, N, q)
+            gSx = _strain_gradient(Hq, 0)
+            gSy = _strain_gradient(Hq, 1)
+            gSz = _strain_gradient(Hq, 2)
+        acc -= weights[q] * wp.determinant(J) * N[q, a] * sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy,
+                                                                     gSz)
     r = vec6d()
     r[5] = acc
     wp.atomic_add(R, conn[e, a], r)
@@ -110,6 +272,7 @@ def _sa_jacobian_kernel(
     vs: int,
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
+    Hp: wp.array(dtype=mat36d),
     blocks: wp.array2d(dtype=wp.int32),
     values: wp.array(dtype=mat66d),
 ):
@@ -132,11 +295,20 @@ def _sa_jacobian_kernel(
         T = _temperature_tangent(Uh, vec6d())[0]
         mu = viscosity(T, vp.law, vp.S)
         dmu_dT = viscosity_dT(T, vp.law, vp.S)
+        gSx = wp.mat33d()
+        gSy = wp.mat33d()
+        gSz = wp.mat33d()
+        if vp.rc != 0:
+            Hq = _interp_hessian(Hp, conn, e, N, q)
+            gSx = _strain_gradient(Hq, 0)
+            gSy = _strain_gradient(Hq, 1)
+            gSz = _strain_gradient(Hq, 2)
         for c in range(6):
             dU = N[q, b] * _col(M, c)
             dG = _grad_tangent(M, Hx, Hy, Hz, N[q, b], gb, c)
             dmu = dmu_dT * _temperature_tangent(Uh, dU)[1]
-            acc[5, c] = acc[5, c] - w * sa_source_tangent(Uh, G, d, mu, dU, dG, dmu, vp.c_mu, vp.ft2)[1]
+            acc[5, c] = acc[5, c] - w * sa_source_tangent(Uh, G, d, mu, dU, dG, dmu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy,
+                                                          gSz)[1]
     wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
 
 
@@ -152,6 +324,7 @@ def _sa_strong_source_kernel(
     vs: int,
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
+    Hp: wp.array(dtype=mat36d),
     Sq: wp.array2d(dtype=vec6d),
     Sc: wp.array(dtype=vec6d),
 ):
@@ -164,8 +337,16 @@ def _sa_strong_source_kernel(
         G = _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs))
         d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
         mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
+        gSx = wp.mat33d()
+        gSy = wp.mat33d()
+        gSz = wp.mat33d()
+        if vp.rc != 0:
+            Hq = _interp_hessian(Hp, conn, e, N, q)
+            gSx = _strain_gradient(Hq, 0)
+            gSy = _strain_gradient(Hq, 1)
+            gSz = _strain_gradient(Hq, 2)
         s = Sq[e, q]
-        s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2)
+        s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
         Sq[e, q] = s
     jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dNc, 0)))
     Xh = _interp_state(U, conn, e, Nc, 0)
@@ -173,8 +354,16 @@ def _sa_strong_source_kernel(
     G = _cons_gradient(_gradient(U, conn, e, jinv_t, dNc, 0), state_jacobian(Xh, vs))
     d = wp.max(_interp_scalar(wd, conn, e, Nc, 0), wp.float64(_D_FLOOR))
     mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
+    gSx = wp.mat33d()
+    gSy = wp.mat33d()
+    gSz = wp.mat33d()
+    if vp.rc != 0:
+        Hq = _interp_hessian(Hp, conn, e, Nc, 0)
+        gSx = _strain_gradient(Hq, 0)
+        gSy = _strain_gradient(Hq, 1)
+        gSz = _strain_gradient(Hq, 2)
     s = Sc[e]
-    s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2)
+    s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
     Sc[e] = s
 
 
@@ -253,6 +442,45 @@ class RANSDiscretization(NavierStokesDiscretization):
         if self.wall_distance.shape != (mesh.n_nodes,):
             raise ValueError("wall_distance needs one value per node")
         self._wd_dev = wp.array(np.minimum(self.wall_distance, 1.0e300), dtype=wp.float64, device=self.device)
+        self._no_hessian = wp.zeros(1, dtype=mat36d, device=self.device)
+
+    def velocity_hessian(self, U: wp.array) -> wp.array:
+        """Recovered nodal velocity Hessian (quadratic least-squares fit, see the module description).
+
+        Parameters
+        ----------
+        U : warp.array
+            Nodal state (``vec6d``).
+
+        Returns
+        -------
+        warp.array
+            ``mat36d`` per node: row :math:`c` holds :math:`\\partial^2 u_c` for xx, yy, zz, xy, xz, yz.
+        """
+        H = wp.empty(self.mesh.n_nodes, dtype=mat36d, device=self.device)
+        wp.launch(_hessian_fit_kernel, dim=self.mesh.n_nodes,
+                  inputs=[self.dmesh.coords, U, self._vs, self._boundary_flag, self.pattern.offsets,
+                          self.pattern.columns],
+                  outputs=[H], device=self.device)
+        return H
+
+    def _rc_hessian(self, U: wp.array, coeffs: CellCoefficients | None = None) -> wp.array:
+        """Velocity Hessian of the RC term: the frozen one of ``coeffs``, or that of ``U``; a dummy without RC."""
+        if not self.turbulence.rc:
+            return self._no_hessian
+        if coeffs is not None and coeffs.rc_hessian is not None:
+            return coeffs.rc_hessian
+        return self.velocity_hessian(U)
+
+    def coefficients(self, U: wp.array) -> CellCoefficients:
+        """Frozen coefficients of :meth:`~rans_warp.discretization.euler.EulerDiscretization.coefficients`.
+
+        With RC they also hold the recovered velocity Hessian.
+        """
+        c = super().coefficients(U)
+        if self.turbulence.rc:
+            c.rc_hessian = self.velocity_hessian(U)
+        return c
 
     def _wall_distance_dev(self) -> wp.array:
         return self._wd_dev
@@ -269,31 +497,34 @@ class RANSDiscretization(NavierStokesDiscretization):
                 center[ct] = wp.zeros(conn.shape[0], dtype=vec6d, device=dev)
         else:
             center, points = base
+        Hp = self._rc_hessian(U)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, self.settings.degree, dev)
             wp.launch(_sa_strong_source_kernel, dim=conn.shape[0],
                       inputs=[self.dmesh.coords, conn, ref.N, ref.dN, ref.N_center, ref.dN_center, U, self._vs, self._wd_dev,
-                              self.viscous_params],
+                              self.viscous_params, Hp],
                       outputs=[points[ct], center[ct]], device=dev)
         return center, points
 
-    def _extra_residual(self, U: wp.array, R: wp.array) -> None:
+    def _extra_residual(self, U: wp.array, R: wp.array, coeffs: CellCoefficients | None = None) -> None:
         """Galerkin SA source term."""
+        Hp = self._rc_hessian(U, coeffs)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, self.settings.degree, self.device)
             wp.launch(_sa_residual_kernel, dim=(conn.shape[0], conn.shape[1]),
                       inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._wd_dev,
-                              self.viscous_params],
+                              self.viscous_params, Hp],
                       outputs=[R], device=self.device)
 
-    def _extra_jacobian(self, U: wp.array, A: wps.BsrMatrix) -> None:
-        """Exact Jacobian of the Galerkin SA source term."""
+    def _extra_jacobian(self, U: wp.array, A: wps.BsrMatrix, coeffs: CellCoefficients | None = None) -> None:
+        """Jacobian of the Galerkin SA source term (exact; with RC, :math:`\\partial_k S_{ij}` held fixed)."""
+        Hp = self._rc_hessian(U, coeffs)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, self.settings.degree, self.device)
             nv = conn.shape[1]
             wp.launch(_sa_jacobian_kernel, dim=(conn.shape[0], nv, nv),
                       inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._wd_dev,
-                              self.viscous_params, self.pattern.element_blocks[ct]],
+                              self.viscous_params, Hp, self.pattern.element_blocks[ct]],
                       outputs=[A.values], device=self.device)
 
     def eddy_viscosity(self, U: wp.array) -> np.ndarray:

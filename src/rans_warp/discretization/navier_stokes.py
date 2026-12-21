@@ -679,10 +679,10 @@ class NavierStokesDiscretization(EulerDiscretization):
     def _law_args(self) -> list:
         return [self.viscous_params]
 
-    def _extra_residual(self, U: wp.array, R: wp.array) -> None:
+    def _extra_residual(self, U: wp.array, R: wp.array, coeffs: CellCoefficients | None = None) -> None:
         """Add further volume terms to the residual before the strong rows are replaced (none here)."""
 
-    def _extra_jacobian(self, U: wp.array, A: wps.BsrMatrix) -> None:
+    def _extra_jacobian(self, U: wp.array, A: wps.BsrMatrix, coeffs: CellCoefficients | None = None) -> None:
         """Add the Jacobian of :meth:`_extra_residual` (none here)."""
 
     # ------------------------------------------------------- strong conditions
@@ -848,7 +848,7 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, self._vs,
                               *law],
                       outputs=[R], device=self.device)
-        self._extra_residual(U, R)
+        self._extra_residual(U, R, coeffs)
         if strong and len(self.strong_nodes):
             wp.launch(_strong_bc_residual_kernel, dim=len(self.strong_nodes), inputs=[*self._strong_dev, U, self.Ub],
                       outputs=[R], device=self.device)
@@ -888,7 +888,7 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, self._vs,
                               *law, self.pattern.offsets, self.pattern.columns],
                       outputs=[A.values], device=self.device)
-        self._extra_jacobian(U, A)
+        self._extra_jacobian(U, A, coeffs)
         if len(self.strong_nodes):
             wp.launch(_strong_bc_jacobian_kernel, dim=len(self.strong_nodes),
                       inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],

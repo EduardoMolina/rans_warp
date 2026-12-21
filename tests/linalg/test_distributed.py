@@ -31,6 +31,7 @@ from rans_warp.linalg.precond import Preconditioner
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.partition import partition_mesh, rcb_partition
 from rans_warp.physics.gas import FreeStream, primitive_to_conservative
+from rans_warp.physics.sa_neg import SAModel
 from rans_warp.physics.viscous import ViscousGas
 from rans_warp.types import vec6d
 
@@ -64,9 +65,11 @@ def _factories(mesh, kind, device):
             return EulerDiscretization(m, FS, bcs, st, device=dev)
     else:
         bcs = {mk.name: k for mk, k in zip(mesh.markers, VISCOUS_BCS)}
-        if kind == "rans":
-            serial = RANSDiscretization(mesh, FS, GAS, bcs=bcs, wall_temperature=1.2, device=device)
-            return serial, rans_factory(mesh, freestream=FS, gas=GAS, bcs=bcs, wall_temperature=1.2)
+        if kind.startswith("rans"):
+            # "rans-rc-qcr": the RC velocity Hessian (two-ring fits) and the QCR2000 stress
+            sa = SAModel(rc=True, qcr2000=True) if kind == "rans-rc-qcr" else None
+            serial = RANSDiscretization(mesh, FS, GAS, sa, bcs=bcs, wall_temperature=1.2, device=device)
+            return serial, rans_factory(mesh, freestream=FS, gas=GAS, turbulence=sa, bcs=bcs, wall_temperature=1.2)
 
         def make(m, dev):
             return NavierStokesDiscretization(m, FS, GAS, bcs, wall_temperature=1.2, device=dev)
@@ -165,7 +168,7 @@ def test_halo_exchange(mesh, cpu_device):
 # ----------------------------------------------------------------------------
 # discretization
 # ----------------------------------------------------------------------------
-@pytest.mark.parametrize("kind", ["euler", "ns", "rans"])
+@pytest.mark.parametrize("kind", ["euler", "ns", "rans", "rans-rc-qcr"])
 def test_residual_and_jacobian_match_serial(mesh, kind, cpu_device):
     serial, factory = _factories(mesh, kind, cpu_device)
     need = required_overlap(kind != "euler")

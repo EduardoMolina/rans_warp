@@ -178,7 +178,7 @@ DPW-8 (``cases/Oat15a``; the grid is in millimetres):
    sutherland_temperature = 110.333
 
    [turbulence]
-   model = "sa-neg"
+   model = "sa-neg"                    # or "sa-neg-rc", "sa-neg-qcr2000", "sa-neg-rc-qcr2000"
    chi_inf = 3.0                       # nu_tilde_inf / nu_inf
    prandtl_turbulent = 0.9
    ft2 = true
@@ -217,16 +217,24 @@ Sections
    files use the new numbering.
 ``[turbulence]``
    RANS runs only (:class:`~rans_warp.physics.sa_neg.SAModel`): ``model``
-   (``"sa-neg"``), ``chi_inf`` (free-stream :math:`\tilde\nu/\nu`, default 3),
-   ``prandtl_turbulent`` (0.9) and ``ft2`` (keep the :math:`f_{t2}` term,
-   default true). See :doc:`../theory_manual/turbulence_model`.
+   (default ``"sa-neg"``), ``chi_inf`` (free-stream :math:`\tilde\nu/\nu`,
+   default 3), ``prandtl_turbulent`` (0.9), ``ft2`` (keep the :math:`f_{t2}`
+   term, default true), ``rc`` (rotation/curvature correction, default false)
+   and ``qcr2000`` (quadratic constitutive relation, default false). The model
+   name may carry the corrections instead, in any order and spelling:
+   ``"sa-neg-rc"``, ``"sarc"``, ``"saqcr"``, ``"sa-rc-qcr"``,
+   ``"SA-neg-RC-QCR2000"``, ``"sa-noft2-rc"``; a key that contradicts the name
+   is an error. See :doc:`../theory_manual/turbulence_model`.
 ``[reference]``
    Reference ``area``, ``length`` and ``moment_center`` of the force and
    moment coefficients (:class:`~rans_warp.post.forces.ReferenceValues`,
    defaults 1, 1 and the origin), in grid units. Lift is normal to the free
    stream in the :math:`x`-:math:`z` plane, drag along it, and ``CM`` is the
-   pitching moment about :math:`y`. Forces are integrated over all wall
-   markers (slip and no-slip).
+   pitching moment about :math:`y`. Forces are integrated over the
+   ``markers`` listed here; by default over the no-slip walls, or over the
+   slip walls when there is no no-slip wall (Euler runs). Symmetry planes
+   (slip walls of a viscous half model) are therefore left out, as their
+   pressure would otherwise enter the side force ``CY``.
 ``[boundaries]``
    One entry per mesh marker: ``farfield``, ``slip_wall`` (also symmetry
    planes), ``supersonic_inflow``, ``supersonic_outflow`` or

@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from rans_warp.physics.sa_neg import SAModel
 from rans_warp.physics.viscous import ViscousGas
 from rans_warp.verification.euler_mms import euler_flux_numpy
 from rans_warp.verification.rans_mms import RANSManufacturedSolution, rans_convergence_study
@@ -11,9 +12,10 @@ KINDS = ["tet", "hex", "prism", "pyramid", "mixed"]
 POSITIVE = RANSManufacturedSolution(gas=ViscousGas(reynolds=100.0))
 SIGN_CHANGE = RANSManufacturedSolution(gas=ViscousGas(reynolds=100.0), nut_mean=0.5, nut_amplitude=2.0,
                                        nut_frequency=2.0)  # about 35 % of the box has nut < 0
+RC_QCR = RANSManufacturedSolution(gas=ViscousGas(reynolds=100.0), turbulence=SAModel(rc=True, qcr2000=True))
 
 
-@pytest.mark.parametrize("ms", [POSITIVE, SIGN_CHANGE], ids=["positive", "sign-change"])
+@pytest.mark.parametrize("ms", [POSITIVE, SIGN_CHANGE, RC_QCR], ids=["positive", "sign-change", "rc-qcr2000"])
 def test_mms_gradient_and_source(ms):
     x = np.random.default_rng(1).random((25, 3))
     h = 1e-30
@@ -55,4 +57,24 @@ def test_rans_second_order_three_meshes(kind, ms, cpu_device):
 @pytest.mark.parametrize("ms", [POSITIVE, SIGN_CHANGE], ids=["positive", "sign-change"])
 def test_rans_second_order_primitive(kind, ms, cpu_device):
     r = rans_convergence_study(kind, (4, 8), ms, device=cpu_device, variables="primitive")
+    assert r.orders[0] > 1.9, (r.errors, r.orders)
+
+
+def test_mms_strain_gradient():
+    """The exact dS_ij/dx_k of the RC term against central differences of the velocity gradient."""
+    x = np.random.default_rng(3).random((20, 3))
+    d = 1e-5
+    for k, e in enumerate(np.eye(3)):
+        Gp, Gm = RC_QCR.primitive_gradient(x + d * e)[1], RC_QCR.primitive_gradient(x - d * e)[1]
+        fd = 0.5 * ((Gp - Gm) + np.swapaxes(Gp - Gm, -1, -2)) / (2 * d)
+        np.testing.assert_allclose(RC_QCR.strain_gradient(x)[:, k], fd, atol=1e-8)
+
+
+@pytest.mark.parametrize("kind", ["tet", "hex"])
+@pytest.mark.parametrize("model", [SAModel(rc=True), SAModel(qcr2000=True), SAModel(rc=True, qcr2000=True)],
+                         ids=["rc", "qcr2000", "rc-qcr2000"])
+def test_rans_corrections_second_order(kind, model, cpu_device):
+    """SA-neg-RC (recovered DS/Dt) and SA-neg-QCR2000 keep second order."""
+    ms = RANSManufacturedSolution(gas=ViscousGas(reynolds=100.0), turbulence=model)
+    r = rans_convergence_study(kind, (4, 8), ms, device=cpu_device)
     assert r.orders[0] > 1.9, (r.errors, r.orders)
