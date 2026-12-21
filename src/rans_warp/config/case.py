@@ -83,6 +83,17 @@ directory as ``<name>_restart.h5`` at the end of every run, and every
     [output]
     restart_interval = 10                # also write the restart file every 10 steps
 
+A run on several devices splits the mesh into partitions (milestone M7;
+:doc:`/theory_manual/parallelization`)::
+
+    [parallel]
+    partitions = 8                       # default 1: no partitioning
+    method = "rcb"                       # or "metis" (needs pymetis)
+    devices = "auto"                     # every GPU (else the CPU); or 4, or ["cuda:0", "cuda:1"]
+
+    [solver]
+    schwarz_overlap = 1                  # node levels of additive-Schwarz overlap
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -99,7 +110,8 @@ from rans_warp.post.forces import ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
 __all__ = [
-    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "RestartConfig",
+    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "PARTITION_METHODS",
+    "ParallelConfig", "RestartConfig",
     "TURBULENCE_MODELS", "WallConfig", "load_case", "parse_case",
 ]
 
@@ -258,6 +270,44 @@ class OutputConfig:
         return self.directory / f"{self.name}_restart.h5"
 
 
+#: Accepted values of ``[parallel] method``.
+PARTITION_METHODS = ("rcb", "metis")
+
+
+@dataclass(frozen=True)
+class ParallelConfig:
+    """Mesh partitioning for runs on several devices (``[parallel]``).
+
+    Attributes
+    ----------
+    partitions : int
+        Number of partitions; 1 runs the serial solver.
+    method : {"rcb", "metis"}
+        Node partitioner (:func:`rans_warp.mesh.partition.partition_nodes`).
+    devices : str, int, list of str or None
+        Device specification of :func:`rans_warp.runtime.select_devices`
+        (``None``: every GPU, else the CPU); partitions are assigned to them
+        round-robin.
+    overlap : int or None
+        Cell layers per partition (``None``: the smallest that gives exact
+        owned rows and complete preconditioner rows,
+        :math:`\\max(L_{req}, k + 1)`).
+    """
+
+    partitions: int = 1
+    method: str = "rcb"
+    devices: str | int | list | None = None
+    overlap: int | None = None
+
+    def __post_init__(self):
+        if self.partitions < 1:
+            raise ValueError("partitions must be >= 1")
+        if self.method not in PARTITION_METHODS:
+            raise ValueError(f"method must be one of {PARTITION_METHODS}, got {self.method!r}")
+        if self.overlap is not None and self.overlap < 1:
+            raise ValueError("overlap must be >= 1")
+
+
 @dataclass(frozen=True)
 class RestartConfig:
     """Start from a restart file (``[solver] restart`` and ``restart_cfl``).
@@ -307,6 +357,8 @@ class CaseConfig:
         Reference values of the force coefficients.
     restart : RestartConfig or None
         Continue from a restart file (``None``: start from the free stream).
+    parallel : ParallelConfig
+        Mesh partitioning (default: one partition).
     """
 
     mesh: MeshConfig
@@ -320,10 +372,11 @@ class CaseConfig:
     turbulence: SAModel | None = None
     reference: ReferenceValues = field(default_factory=ReferenceValues)
     restart: RestartConfig | None = None
+    parallel: ParallelConfig = field(default_factory=ParallelConfig)
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
-             "reference"}
+             "reference", "parallel"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -429,8 +482,11 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
         raise CaseError("Invalid [output]: force_interval must be non-negative")
     if out_cfg.restart_interval < 0:
         raise CaseError("Invalid [output]: restart_interval must be non-negative")
+    parallel = _build(ParallelConfig, data.get("parallel", {}), "parallel")
+    if parallel.partitions > 1 and solver.irs_coefficient > 0.0:
+        raise CaseError("[solver] irs_coefficient is not available with [parallel] partitions > 1")
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
-                      reference, restart)
+                      reference, restart, parallel)
 
 
 def load_case(path: str | Path) -> CaseConfig:

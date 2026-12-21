@@ -156,6 +156,7 @@ def test_ptc_holds_cfl_on_clean_steps(cpu_device):
 
 def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
     """Krylov solvers call z = alpha*A x + beta*y with beta = 0 on uninitialized y."""
+    from rans_warp.solver.backend import SerialBackend
     from rans_warp.solver.ptc import _jfnk_operator
 
     disc, Ue = _mms_problem("hex", 2, cpu_device)
@@ -163,7 +164,7 @@ def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
     co = disc.coefficients(U)
     R = disc.residual(U, co)
     n = disc.mesh.n_nodes
-    op = _jfnk_operator(disc, U, R, disc.nodal_time_scale(co), 10.0, n, cpu_device)
+    op = _jfnk_operator(disc, SerialBackend(disc, n), U, R, disc.nodal_time_scale(co), 10.0)
     x = wp.array(np.random.default_rng(0).normal(size=(n, 6)), dtype=vec6d, device=cpu_device)
     ref = wp.zeros_like(x)
     op.matvec(x, ref, ref, 1.0, 0.0)

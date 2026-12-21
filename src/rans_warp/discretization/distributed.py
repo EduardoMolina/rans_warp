@@ -23,8 +23,9 @@ import numpy as np
 import warp as wp
 
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
-from rans_warp.linalg.distributed import DistributedLayout, DistributedMatrix, DistributedVector
+from rans_warp.linalg.distributed import DistributedLayout, DistributedMatrix, DistributedVector, PerPart
 from rans_warp.mesh.partition import Partition, PartitionedMesh
+from rans_warp.types import vec6d
 
 __all__ = ["DistributedDiscretization", "global_wall_distance", "rans_factory", "required_overlap"]
 
@@ -128,6 +129,21 @@ class DistributedDiscretization:
         Partitions, devices and halo exchange.
     parts : list of EulerDiscretization
         The local discretizations.
+    mesh : UnstructuredMesh
+        The global mesh.
+    volumes : PerPart
+        Lumped nodal volumes per partition (consistent: owners' values).
+    pseudo_time_mask : PerPart or None
+        Strong-condition masks per partition (consistent), ``None`` without
+        strong conditions.
+
+    Notes
+    -----
+    It also offers the attributes of the serial discretization that the run
+    driver and the force integration read (``freestream``, ``settings``,
+    ``bc_kinds``, ``variables``, ``viscous``, ``wall_nodes``, ...), on the
+    global mesh; methods that return host arrays (``conservative``,
+    ``wall_forces``, ``eddy_viscosity``) gather the owned values.
     """
 
     def __init__(self, pmesh: PartitionedMesh, factory: Callable[[Partition, wp.context.Device], EulerDiscretization],
@@ -138,6 +154,103 @@ class DistributedDiscretization:
         need = required_overlap(self.parts[0].viscous, getattr(self.parts[0], "viscous_strong_residual", False))
         if pmesh.overlap < need:
             raise ValueError(f"This discretization needs partitions with overlap >= {need}, got {pmesh.overlap}")
+        self.mesh = pmesh.mesh
+        # nodal data of deep halo nodes lack cells (volumes, time scales) or wall faces (masks): owners' values
+        self.volumes = self._consistent([d.volumes for d in self.parts])
+        masks = [getattr(d, "pseudo_time_mask", None) for d in self.parts]
+        if all(m is None for m in masks):
+            self.pseudo_time_mask = None
+        else:
+            self.pseudo_time_mask = self._consistent([
+                wp.array(np.ones((p.n_local, 6)), dtype=vec6d, device=dev) if m is None else wp.clone(m)
+                for m, p, dev in zip(masks, pmesh.parts, self.layout.devices)])
+        first = self.parts[0]
+        for name in ("freestream", "settings", "bc_kinds", "gas", "turbulence", "viscous_params", "U_inf"):
+            if hasattr(first, name):
+                setattr(self, name, getattr(first, name))
+        self._wall_nodes = None
+
+    def _consistent(self, arrays: list) -> PerPart:
+        arrays = PerPart(arrays)
+        self.layout.exchange.exchange(arrays)
+        return arrays
+
+    # -- serial-discretization attributes ------------------------------------
+    @property
+    def device(self):
+        """warp.context.Device: Device of partition 0."""
+        return self.layout.devices[0]
+
+    @property
+    def viscous(self) -> bool:
+        """bool: Whether the discretization has viscous terms."""
+        return self.parts[0].viscous
+
+    @property
+    def turbulent(self) -> bool:
+        """bool: Whether the discretization includes the SA model."""
+        return getattr(self.parts[0], "turbulent", False)
+
+    @property
+    def variables(self) -> str:
+        """str: The nodal unknowns (``"conservative"`` or ``"primitive"``)."""
+        return self.parts[0].variables
+
+    @property
+    def viscous_strong_residual(self) -> bool:
+        """bool: Whether the SUPG strong residual includes the reconstructed viscous flux."""
+        return bool(getattr(self.parts[0], "viscous_strong_residual", False))
+
+    @property
+    def wall_markers(self) -> list:
+        """list of str: No-slip markers."""
+        return list(getattr(self.parts[0], "wall_markers", []))
+
+    @property
+    def wall_nodes(self) -> np.ndarray:
+        """numpy.ndarray: Global no-slip wall nodes (sorted), as the serial discretization numbers them."""
+        if self._wall_nodes is None:
+            nodes = [p.global_nodes[d.wall_nodes[d.wall_nodes < p.n_owned]]
+                     for p, d in zip(self.pmesh.parts, self.parts) if hasattr(d, "wall_nodes")]
+            self._wall_nodes = np.sort(np.concatenate(nodes)).astype(np.int32) if nodes else np.zeros(0, np.int32)
+        return self._wall_nodes
+
+    @property
+    def wall_distance(self) -> np.ndarray:
+        """numpy.ndarray: Global nodal wall distance (RANS)."""
+        return self.pmesh.gather([d.wall_distance for d in self.parts])
+
+    def conservative(self, X) -> np.ndarray:
+        """Global conservative state (host) of distributed or global nodal unknowns."""
+        if isinstance(X, DistributedVector):
+            X = X.numpy()
+        return self.parts[0].conservative(X)
+
+    def solver_state(self, U: np.ndarray) -> DistributedVector:
+        """Distributed nodal unknowns from a global conservative state."""
+        return self.from_global(self.parts[0].solver_state(U).numpy())
+
+    def eddy_viscosity(self, X: DistributedVector) -> np.ndarray:
+        """Global nodal eddy viscosity (RANS)."""
+        return self.pmesh.gather([d.eddy_viscosity(x) for d, x in zip(self.parts, X.parts)])
+
+    def wall_forces(self, X: DistributedVector) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Pressure and viscous force and lumped area per global wall node (see the serial method).
+
+        Owned wall nodes see all their wall faces and their weak-form rows are
+        exact, so each partition contributes its owned wall nodes.
+        """
+        nodes = self.wall_nodes
+        pos = {int(g): k for k, g in enumerate(nodes)}
+        P, V, A = np.zeros((len(nodes), 3)), np.zeros((len(nodes), 3)), np.zeros(len(nodes))
+        for part, d, x in zip(self.pmesh.parts, self.parts, X.parts):
+            if not len(d.wall_nodes):
+                continue
+            p_, v_, a_ = d.wall_forces(x)
+            own = d.wall_nodes < part.n_owned
+            idx = np.array([pos[int(g)] for g in part.global_nodes[d.wall_nodes[own]]], dtype=np.int64)
+            P[idx], V[idx], A[idx] = p_[own], v_[own], a_[own]
+        return P, V, A
 
     @property
     def patterns(self) -> list:
@@ -156,6 +269,15 @@ class DistributedDiscretization:
     def freestream_state(self) -> DistributedVector:
         """The serial free-stream state (strong conditions imposed) of every owned node."""
         return self.vector([d.freestream_state() for d in self.parts])
+
+    def time_matrix(self, X: DistributedVector) -> PerPart | None:
+        """Nodal :math:`\\partial U/\\partial X` per partition (``None`` for conservative unknowns)."""
+        mats = [d.time_matrix(x) for d, x in zip(self.parts, X.parts)]
+        return None if mats[0] is None else PerPart(mats)
+
+    def nodal_time_scale(self, coeffs: list) -> PerPart:
+        """Local time-step scale per node (consistent: owners' values)."""
+        return self._consistent([d.nodal_time_scale(c) for d, c in zip(self.parts, coeffs)])
 
     # -- evaluation ----------------------------------------------------------
     def coefficients(self, X: DistributedVector) -> list:

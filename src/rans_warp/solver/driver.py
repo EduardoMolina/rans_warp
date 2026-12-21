@@ -13,6 +13,7 @@ import numpy as np
 import warp as wp
 
 from rans_warp.config.case import CaseConfig
+from rans_warp.discretization.distributed import DistributedDiscretization, global_wall_distance, required_overlap
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
 from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.discretization.rans import RANSDiscretization
@@ -21,14 +22,16 @@ from rans_warp.io.pyvista_io import write_boundary, write_volume
 from rans_warp.io.restart import RestartData, read_restart, write_restart
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
+from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.variables import to_conservative
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
-from rans_warp.runtime import initialize
+from rans_warp.runtime import enable_peer_access, initialize, select_devices
 from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
 from rans_warp.types import vec6d
 
-__all__ = ["RunResult", "build_discretization", "history_csv", "load_restart", "run_case", "write_history"]
+__all__ = ["RunResult", "build_discretization", "build_distributed_discretization", "history_csv", "load_restart",
+           "partition_overlap", "run_case", "write_history"]
 
 
 @dataclass
@@ -39,10 +42,12 @@ class RunResult:
     ----------
     mesh : UnstructuredMesh
         The mesh used.
-    discretization : EulerDiscretization
+    discretization : EulerDiscretization or DistributedDiscretization
         The discretization (holds the device mesh and settings);
         a :class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`
-        for viscous runs.
+        for viscous runs, a
+        :class:`~rans_warp.discretization.distributed.DistributedDiscretization`
+        with ``[parallel] partitions > 1``.
     solution : PTCResult
         Solver result (final state and history).
     files : dict of str to pathlib.Path
@@ -160,14 +165,18 @@ def load_restart(path: str | Path, disc: EulerDiscretization, equations: str | N
     data = read_restart(path)
     data.check_mesh(disc.mesh.coords, equations)
     if data.variables == disc.variables:
-        U0 = wp.array(data.state, dtype=vec6d, device=disc.device)
+        if isinstance(disc, DistributedDiscretization):
+            U0 = disc.from_global(data.state)
+        else:
+            U0 = wp.array(data.state, dtype=vec6d, device=disc.device)
     else:
         U0 = disc.solver_state(to_conservative(data.state, data.variables))
     return U0, PTCRestart(data.iteration, data.cfl if cfl is None else cfl, data.initial_residual), data.history
 
 
-def build_discretization(case: CaseConfig, mesh: UnstructuredMesh) -> EulerDiscretization:
-    """The discretization a case selects (Euler, Navier-Stokes or RANS).
+def build_discretization(case: CaseConfig, mesh: UnstructuredMesh, device=None,
+                         wall_distance: np.ndarray | None = None) -> EulerDiscretization:
+    """The discretization a case selects (Euler, Navier-Stokes or RANS) on one device.
 
     Parameters
     ----------
@@ -175,21 +184,77 @@ def build_discretization(case: CaseConfig, mesh: UnstructuredMesh) -> EulerDiscr
         The configuration.
     mesh : UnstructuredMesh
         The mesh.
+    device : warp.context.Device or str, optional
+        Device (default: the case's ``[runtime] device``).
+    wall_distance : numpy.ndarray, optional
+        Precomputed nodal wall distance (RANS; default: computed from the mesh).
 
     Returns
     -------
     EulerDiscretization
-        The discretization on the case's device.
+        The discretization.
     """
     fs = case.flow.freestream()
+    device = case.device if device is None else device
     if not case.flow.viscous:
-        return EulerDiscretization(mesh, fs, case.boundaries, case.discretization, case.device)
+        return EulerDiscretization(mesh, fs, case.boundaries, case.discretization, device)
     kw = dict(wall_temperature={k: w.temperature for k, w in case.walls.items()},
-              wall_velocity={k: w.velocity for k, w in case.walls.items()}, device=case.device)
+              wall_velocity={k: w.velocity for k, w in case.walls.items()}, device=device)
     if case.flow.equations == "rans":
         return RANSDiscretization(mesh, fs, case.flow.gas(), case.turbulence, case.boundaries, case.discretization,
-                                  **kw)
+                                  wall_distance=wall_distance, **kw)
     return NavierStokesDiscretization(mesh, fs, case.flow.gas(), case.boundaries, case.discretization, **kw)
+
+
+def partition_overlap(case: CaseConfig) -> int:
+    """Cell layers of the partitions of a case.
+
+    ``[parallel] overlap`` if given, otherwise the smallest number that gives
+    exact owned rows (:func:`~rans_warp.discretization.distributed.required_overlap`)
+    and complete rows in the additive-Schwarz subdomains
+    (``[solver] schwarz_overlap + 1``).
+
+    Parameters
+    ----------
+    case : CaseConfig
+        The configuration.
+
+    Returns
+    -------
+    int
+        Number of cell layers.
+    """
+    if case.parallel.overlap is not None:
+        return case.parallel.overlap
+    strong = case.flow.viscous and case.discretization.viscous_strong_residual
+    return max(required_overlap(case.flow.viscous, strong), case.solver.schwarz_overlap + 1)
+
+
+def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -> DistributedDiscretization:
+    """The discretization of a case on ``[parallel] partitions`` partitions.
+
+    Parameters
+    ----------
+    case : CaseConfig
+        The configuration.
+    mesh : UnstructuredMesh
+        The global mesh.
+
+    Returns
+    -------
+    DistributedDiscretization
+        One discretization per partition, on the devices of ``[parallel] devices``.
+    """
+    par = case.parallel
+    devices = select_devices(par.devices)
+    enable_peer_access(devices)
+    pmesh = partition_mesh(mesh, par.partitions, overlap=partition_overlap(case), method=par.method)
+    wd = None
+    if case.flow.equations == "rans":
+        wd = global_wall_distance(mesh, case.boundaries, devices[0])
+    return DistributedDiscretization(
+        pmesh, lambda part, dev: build_discretization(case, part.mesh, dev,
+                                                      None if wd is None else wd[part.global_nodes]), devices)
 
 
 def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bool = True) -> RunResult:
@@ -217,7 +282,13 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
             mesh = renumber_nodes(mesh, rcm_order(mesh))
     if verbose:
         print(mesh.summary(), flush=True)
-    disc = build_discretization(case, mesh)
+    if case.parallel.partitions > 1:
+        disc = build_distributed_discretization(case, mesh)
+        if verbose:
+            print(disc.pmesh.summary(), flush=True)
+            print("devices: " + ", ".join(str(d) for d in disc.layout.devices), flush=True)
+    else:
+        disc = build_discretization(case, mesh)
     fs = disc.freestream
     if verbose:
         for name, kind in disc.bc_kinds.items():
@@ -263,7 +334,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     Uc = disc.conservative(result.U)
     fields = flow_fields(Uc, fs)
     files = {"volume": None}
-    if isinstance(disc, RANSDiscretization):
+    if getattr(disc, "turbulent", False):
         fields["nut"] = Uc[:, 5] / Uc[:, 0]
         fields["eddy_viscosity"] = disc.eddy_viscosity(result.U)
         fields["wall_distance"] = np.minimum(disc.wall_distance, 1e30)
@@ -288,6 +359,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         "nodes": mesh.n_nodes, "equations": case.flow.equations,
         "viscous_strong_residual": bool(getattr(disc, "viscous_strong_residual", False)),
         "variables": disc.variables,
+        "partitions": case.parallel.partitions,
         "forces": forces.as_dict() if forces else None,
     }
     files["summary"] = out / f"{case.output.name}_summary.json"

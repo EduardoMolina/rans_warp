@@ -52,6 +52,7 @@ __all__ = [
     "DistributedMatrix",
     "DistributedVector",
     "HaloExchange",
+    "PerPart",
     "distributed_fgmres",
     "prefix_pattern",
 ]
@@ -203,6 +204,15 @@ class HaloExchange:
 # ----------------------------------------------------------------------------
 # Vectors and layout
 # ----------------------------------------------------------------------------
+class PerPart(list):
+    """One object per partition (arrays, sizes, matrices' values).
+
+    A plain list that marks per-partition data: the distributed PTC backend
+    (:class:`rans_warp.solver.backend.DistributedBackend`) passes item ``p`` of
+    every such argument to the launch on partition ``p``.
+    """
+
+
 class DistributedVector:
     """One Warp array per partition, over its local nodes (owned first).
 
@@ -421,8 +431,11 @@ class AdditiveSchwarz:
     layout : DistributedLayout
         The layout.
     overlap : int, optional
-        Node levels of overlap :math:`k` (0: block Jacobi over partitions); at
-        most the partition overlap.
+        Node levels of overlap :math:`k` (0: block Jacobi over partitions). It
+        is capped at the partition overlap minus one, :math:`L - 1`: the rows
+        of the outermost node level lack cells, and subdomain matrices with
+        such rows (Neumann-like) precondition poorly once the pseudo-time term
+        is small (tested); see :attr:`overlap`.
     **options
         Further arguments of :class:`~rans_warp.linalg.precond.Preconditioner`
         (sweeps, line options); line preconditioners get the local coordinates.
@@ -432,7 +445,8 @@ class AdditiveSchwarz:
                  **options):
         self.kind = kind
         self.layout = layout
-        self.overlap = int(overlap)
+        #: Overlap used, :math:`\\min(k, L - 1)`.
+        self.overlap = max(0, min(int(overlap), layout.pmesh.overlap - 1))
         self.sizes, self.sub, self.maps, self.local, self._tmp, self._sub_mats = [], [], [], [], [], []
         for part, pat, dev in zip(layout.pmesh.parts, patterns, layout.devices):
             nk = part.n_up_to_level(self.overlap)

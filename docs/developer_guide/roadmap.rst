@@ -61,7 +61,8 @@ repository root; this page tracks status.
      - Multi-GPU
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS
      - In progress (partitioning, partitioned residual/Jacobian,
-       distributed FGMRES with additive Schwarz done)
+       distributed FGMRES with additive Schwarz, partitioned PTC and
+       ``[parallel]`` runs done; GPU runs and scaling to do)
    * - M8
      - URANS
      - BDF2 with PTC sub-iterations

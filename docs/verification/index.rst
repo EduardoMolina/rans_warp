@@ -962,3 +962,65 @@ on different GPUs.
        - 8
        - 8
 
+Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
+
+* One partition takes the serial steps (same linear iterations, CFL numbers
+  and residuals to round-off), with the SER controller and with the
+  Ahrabi-Mavriplis controller, ILUB, dual CFL, primitive unknowns and turbulence
+  scaling.
+* Euler manufactured solution (mixed :math:`5^3` box, ILU(0), 4 partitions):
+  with :math:`k = L = 1` the linear solves of the last steps hit the
+  300-iteration limit (subdomain rows of the outermost level lack cells); with
+  complete subdomain rows the solve takes 9 steps (8 serial) with 6 to 21
+  GMRES iterations per step:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - cell layers :math:`L`
+       - Schwarz overlap :math:`k`
+       - steps
+       - GMRES iterations per step
+     * - 1
+       - 0
+       - 9
+       - 13 – 34
+     * - 2
+       - 1
+       - 9
+       - 6 – 21
+     * - 3
+       - 2
+       - 9
+       - 6 – 21
+
+* SA-neg flat plate (198 nodes, primitive unknowns, Ahrabi-Mavriplis
+  controller, ILUB with dual CFL 100, JFNK, turbulence scale 100): 22 steps
+  serial and on 2 or 4 partitions; total GMRES iterations:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - partitions
+       - :math:`k = 0`
+       - :math:`k = 1`
+       - :math:`k = 2`
+     * - 1 (serial)
+       - 104
+       - 104
+       - 104
+     * - 2
+       - 320
+       - 149
+       - 138
+     * - 4
+       - 461
+       - 229
+       - 176
+
+  The solution, wall forces and eddy viscosity equal the serial ones to the
+  convergence tolerance.
+* ``rans-warp run`` with ``[parallel] partitions = 3`` on the laminar flat
+  plate (line Gauss-Seidel): the same number of steps and the serial force
+  coefficients to 1e-7; a partitioned run continues from a restart file.
+

@@ -78,6 +78,16 @@ out)``, ``jacobian(U, coeffs, out)``, ``nodal_time_scale(coeffs)``,
 ``pseudo_time_mask``: a ``vec6d`` array with 0 for equations replaced by
 strong boundary conditions (they get no pseudo-time term) and 1 elsewhere.
 
+**Partitioned meshes**: with a
+:class:`~rans_warp.discretization.distributed.DistributedDiscretization` the
+same algorithm runs on distributed vectors (:mod:`rans_warp.solver.backend`):
+element-wise kernels run on every partition, norms and the limiter bound are
+global, the linear solver is the distributed FGMRES and the preconditioner is
+additive Schwarz around the selected one (overlap
+:attr:`PTCSettings.schwarz_overlap`). With one partition the steps are those of
+the serial solver; with several, only the preconditioner differs.
+Implicit residual smoothing is not available there.
+
 With primitive unknowns :math:`Q` (``disc.variables == "primitive"``), the
 pseudo-time term is :math:`V_i/(\\sigma\\Delta t_i)\\, M(Q_i)\\,\\delta Q_i`
 with :math:`M = \\partial U/\\partial Q` (``disc.time_matrix``), so that the
@@ -104,14 +114,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import warp as wp
-from warp.optim.linear import LinearOperator
-from warp.utils import array_inner
 
 from rans_warp.discretization.smoothing import ResidualSmoothing
-from rans_warp.linalg.krylov import KrylovResult, solve_gmres
+from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
-from rans_warp.linalg.precond import Preconditioner
 from rans_warp.physics.inviscid import GAMMA1
+from rans_warp.solver.backend import make_backend
 from rans_warp.types import mat66d, vec6d
 
 __all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCRestart", "PTCResult", "PTCSettings", "PTCStep",
@@ -214,6 +222,10 @@ class PTCSettings:
         Richardson iterations per application of ``"ilub"``.
     ilub_relaxation : float
         Richardson damping :math:`\\omega_L` of ``"ilub"``.
+    schwarz_overlap : int
+        Partitioned runs: node levels of overlap of the additive-Schwarz
+        preconditioner (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`;
+        0 is block Jacobi over the partitions). Not used on one partition.
     irs_coefficient : float
         Implicit residual smoothing :math:`c` (:mod:`rans_warp.discretization.smoothing`;
         :cite:t:`ahrabi2020` use 1 to 10); 0 disables it. It enters the Jacobian, the
@@ -258,6 +270,7 @@ class PTCSettings:
     cfl_cap: float = math.inf
     ilub_sweeps: int = 20
     ilub_relaxation: float = 0.4
+    schwarz_overlap: int = 1
     irs_coefficient: float = 0.0
     verbose: bool = False
 
@@ -282,6 +295,8 @@ class PTCSettings:
             raise ValueError("cfl_cap must be positive")
         if not self.irs_coefficient >= 0.0:
             raise ValueError("irs_coefficient must be non-negative")
+        if self.schwarz_overlap < 0:
+            raise ValueError("schwarz_overlap must be non-negative")
 
 
 @dataclass
@@ -644,8 +659,7 @@ def _similarity_scale_kernel(values: wp.array(dtype=mat66d), d: vec6d):
     values[k] = B
 
 
-def _add_pseudo_time(disc, dts: wp.array, cfl: float, mask, Tm, x: wp.array, out: wp.array, n: int, dev,
-                     irs=None) -> None:
+def _add_pseudo_time(bk, dts, cfl: float, mask, Tm, x, out, irs=None) -> None:
     """:math:`out \\mathrel{+}= V/(\\sigma\\Delta t)\\,M x` (masked; :math:`M = I` with conservative unknowns).
 
     ``irs = (ResidualSmoothing, cell time scales)`` adds the smoothing term as well.
@@ -653,58 +667,48 @@ def _add_pseudo_time(disc, dts: wp.array, cfl: float, mask, Tm, x: wp.array, out
     if irs is not None:
         irs[0].apply(x, irs[1], cfl, out, mask, Tm)
     if Tm is not None:
-        wp.launch(_pseudo_time_mv_matrix_kernel, dim=n,
-                  inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm, x], outputs=[out], device=dev)
+        bk.launch(_pseudo_time_mv_matrix_kernel, [bk.volumes, dts, wp.float64(1.0 / cfl), mask, Tm, x], [out])
     elif mask is None:
-        wp.launch(_pseudo_time_mv_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), x],
-                  outputs=[out], device=dev)
+        bk.launch(_pseudo_time_mv_kernel, [bk.volumes, dts, wp.float64(1.0 / cfl), x], [out])
     else:
-        wp.launch(_pseudo_time_mv_masked_kernel, dim=n, inputs=[disc.volumes, dts, wp.float64(1.0 / cfl), mask, x],
-                  outputs=[out], device=dev)
+        bk.launch(_pseudo_time_mv_masked_kernel, [bk.volumes, dts, wp.float64(1.0 / cfl), mask, x], [out])
 
 
-def _add_pseudo_time_matrix(disc, diag, dts: wp.array, cfl: float, mask, Tm, A, n: int, dev) -> None:
+def _add_pseudo_time_matrix(bk, diag, dts, cfl: float, mask, Tm, A) -> None:
     """:math:`A \\mathrel{+}= V/(\\sigma\\Delta t)\\,M` on the diagonal blocks (masked)."""
+    vals, vol, ic = bk.values(A), bk.volumes, wp.float64(1.0 / cfl)
     if Tm is not None:
-        wp.launch(_add_pseudo_time_matrix_kernel, dim=n,
-                  inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask, Tm], outputs=[A.values], device=dev)
+        bk.launch(_add_pseudo_time_matrix_kernel, [diag, vol, dts, ic, mask, Tm], [vals])
     elif mask is None:
-        wp.launch(_add_pseudo_time_kernel, dim=n, inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl)],
-                  outputs=[A.values], device=dev)
+        bk.launch(_add_pseudo_time_kernel, [diag, vol, dts, ic], [vals])
     else:  # no pseudo-time term in equations replaced by strong boundary conditions
-        wp.launch(_add_pseudo_time_masked_kernel, dim=n,
-                  inputs=[diag, disc.volumes, dts, wp.float64(1.0 / cfl), mask], outputs=[A.values], device=dev)
-
-
-def _norm(R: wp.array) -> float:
-    return math.sqrt(float(array_inner(R, R)))
+        bk.launch(_add_pseudo_time_masked_kernel, [diag, vol, dts, ic, mask], [vals])
 
 
 class _Scaling:
     """Diagonal scaling :math:`D = \\operatorname{diag}(1, 1, 1, 1, 1, C)` of the turbulence unknown."""
 
-    def __init__(self, scale: float, n: int, dev):
+    def __init__(self, scale: float, bk, like):
         self.active = scale != 1.0
         self.d = vec6d(1.0, 1.0, 1.0, 1.0, 1.0, scale)
         self.w = vec6d(1.0, 1.0, 1.0, 1.0, 1.0, 1.0 / scale)
-        self.n = n
-        self.dev = dev
-        self._tmp = wp.empty(n, dtype=vec6d, device=dev) if self.active else None
+        self.bk = bk
+        self._tmp = bk.empty_like(like) if self.active else None
 
-    def apply(self, x: wp.array, s: vec6d, out: wp.array) -> wp.array:
-        wp.launch(_cw_scale_kernel, dim=self.n, inputs=[x, s], outputs=[out], device=self.dev)
+    def apply(self, x, s: vec6d, out):
+        self.bk.launch(_cw_scale_kernel, [x, s], [out])
         return out
 
-    def norm(self, R: wp.array) -> float:
+    def norm(self, R) -> float:
         """Norm of :math:`D^{-1}R`."""
         if not self.active:
-            return _norm(R)
-        return _norm(self.apply(R, self.w, self._tmp))
+            return self.bk.norm(R)
+        return self.bk.norm(self.apply(R, self.w, self._tmp))
 
     def matrix(self, A) -> None:
         """:math:`A \\leftarrow D^{-1} A D` in place."""
         if self.active:
-            wp.launch(_similarity_scale_kernel, dim=A.values.shape[0], inputs=[A.values, self.d], device=self.dev)
+            self.bk.launch(_similarity_scale_kernel, [self.bk.values(A), self.d], [], dim=self.bk.n_blocks(A))
 
 
 # ----------------------------------------------------------------------------
@@ -855,34 +859,32 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         Final state, convergence flag and history.
     """
     st = settings or PTCSettings()
-    dev = disc.device
-    n = U0.shape[0]
-    U = wp.clone(U0)
-    Ut = wp.empty_like(U)
-    R = wp.empty_like(U)
-    Rt = wp.empty_like(U)
-    rhs = wp.empty_like(U)
-    dU = wp.zeros_like(U)
-    omega_arr = wp.empty(1, dtype=wp.float64, device=dev)
-    bad = wp.empty(1, dtype=wp.int32, device=dev)
+    bk = make_backend(disc, U0)
+    U = bk.clone(U0)
+    Ut = bk.empty_like(U)
+    R = bk.empty_like(U)
+    Rt = bk.empty_like(U)
+    rhs = bk.empty_like(U)
+    dU = bk.zeros_like(U)
+    omega_arr = bk.scalar(wp.float64)
+    bad = bk.scalar(wp.int32)
     ahrabi = st.controller == "ahrabi"
     unsteady = ahrabi or st.line_search_residual == "unsteady"
-    Pt = wp.empty_like(U) if unsteady else None  # pseudo-time term of the update, V/(sigma dt) M dU
-    Rs = wp.empty_like(U) if unsteady else None  # pseudo-transient residual of a trial step
-    diag = disc.pattern.diagonal_blocks()
-    A = disc.pattern.make_matrix(mat66d)
-    P = disc.pattern.make_matrix(mat66d) if math.isfinite(st.cfl_cap) else None  # dual-CFL matrix
+    Pt = bk.empty_like(U) if unsteady else None  # pseudo-time term of the update, V/(sigma dt) M dU
+    Rs = bk.empty_like(U) if unsteady else None  # pseudo-transient residual of a trial step
+    diag = bk.diagonal_blocks()
+    A = bk.make_matrix()
+    P = bk.make_matrix() if math.isfinite(st.cfl_cap) else None  # dual-CFL matrix
     mask = getattr(disc, "pseudo_time_mask", None)
     vs = _variable_set(disc)
     if vs and mask is None:
-        mask = wp.array(np.ones((n, 6)), dtype=vec6d, device=dev)
+        mask = bk.ones_mask()
+    if st.irs_coefficient > 0.0 and bk.distributed:
+        raise ValueError("Implicit residual smoothing (irs_coefficient > 0) is not available on partitioned meshes")
     smoothing = ResidualSmoothing(disc, st.irs_coefficient) if st.irs_coefficient > 0.0 else None
-    precond = Preconditioner(st.preconditioner, disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps,
-                             coords=disc.mesh.coords if st.preconditioner.startswith("line") else None,
-                             line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
-                             ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation)
+    precond = bk.preconditioner(st)
 
-    scaling = _Scaling(st.turbulence_scale, n, dev)
+    scaling = _Scaling(st.turbulence_scale, bk, U)
     coeffs = disc.coefficients(U)
     disc.residual(U, coeffs, out=R)
     r = scaling.norm(R)
@@ -905,24 +907,23 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         disc.jacobian(U, coeffs, out=A)
         dual = P is not None and cfl > st.cfl_cap
         if dual:
-            wp.copy(P.values, A.values)
-            _add_pseudo_time_matrix(disc, diag, dts, st.cfl_cap, mask, Tm, P, n, dev)
+            bk.copy_values(P, A)
+            _add_pseudo_time_matrix(bk, diag, dts, st.cfl_cap, mask, Tm, P)
             if smoothing is not None:
                 smoothing.add_matrix(P, coeffs.dt, st.cfl_cap, mask, Tm)
             scaling.matrix(P)
-        _add_pseudo_time_matrix(disc, diag, dts, cfl, mask, Tm, A, n, dev)
+        _add_pseudo_time_matrix(bk, diag, dts, cfl, mask, Tm, A)
         irs = None
         if smoothing is not None:
             smoothing.add_matrix(A, coeffs.dt, cfl, mask, Tm)
             irs = (smoothing, coeffs.dt)
         scaling.matrix(A)
-        wp.launch(_scaled_sum_kernel, dim=n, inputs=[R, R, wp.float64(-1.0), wp.float64(0.0)], outputs=[rhs],
-                  device=dev)
+        bk.launch(_scaled_sum_kernel, [R, R, wp.float64(-1.0), wp.float64(0.0)], [rhs])
         if scaling.active:
             scaling.apply(rhs, scaling.w, rhs)
-        dU.zero_()
+        bk.fill(dU, 0.0)
         M = precond.update(A, P if dual else None)
-        bnorm = _norm(rhs)
+        bnorm = bk.norm(rhs)
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
         accepted = False
         lin_ok = False
@@ -933,14 +934,12 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
-                op = _jfnk_operator(disc, U, R, dts, cfl, n, dev, mask, Tm, scaling, irs)
-                dU.zero_()
-                _, lin = solve_gmres(op, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
-                                     maxiter=st.linear_maxiter, precond=M)
+                op = _jfnk_operator(disc, bk, U, R, dts, cfl, mask, Tm, scaling, irs)
+                bk.fill(dU, 0.0)
+                lin = bk.gmres(op, rhs, dU, M, st)
             else:
-                dU.zero_()
-                _, lin = solve_gmres(A, rhs, dU, tol=st.linear_tol, restart=st.linear_restart,
-                                     maxiter=st.linear_maxiter, precond=M)
+                bk.fill(dU, 0.0)
+                lin = bk.gmres(A, rhs, dU, M, st)
             lin_ok = lin.converged or (ahrabi and lin.residual <= st.linear_accept_tol * bnorm)
             info = PTCAttempt(attempt, lin, lin.residual / bnorm if bnorm > 0 else 0.0)
             attempts.append(info)
@@ -952,15 +951,15 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if scaling.active:  # back to the unscaled unknowns: dU = D dU_hat
                 scaling.apply(dU, scaling.d, dU)
             if unsteady:
-                Pt.zero_()
-                _add_pseudo_time(disc, dts, cfl, mask, Tm, dU, Pt, n, dev, irs)
+                bk.fill(Pt, 0.0)
+                _add_pseudo_time(bk, dts, cfl, mask, Tm, dU, Pt, irs)
             if ahrabi:
                 accepted, omega, rt, coeffs_t, ls = _cubic_line_search(
-                    disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n, dev, vs, scaling.norm, Pt, Rs)
+                    disc, bk, st, U, dU, r, Ut, Rt, omega_arr, bad, vs, scaling.norm, Pt, Rs)
                 limit, limit_info = ls["limit"], (ls["node"], ls["variable"])
             else:
-                accepted, omega, rt, coeffs_t, ls = _line_search(disc, st, U, dU, r, Ut, Rt, omega_arr, bad, n,
-                                                                 dev, vs, scaling.norm, Pt, Rs)
+                accepted, omega, rt, coeffs_t, ls = _line_search(disc, bk, st, U, dU, r, Ut, Rt, omega_arr, bad,
+                                                                 vs, scaling.norm, Pt, Rs)
             info.accepted = accepted
             info.reason = "" if accepted else ls["reason"]
             info.limit, info.limit_node, info.limit_variable = ls["limit"], ls["node"], ls["variable"]
@@ -1032,8 +1031,8 @@ def _variable_set(disc) -> int:
     return int(getattr(disc, "variables", "conservative") == "primitive")
 
 
-def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int = 0,
-                 norm=_norm, Pt=None, Rs=None):
+def _line_search(disc, bk, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, vs: int = 0,
+                 norm=None, Pt=None, Rs=None):
     """Limit and backtrack the update; return (accepted, omega, new steady residual norm, new coefficients,
     diagnostics).
 
@@ -1042,24 +1041,24 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
     The diagnostics are a dict with the limiter bound ``limit`` (``node`` -1 and ``variable`` empty: the
     limiter kernel does not locate it), the ``samples`` ``(omega, norm)`` and the rejection ``reason``.
     """
-    omega_arr.fill_(1.0)
-    wp.launch(_limit_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[omega_arr], device=dev)
-    omega = float(omega_arr.numpy()[0])
+    norm = norm or bk.norm
+    bk.fill(omega_arr, 1.0)
+    bk.launch(_limit_kernel, [U, dU, wp.float64(st.max_change), vs], [omega_arr])
+    omega = bk.read_min(omega_arr)
     diag = {"limit": omega, "node": -1, "variable": "", "samples": [(0.0, r)], "reason": "line search"}
     admissible = False
     for _ in range(st.max_backtracks + 1):
-        bad.zero_()
-        wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(omega), vs], outputs=[Ut, bad], device=dev)
+        bk.fill(bad, 0)
+        bk.launch(_axpy_state_kernel, [U, dU, wp.float64(omega), vs], [Ut, bad])
         rs = math.inf
-        if int(bad.numpy()[0]) == 0:
+        if bk.read_max(bad) == 0:
             coeffs_t = disc.coefficients(Ut)
             disc.residual(Ut, coeffs_t, out=Rt)
             rt = norm(Rt)
             if Pt is None:
                 rs = rt
             else:
-                wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(omega)],
-                          outputs=[Rs], device=dev)
+                bk.launch(_scaled_sum_kernel, [Rt, Pt, wp.float64(1.0), wp.float64(omega)], [Rs])
                 rs = norm(Rs)
             if not (math.isfinite(rt) and math.isfinite(rs)):
                 rs = math.inf
@@ -1074,7 +1073,7 @@ def _line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad,
     return False, 0.0, None, None, diag
 
 
-def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, n: int, dev, vs: int,
+def _cubic_line_search(disc, bk, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr, bad, vs: int,
                        norm, Pt, Rs):
     """Line search of :cite:t:`ahrabi2020`; return (accepted, omega_opt, steady residual norm, coefficients,
     diagnostics): a dict with the limiter bound ``limit``, the limiting ``node`` and ``variable``, the
@@ -1087,14 +1086,12 @@ def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr
     point replaces it when its residual is larger. The step is accepted if
     :math:`\\omega_{opt} \\ge \\omega_{min}`; ``Ut``, ``Rt`` then hold the new state and residual.
     """
-    wnode = wp.empty(n, dtype=wp.float64, device=dev)
-    which = wp.empty(n, dtype=wp.int32, device=dev)
-    wp.launch(_limit_rho_t_kernel, dim=n, inputs=[U, dU, wp.float64(st.max_change), vs], outputs=[wnode, which],
-              device=dev)
-    wn = wnode.numpy()
-    k = int(np.argmin(wn))
-    limit = min(float(wn[k]), 1.0)
-    node, variable = (k, "T" if int(which.numpy()[k]) else "rho") if limit < 1.0 else (-1, "")
+    wnode = bk.nodal(wp.float64)
+    which = bk.nodal(wp.int32)
+    bk.launch(_limit_rho_t_kernel, [U, dU, wp.float64(st.max_change), vs], [wnode, which])
+    wmin, k, wk = bk.argmin(wnode, which)
+    limit = min(wmin, 1.0)
+    node, variable = (k, "T" if wk else "rho") if limit < 1.0 else (-1, "")
     diag = {"limit": limit, "node": node, "variable": variable, "samples": [(0.0, r)], "reason": ""}
 
     def reject(w_opt, reason):
@@ -1105,15 +1102,14 @@ def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr
         return reject(0.0, "limiter")
 
     def evaluate(w):
-        bad.zero_()
-        wp.launch(_axpy_state_kernel, dim=n, inputs=[U, dU, wp.float64(w), vs], outputs=[Ut, bad], device=dev)
+        bk.fill(bad, 0)
+        bk.launch(_axpy_state_kernel, [U, dU, wp.float64(w), vs], [Ut, bad])
         out = (math.inf, None, None)
-        if int(bad.numpy()[0]) == 0:
+        if bk.read_max(bad) == 0:
             coeffs_t = disc.coefficients(Ut)
             disc.residual(Ut, coeffs_t, out=Rt)
             rt = norm(Rt)
-            wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rt, Pt, wp.float64(1.0), wp.float64(w)], outputs=[Rs],
-                      device=dev)
+            bk.launch(_scaled_sum_kernel, [Rt, Pt, wp.float64(1.0), wp.float64(w)], [Rs])
             rs = norm(Rs)
             if math.isfinite(rt) and math.isfinite(rs):
                 out = (rs, rt, coeffs_t)
@@ -1148,35 +1144,32 @@ def _cubic_line_search(disc, st: PTCSettings, U, dU, r: float, Ut, Rt, omega_arr
     return True, w_opt, rt, coeffs_t, diag
 
 
-def _jfnk_operator(disc, U: wp.array, R: wp.array, dts: wp.array, cfl: float, n: int, dev, mask=None,
-                   Tm=None, scaling: _Scaling | None = None, irs=None) -> LinearOperator:
+def _jfnk_operator(disc, bk, U, R, dts, cfl: float, mask=None, Tm=None, scaling: _Scaling | None = None,
+                   irs=None):
     """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,M v + (R(U + \\epsilon v) - R(U))/\\epsilon`,
     or :math:`D^{-1}(\\ldots)(Dv)` with a turbulence scaling."""
-    Up = wp.empty_like(U)
-    Rp = wp.empty_like(U)
-    Jv = wp.empty_like(U)
-    xs = wp.empty_like(U) if scaling is not None and scaling.active else None
-    unorm = _norm(U)
+    Up = bk.empty_like(U)
+    Rp = bk.empty_like(U)
+    Jv = bk.empty_like(U)
+    xs = bk.empty_like(U) if scaling is not None and scaling.active else None
+    unorm = bk.norm(U)
 
     def matvec(x, y, z, alpha, beta):
         if xs is not None:
             x = scaling.apply(x, scaling.d, xs)
-        xn = _norm(x)
+        xn = bk.norm(x)
         if xn == 0.0:
-            Jv.zero_()
+            bk.fill(Jv, 0.0)
         else:
             eps = math.sqrt(np.finfo(np.float64).eps) * (1.0 + unorm) / xn
-            wp.launch(_scaled_sum_kernel, dim=n, inputs=[U, x, wp.float64(1.0), wp.float64(eps)], outputs=[Up],
-                      device=dev)
+            bk.launch(_scaled_sum_kernel, [U, x, wp.float64(1.0), wp.float64(eps)], [Up])
             disc.residual(Up, None, out=Rp)
-            wp.launch(_scaled_sum_kernel, dim=n, inputs=[Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)],
-                      outputs=[Jv], device=dev)
-        _add_pseudo_time(disc, dts, cfl, mask, Tm, x, Jv, n, dev, irs)
+            bk.launch(_scaled_sum_kernel, [Rp, R, wp.float64(1.0 / eps), wp.float64(-1.0 / eps)], [Jv])
+        _add_pseudo_time(bk, dts, cfl, mask, Tm, x, Jv, irs)
         if xs is not None:
             scaling.apply(Jv, scaling.w, Jv)
         # beta = 0: y is not read (Krylov solvers pass uninitialized buffers, and 0 * nan = nan)
-        wp.launch(_scaled_sum_kernel, dim=n,
-                  inputs=[Jv, Jv if beta == 0.0 else y, wp.float64(alpha), wp.float64(0.0 if beta == 0.0 else beta)],
-                  outputs=[z], device=dev)
+        bk.launch(_scaled_sum_kernel,
+                  [Jv, Jv if beta == 0.0 else y, wp.float64(alpha), wp.float64(0.0 if beta == 0.0 else beta)], [z])
 
-    return LinearOperator(shape=(6 * n, 6 * n), dtype=wp.float64, device=dev, matvec=matvec)
+    return bk.operator(matvec)

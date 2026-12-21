@@ -52,6 +52,7 @@ yet; the milestone that adds them is given in brackets.
      verification/ns_mms.py     Navier-Stokes manufactured solution, Couette flow, studies
      verification/blasius.py    Blasius solution and the laminar flat-plate case
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)
+     solver/backend.py     PTC vector work on one device or over partitions
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      solver/               BDF2                                         (planned, M8)
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)

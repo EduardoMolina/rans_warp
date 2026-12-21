@@ -3,11 +3,11 @@ Multi-GPU parallelization
 
 .. admonition:: Status
 
-   M7, part 1: partitioning, halo exchange, the partitioned residual and
-   Jacobian, distributed FGMRES and additive-Schwarz preconditioners are
-   implemented and verified against the serial solver (simulated ranks on the
-   CPU). The partitioned PTC driver (``rans-warp run`` on several GPUs) and
-   scaling runs come next.
+   M7: partitioning, halo exchange, the partitioned residual and Jacobian,
+   distributed FGMRES, additive-Schwarz preconditioners and the partitioned
+   PTC solver (``[parallel]`` in case files) are implemented and verified
+   against the serial solver with simulated ranks on the CPU. Runs on several
+   GPUs and scaling measurements are still to be done.
 
 Single-node model
 -----------------
@@ -117,12 +117,52 @@ partition :math:`p` and :math:`\tilde A_{p,k}^{-1}` is the local
 preconditioner of :math:`A_{p,k}`
 (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`). With :math:`k = 0`
 this is block Jacobi over the partitions; overlap :math:`k \ge 1` restores
-part of the coupling across partition interfaces. The rows of the outermost
-level :math:`L` are incomplete (they lack cells), which is acceptable inside a
-preconditioner. With one partition the preconditioner is the serial one
-(tested).
+part of the coupling across partition interfaces. Only levels with complete
+rows are used, :math:`k \le L - 1`: the rows of the outermost level :math:`L`
+lack cells, and a subdomain matrix with such rows is a Neumann-like problem
+that preconditions poorly once the pseudo-time term is small. On a PTC solve of
+the Euler manufactured solution (4 partitions) the linear solves of the last
+steps hit the 300-iteration limit with :math:`k = L = 1`, and needed 21
+iterations with :math:`k = 1, L = 2`. The run driver therefore builds the
+partitions with :math:`L = \max(L_{req}, k + 1)` layers. With one partition the
+preconditioner is the serial one (tested).
 
 The quality of the preconditioner falls as the number of partitions grows
 with no overlap; one level of overlap brought the iteration count back to the
 serial one on the Euler test systems. The effect on stiff RANS systems
 (where ILU(0) across a boundary layer matters most) is to be measured.
+
+Partitioned PTC
+---------------
+
+:func:`rans_warp.solver.ptc.solve_ptc` runs the same algorithm on a
+:class:`~rans_warp.discretization.distributed.DistributedDiscretization`. All
+its vector work goes through a backend (:mod:`rans_warp.solver.backend`). The
+serial backend issues the same launches as before (bitwise-identical
+histories). The distributed backend launches each element-wise kernel on every
+partition over its local nodes, combines the reductions over partitions, and
+uses distributed matrices, additive Schwarz and the distributed FGMRES:
+
+* **Consistent inputs.** The pseudo-time term, the update limiter, the trial
+  states of the line search and the JFNK perturbations are element-wise. They
+  run on owned and halo nodes alike, so every input must already hold the
+  owners' values at halo nodes. The residual is exchanged after every
+  evaluation. The lumped volumes, the nodal time-step scales (a minimum over
+  the cells around a node) and the strong-condition masks would be wrong at
+  deep halo nodes, so they are exchanged once computed. Then the updated state
+  is consistent without communication.
+* **Reductions.** The limiter bound is the minimum over partitions; a trial
+  state is inadmissible if any partition finds a bad node; the
+  :math:`\rho`/:math:`T` limiting node is searched among owned nodes and
+  reported by its global number; norms sum the owned values.
+* **Matrices.** The pseudo-time diagonal, the dual-CFL copy and the
+  turbulence similarity scaling act on every local matrix. The preconditioner
+  is additive Schwarz around the selected one (``ilu0``, ``ilub``, ``line_gs``,
+  ...).
+
+With one partition the steps are those of the serial solver (tested). With
+several, only the preconditioner differs, so the nonlinear iterations match
+the serial ones as long as the linear solves reach their tolerance.
+Implicit residual smoothing, a mesh-wide element operator, is not
+implemented on partitions.
+
