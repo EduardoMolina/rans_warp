@@ -62,10 +62,16 @@ force coefficients (grid units)::
     sutherland_temperature = 110.33      # K
 
     [turbulence]                         # SAModel fields
-    model = "sa-neg"
+    model = "sa-neg"                     # or "sa-neg-rc", "sa-neg-qcr2000", "sa-neg-rc-qcr2000"
     chi_inf = 3.0
     prandtl_turbulent = 0.9
     ft2 = true
+
+The model name is SA-neg with optional corrections in any order: ``rc``
+(rotation/curvature), ``qcr`` or ``qcr2000`` and ``noft2``; case and
+separators are ignored, so ``"SA-RC-QCR2000"``, ``"sa-rc-qcr"`` and
+``"sarcqcr"`` are the same model. The corrections can also be switched with
+``rc = true`` and ``qcr2000 = true``.
 
     [reference]
     area = 225.0
@@ -94,7 +100,7 @@ from pathlib import Path
 
 from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
-from rans_warp.physics.sa_neg import SAModel
+from rans_warp.physics.sa_neg import SAModel, parse_model_name
 from rans_warp.post.forces import ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
@@ -106,8 +112,10 @@ __all__ = [
 EQUATIONS = ("euler", "navier_stokes", "rans")
 """Governing equations a case can select."""
 
-TURBULENCE_MODELS = ("sa-neg",)
-"""Turbulence models of ``equations = "rans"``."""
+TURBULENCE_MODELS = ("sa-neg", "sa-neg-rc", "sa-neg-qcr2000", "sa-neg-rc-qcr2000")
+"""Turbulence models of ``equations = "rans"`` (canonical names; see
+:func:`rans_warp.physics.sa_neg.parse_model_name` for the accepted spellings
+and ``noft2``)."""
 
 
 class CaseError(ValueError):
@@ -384,9 +392,18 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
         raise CaseError("[turbulence] needs equations = 'rans'")
     if flow.equations == "rans":
         tdata = dict(data.get("turbulence", {}))
-        model = str(tdata.pop("model", "sa-neg")).lower()
-        if model not in TURBULENCE_MODELS:
-            raise CaseError(f"Unknown turbulence model {model!r} (available: {list(TURBULENCE_MODELS)})")
+        model = str(tdata.pop("model", "sa-neg"))
+        try:
+            opts = parse_model_name(model)
+        except ValueError:
+            raise CaseError(f"Unknown turbulence model {model!r} (available: {list(TURBULENCE_MODELS)}, "
+                            "corrections in any order and spelling, e.g. 'sa-rc-qcr')") from None
+        # the name switches corrections on (and ft2 off with "noft2"); keys may add, not contradict
+        named = {k: v for k, v in opts.items() if v != (k == "ft2")}
+        for k, v in named.items():
+            if k in tdata and tdata[k] != v:
+                raise CaseError(f"[turbulence] {k} = {tdata[k]!r} contradicts model = {model!r}")
+            tdata[k] = v
         turbulence = _build(SAModel, tdata, "turbulence")
     reference = _build(ReferenceValues, data.get("reference", {}), "reference")
 

@@ -47,6 +47,33 @@ The diffusion term is part of the viscous flux
 source :math:`S = \rho(P - D) + \dots` and its exact forward-mode
 linearization (:func:`sa_source_tangent`), checked against complex-step
 derivatives of the NumPy reference :func:`sa_source_numpy`.
+
+Corrections (named as in the NASA Turbulence Modeling Resource; any
+combination, :class:`SAModel`):
+
+* **RC** (:cite:t:`shur2000`): the production becomes
+  :math:`c_{b1}(f_{r1} - f_{t2})\tilde S\tilde\nu` (positive branch), with
+
+  .. math::
+
+     f_{r1} = (1 + c_{r1})\frac{2r^*}{1 + r^*}\big[1 - c_{r3}\tan^{-1}(c_{r2}\tilde r)\big] - c_{r1},
+     \qquad r^* = \frac{S}{\omega},\qquad
+     \tilde r = \frac{2\omega_{ik}S_{jk}}{D^4}\frac{DS_{ij}}{Dt},
+
+  :math:`S_{ij} = (\partial_j u_i + \partial_i u_j)/2`,
+  :math:`\omega_{ij} = (\partial_j u_i - \partial_i u_j)/2`,
+  :math:`S^2 = 2S_{ij}S_{ij}`, :math:`\omega^2 = 2\omega_{ij}\omega_{ij}`,
+  :math:`D^2 = (S^2 + \omega^2)/2`, :math:`c_{r1} = 1`, :math:`c_{r2} = 12`,
+  :math:`c_{r3} = 1`. Steady flows in a non-rotating frame:
+  :math:`DS_{ij}/Dt = u_k\partial_k S_{ij}` (no time term, no frame
+  rotation). The caller supplies :math:`\partial_k S_{ij}` (second
+  derivatives of the velocity, which P1 elements lack; the discretization
+  recovers them). :math:`2r^*/(1 + r^*)` is evaluated as
+  :math:`2S/(S + \omega)` and set to 1 where :math:`S = \omega = 0`, and
+  :math:`\tilde r = 0` where :math:`D = 0`, so :math:`f_{r1} = 1` in uniform
+  flow. The negative branch is unchanged.
+* **QCR2000** (:cite:t:`spalart2000qcr`): a change of the turbulent stress,
+  in :func:`rans_warp.physics.viscous.viscous_flux`.
 """
 
 from __future__ import annotations
@@ -61,6 +88,9 @@ from rans_warp.types import mat36d, vec6d
 __all__ = [
     "SA_CONSTANTS",
     "SAModel",
+    "parse_model_name",
+    "sa_rotation_function",
+    "sa_rotation_function_numpy",
     "sa_eddy_viscosity",
     "sa_eddy_viscosity_tangent",
     "sa_fn",
@@ -73,8 +103,10 @@ __all__ = [
 SA_CONSTANTS: dict[str, float] = {
     "cb1": 0.1355, "sigma": 2.0 / 3.0, "cb2": 0.622, "kappa": 0.41, "cw2": 0.3, "cw3": 2.0, "cv1": 7.1,
     "ct3": 1.2, "ct4": 0.5, "cn1": 16.0, "cv2": 0.7, "cv3": 0.9, "rlim": 10.0,
+    "cr1": 1.0, "cr2": 12.0, "cr3": 1.0, "ccr1": 0.3,
 }
-"""Model constants of SA-neg (:cite:t:`allmaras2012`); :math:`c_{w1}` follows from them."""
+"""Model constants of SA-neg (:cite:t:`allmaras2012`), of the RC correction
+(:math:`c_{r1}, c_{r2}, c_{r3}`) and of QCR2000 (:math:`c_{cr1}`); :math:`c_{w1}` follows from them."""
 SA_CONSTANTS["cw1"] = SA_CONSTANTS["cb1"] / SA_CONSTANTS["kappa"] ** 2 + (1.0 + SA_CONSTANTS["cb2"]) / SA_CONSTANTS["sigma"]
 
 _c = SA_CONSTANTS
@@ -92,6 +124,51 @@ CN1 = wp.constant(wp.float64(_c["cn1"]))
 CV2 = wp.constant(wp.float64(_c["cv2"]))
 CV3 = wp.constant(wp.float64(_c["cv3"]))
 RLIM = wp.constant(wp.float64(_c["rlim"]))
+CR1 = wp.constant(wp.float64(_c["cr1"]))
+CR2 = wp.constant(wp.float64(_c["cr2"]))
+CR3 = wp.constant(wp.float64(_c["cr3"]))
+CCR1 = wp.constant(wp.float64(_c["ccr1"]))
+D4_FLOOR = wp.constant(wp.float64(1.0e-200))  # D^4 below which r~ = 0
+
+_NAME_TOKENS = ("noft2", "qcr2000", "qcr", "neg", "rc")
+
+
+def parse_model_name(name: str) -> dict[str, bool]:
+    """Options of a Spalart-Allmaras model name.
+
+    The name is the base model ``sa`` (always SA-neg here, ``neg`` is
+    optional) followed by corrections in any order: ``rc``, ``qcr`` (or
+    ``qcr2000``) and ``noft2``. Case, ``-``, ``_`` and spaces are ignored, so
+    ``"SA-neg-RC-QCR2000"``, ``"sa-rc-qcr"``, ``"sarcqcr"`` and ``"sa_qcr_rc"``
+    name the same model.
+
+    Parameters
+    ----------
+    name : str
+        Model name.
+
+    Returns
+    -------
+    dict
+        ``{"rc": bool, "qcr2000": bool, "ft2": bool}``.
+
+    Raises
+    ------
+    ValueError
+        If the name is not of this form or repeats a correction.
+    """
+    key = "".join(ch for ch in str(name).lower() if ch not in "-_ ")
+    if not key.startswith("sa"):
+        raise ValueError(f"not a Spalart-Allmaras model name: {name!r}")
+    rest, seen = key[2:], set()
+    while rest:
+        tok = next((t for t in _NAME_TOKENS if rest.startswith(t)), None)
+        kind = "qcr" if tok in ("qcr", "qcr2000") else tok
+        if tok is None or kind in seen:
+            raise ValueError(f"invalid Spalart-Allmaras model name {name!r} (corrections: rc, qcr2000, noft2)")
+        seen.add(kind)
+        rest = rest[len(tok):]
+    return {"rc": "rc" in seen, "qcr2000": "qcr" in seen, "ft2": "noft2" not in seen}
 
 
 @dataclass(frozen=True)
@@ -106,15 +183,55 @@ class SAModel:
         Turbulent Prandtl number :math:`Pr_t` of the heat flux.
     ft2 : bool
         Include the :math:`f_{t2}` terms (standard SA-neg; ``False`` gives SA-neg-noft2).
+    rc : bool
+        Rotation/curvature correction (SA-neg-RC, :cite:t:`shur2000`).
+    qcr2000 : bool
+        Quadratic constitutive relation, 2000 version (SA-neg-QCR2000, :cite:t:`spalart2000qcr`).
     """
 
     chi_inf: float = 3.0
     prandtl_turbulent: float = 0.9
     ft2: bool = True
+    rc: bool = False
+    qcr2000: bool = False
 
     def __post_init__(self):
         if not self.chi_inf >= 0.0 or not self.prandtl_turbulent > 0.0:
             raise ValueError("chi_inf must be non-negative and prandtl_turbulent positive")
+
+    @classmethod
+    def from_name(cls, name: str, **kwargs) -> "SAModel":
+        """Model of a name such as ``"sa-neg-rc-qcr2000"`` (see :func:`parse_model_name`).
+
+        Parameters
+        ----------
+        name : str
+            Model name.
+        **kwargs
+            Other fields; ``rc``, ``qcr2000`` or ``ft2`` may be repeated if they
+            agree with the name.
+
+        Returns
+        -------
+        SAModel
+            The model.
+
+        Raises
+        ------
+        ValueError
+            If the name is invalid or a keyword contradicts it.
+        """
+        opts = parse_model_name(name)
+        for k, v in opts.items():
+            if k in kwargs and bool(kwargs[k]) != v:
+                raise ValueError(f"{k} = {kwargs[k]!r} contradicts the model name {name!r}")
+        return cls(**{**kwargs, **opts})
+
+    @property
+    def name(self) -> str:
+        """str: Name in the NASA TMR convention, e.g. ``"SA-neg-RC-QCR2000"``."""
+        return ("SA-neg" + ("" if self.ft2 else "-noft2") + ("-RC" if self.rc else "")
+                + ("-QCR2000" if self.qcr2000 else ""))
 
 
 # ----------------------------------------------------------------------------
@@ -164,13 +281,90 @@ def sa_fn_dchi(chi: wp.float64) -> wp.float64:
 
 
 @wp.func
+def _ddot(A: wp.mat33d, B: wp.mat33d) -> wp.float64:
+    s = wp.float64(0.0)
+    for i in range(3):
+        for j in range(3):
+            s += A[i, j] * B[i, j]
+    return s
+
+
+@wp.func
+def sa_rotation_function(Gu: wp.mat33d, dGu: wp.mat33d, u: wp.vec3d, du: wp.vec3d, gSx: wp.mat33d, gSy: wp.mat33d,
+                         gSz: wp.mat33d) -> wp.vec2d:
+    """Rotation function :math:`f_{r1}` of SA-RC and its derivative.
+
+    ``Gu[j, i]`` is :math:`\\partial_j u_i`; ``gSx``, ``gSy``, ``gSz`` are
+    :math:`\\partial_k S_{ij}` for :math:`k = x, y, z`, held fixed in the
+    derivative (:math:`DS_{ij}/Dt = u_k\\partial_k S_{ij}` still varies with
+    :math:`u`). Returns ``(f_r1, df_r1)`` along :math:`(\\delta\\nabla u, \\delta u)`.
+    """
+    zero = wp.float64(0.0)
+    one = wp.float64(1.0)
+    half = wp.float64(0.5)
+    two = wp.float64(2.0)
+    S = wp.mat33d()
+    W = wp.mat33d()
+    dS = wp.mat33d()
+    dW = wp.mat33d()
+    for i in range(3):
+        for j in range(3):  # du_i/dx_j = Gu[j, i]
+            S[i, j] = half * (Gu[j, i] + Gu[i, j])
+            W[i, j] = half * (Gu[j, i] - Gu[i, j])
+            dS[i, j] = half * (dGu[j, i] + dGu[i, j])
+            dW[i, j] = half * (dGu[j, i] - dGu[i, j])
+    S2 = two * _ddot(S, S)
+    W2 = two * _ddot(W, W)
+    dS2 = wp.float64(4.0) * _ddot(S, dS)
+    dW2 = wp.float64(4.0) * _ddot(W, dW)
+    Sm = wp.sqrt(S2)
+    Wm = wp.sqrt(W2)
+    dSm = zero
+    dWm = zero
+    if Sm > zero:
+        dSm = half * dS2 / Sm
+    if Wm > zero:
+        dWm = half * dW2 / Wm
+    # 2 r*/(1 + r*) = 2 S/(S + omega)
+    ratio = one
+    dratio = zero
+    den = Sm + Wm
+    if den > zero:
+        ratio = two * Sm / den
+        dratio = two * (dSm * Wm - Sm * dWm) / (den * den)
+    Ds = u[0] * gSx + u[1] * gSy + u[2] * gSz
+    dDs = du[0] * gSx + du[1] * gSy + du[2] * gSz
+    WS = W * wp.transpose(S)  # (W S^T)_ij = W_ik S_jk
+    dWS = dW * wp.transpose(S) + W * wp.transpose(dS)
+    num = two * _ddot(WS, Ds)
+    dnum = two * (_ddot(dWS, Ds) + _ddot(WS, dDs))
+    D2 = half * (S2 + W2)
+    dD2 = half * (dS2 + dW2)
+    D4 = D2 * D2
+    rt = zero
+    drt = zero
+    if D4 > D4_FLOOR:
+        rt = num / D4
+        drt = (dnum - rt * two * D2 * dD2) / D4
+    a = CR2 * rt
+    at = wp.atan(a)
+    dat = CR2 * drt / (one + a * a)
+    f = (one + CR1) * ratio * (one - CR3 * at) - CR1
+    df = (one + CR1) * (dratio * (one - CR3 * at) - ratio * CR3 * dat)
+    return wp.vec2d(f, df)
+
+
+@wp.func
 def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: vec6d, dG: mat36d, dmu: wp.float64,
-                      c_mu: wp.float64, ft2_on: int) -> wp.vec2d:
+                      c_mu: wp.float64, ft2_on: int, rc_on: int, gSx: wp.mat33d, gSy: wp.mat33d,
+                      gSz: wp.mat33d) -> wp.vec2d:
     """SA-neg source :math:`S` and its derivative along :math:`(\\delta U, \\delta\\nabla U, \\delta\\mu)`.
 
     Returns ``(S, dS)``. ``mu`` is the laminar viscosity at the point and
     ``dmu`` its perturbation (the caller differentiates :math:`\\mu(T)`), ``d``
-    the wall distance (positive).
+    the wall distance (positive). With ``rc_on`` the production includes
+    :math:`f_{r1}` (:func:`sa_rotation_function`) with the strain-rate
+    gradient ``gSx``, ``gSy``, ``gSz``, held fixed.
     """
     zero = wp.float64(0.0)
     one = wp.float64(1.0)
@@ -262,8 +456,14 @@ def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: ve
         if ft2_on != 0:
             ft2 = CT3 * wp.exp(-CT4 * chi * chi)
             dft2 = wp.float64(-2.0) * CT4 * chi * dchi * ft2
-        P = CB1 * (one - ft2) * St * nut
-        dP = CB1 * (-dft2 * St * nut + (one - ft2) * (dSt * nut + St * dnut))
+        fr1 = one
+        dfr1 = zero
+        if rc_on != 0:
+            fr = sa_rotation_function(Gu, dGu, u, du, gSx, gSy, gSz)
+            fr1 = fr[0]
+            dfr1 = fr[1]
+        P = CB1 * (fr1 - ft2) * St * nut
+        dP = CB1 * ((dfr1 - dft2) * St * nut + (fr1 - ft2) * (dSt * nut + St * dnut))
         cd = CW1 * fw - CB1 / KAPPA2 * ft2
         dcd = CW1 * dfw - CB1 / KAPPA2 * dft2
         Dn = c_mu * cd * nut * nut / d2
@@ -279,15 +479,52 @@ def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: ve
 
 
 @wp.func
-def sa_source(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, c_mu: wp.float64, ft2_on: int) -> wp.float64:
+def sa_source(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, c_mu: wp.float64, ft2_on: int, rc_on: int,
+              gSx: wp.mat33d, gSy: wp.mat33d, gSz: wp.mat33d) -> wp.float64:
     """SA-neg source :math:`S(U, \\nabla U, d)` (see the module description)."""
-    return sa_source_tangent(U, G, d, mu, vec6d(), mat36d(), wp.float64(0.0), c_mu, ft2_on)[0]
+    return sa_source_tangent(U, G, d, mu, vec6d(), mat36d(), wp.float64(0.0), c_mu, ft2_on, rc_on, gSx, gSy, gSz)[0]
 
 
 # ----------------------------------------------------------------------------
 # NumPy reference (complex-step friendly)
 # ----------------------------------------------------------------------------
-def sa_source_numpy(U: np.ndarray, G: np.ndarray, d, mu, c_mu: float, ft2: bool = True) -> np.ndarray:
+def sa_rotation_function_numpy(Gu: np.ndarray, u: np.ndarray, grad_strain: np.ndarray) -> np.ndarray:
+    """Rotation function :math:`f_{r1}` of SA-RC (NumPy reference; works with complex arrays).
+
+    Parameters
+    ----------
+    Gu : numpy.ndarray
+        Velocity gradient ``(..., 3, 3)``, ``Gu[..., j, i]`` = :math:`\\partial_j u_i`.
+    u : numpy.ndarray
+        Velocity ``(..., 3)``.
+    grad_strain : numpy.ndarray
+        :math:`\\partial_k S_{ij}`, shape ``(..., 3, 3, 3)`` indexed ``[k, i, j]``.
+
+    Returns
+    -------
+    numpy.ndarray
+        :math:`f_{r1}`, shape ``(...)``.
+    """
+    c = SA_CONSTANTS
+    A = np.swapaxes(Gu, -1, -2)  # A_ij = du_i/dx_j
+    S = 0.5 * (A + np.swapaxes(A, -1, -2))
+    W = 0.5 * (A - np.swapaxes(A, -1, -2))
+    S2 = 2.0 * np.sum(S * S, axis=(-2, -1))
+    W2 = 2.0 * np.sum(W * W, axis=(-2, -1))
+    Sm, Wm = np.sqrt(S2), np.sqrt(W2)
+    den = Sm + Wm
+    pos = np.real(den) > 0
+    ratio = np.where(pos, 2.0 * Sm / np.where(pos, den, 1.0), 1.0)
+    Ds = np.einsum("...k,...kij->...ij", u, grad_strain)
+    num = 2.0 * np.einsum("...ik,...jk,...ij->...", W, S, Ds)
+    D4 = (0.5 * (S2 + W2)) ** 2
+    big = np.real(D4) > 1.0e-200
+    rt = np.where(big, num / np.where(big, D4, 1.0), 0.0)
+    return (1.0 + c["cr1"]) * ratio * (1.0 - c["cr3"] * np.arctan(c["cr2"] * rt)) - c["cr1"]
+
+
+def sa_source_numpy(U: np.ndarray, G: np.ndarray, d, mu, c_mu: float, ft2: bool = True,
+                    grad_strain: np.ndarray | None = None) -> np.ndarray:
     """SA-neg source term (NumPy reference; works with complex arrays).
 
     Branches are chosen from real parts, so complex-step derivatives are exact
@@ -307,6 +544,9 @@ def sa_source_numpy(U: np.ndarray, G: np.ndarray, d, mu, c_mu: float, ft2: bool 
         :math:`M_\\infty/Re`.
     ft2 : bool, optional
         Include the :math:`f_{t2}` terms.
+    grad_strain : numpy.ndarray, optional
+        :math:`\\partial_k S_{ij}`, shape ``(..., 3, 3, 3)`` indexed ``[k, i, j]``:
+        include the RC correction (SA-neg-RC); ``None`` for none.
 
     Returns
     -------
@@ -341,7 +581,8 @@ def sa_source_numpy(U: np.ndarray, G: np.ndarray, d, mu, c_mu: float, ft2: bool 
     g = r + c["cw2"] * (r**6 - r)
     fw = g * ((1.0 + c["cw3"] ** 6) / (g**6 + c["cw3"] ** 6)) ** (1.0 / 6.0)
     ft2v = c["ct3"] * np.exp(-c["ct4"] * chi**2) if ft2 else 0.0 * chi
-    P_pos = c["cb1"] * (1.0 - ft2v) * St * nut
+    fr1 = 1.0 if grad_strain is None else sa_rotation_function_numpy(Gu, u, grad_strain)
+    P_pos = c["cb1"] * (fr1 - ft2v) * St * nut
     D_pos = c_mu * (c["cw1"] * fw - c["cb1"] / k2 * ft2v) * nut**2 / d2
     P_neg = c["cb1"] * (1.0 - c["ct3"]) * Om * nut
     D_neg = -c_mu * c["cw1"] * nut**2 / d2

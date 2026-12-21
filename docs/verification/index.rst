@@ -556,6 +556,21 @@ theory in :doc:`../theory_manual/turbulence_model`.
   (:math:`\chi = 0` reproduces the Navier-Stokes residual).
 * **Forces**: pressure forces on planar faces are integrated exactly, and the
   lift, drag and pitching-moment axes follow the free stream.
+* **RC and QCR2000 corrections** (M6): with RC (with and without
+  :math:`f_{t2}`) the source matches NumPy and its tangent complex-step
+  derivatives (strain-rate gradient held fixed); :math:`f_{r1}` is 1 in
+  uniform flow and plane shear, :math:`-1` in solid-body rotation and 3 in
+  irrotational strain, and on swirling flows :math:`u_\theta = c\,r^n` it
+  equals the polar-coordinate form, :math:`\tilde r = (u_\theta/r)\,\omega_z
+  S^2/D^4`, positive (production reduced) where the angular momentum grows
+  outwards and negative where the flow is Rayleigh-unstable. The recovered
+  velocity Hessian is exact for quadratic velocities at interior and
+  boundary nodes of every cell type, with either set of unknowns. QCR2000
+  gives the normal stresses :math:`\mp 2c_{cr1}\mu_t\,\partial u/\partial y`
+  in plane shear, and its flux and tangent match NumPy and complex-step
+  derivatives. The Jacobian with RC, QCR2000 and both equals central
+  differences (frozen coefficients), free streams are preserved, and the
+  model names in case files map to the right options.
 * **Initial state**: the impulsive start keeps the free-stream pressure at
   adiabatic walls, and shock capturing gives no viscosity where the density
   is uniform (see :ref:`sec-shock-capturing` and the airfoil and wing
@@ -581,21 +596,28 @@ field, 2.10–2.20 for the sign-changing one). Without it the order drops to
 stays on by default. With pressure-primitive unknowns
 (:ref:`sec-solution-variables`) the positive field converges at 2.07–2.10
 on every cell type, with errors within a few percent of the conservative
-ones.
+ones. With SA-neg-RC-QCR2000 (the manufactured source uses the exact
+:math:`\partial_k S_{ij}`; :math:`f_{r1}` ranges from :math:`-1.9` to
+:math:`3.4` over the box) the orders on the finest pair are 1.97–2.14 for the
+positive field and 2.05–2.20 for the sign-changing one. Differentiating the
+patch-recovered velocity gradient for :math:`\partial_k S_{ij}`, the first
+version, gave 1.72 on pyramids; the least-squares Hessian gives 2.14.
 
 .. image:: figures/rans_mms_light.png
    :class: only-light
    :alt: Discrete L2 error against mesh size for the RANS manufactured
          solution on every cell type: positive nu-tilde with and without
-         the viscous strong residual, with primitive unknowns, and a
-         nu-tilde field that changes sign.
+         the viscous strong residual, with primitive unknowns, a
+         nu-tilde field that changes sign, and both fields with the RC and
+         QCR2000 corrections; all at slope 2.
 
 .. image:: figures/rans_mms_dark.png
    :class: only-dark
    :alt: Discrete L2 error against mesh size for the RANS manufactured
          solution on every cell type: positive nu-tilde with and without
-         the viscous strong residual, with primitive unknowns, and a
-         nu-tilde field that changes sign.
+         the viscous strong residual, with primitive unknowns, a
+         nu-tilde field that changes sign, and both fields with the RC and
+         QCR2000 corrections; all at slope 2.
 
 .. csv-table:: MMS study of the RANS discretization (``steps``: PTC steps to convergence)
    :file: data/rans_mms.csv

@@ -55,8 +55,10 @@ repository root; this page tracks status.
      - In progress: wall distance, SA-neg with hand Jacobian, forces, ADF
        reader, MMS and TMR flat plate done; pressure-primitive unknowns
        converge DPW-8 OAT15A Level 1; turbulence scaling and Larsson shock
-       capturing added; OAT15A Level 3, W1 and shock-capturing convergence
-       open (see Known risks); RC, QCR2000, CC to do
+       capturing added; RC and QCR2000 done (any combination, second order
+       on the manufactured solutions); OAT15A Level 3, W1 and
+       shock-capturing convergence open (see Known risks); CC, bump-in-channel
+       and NACA 0012 validation to do
    * - M7
      - Multi-GPU and performance
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS;
