@@ -80,6 +80,9 @@ def test_parse_case(tmp_path):
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6},
       "turbulence": {"model": "sa-rc-rc"}}, "Unknown turbulence model"),
     ({"mesh": {"file": "m.su2"}, "reference": {"area": -1.0}}, r"Invalid \[reference\]"),
+    ({"mesh": {"file": "m.su2"}, "reference": {"markers": "wing"}}, r"Invalid \[reference\]"),
+    ({"mesh": {"file": "m.su2"}, "reference": {"markers": ["wing"]}, "boundaries": {"body": "slip_wall"}},
+     r"\[reference\] markers \['wing'\]"),
     ({"mesh": {"file": "m.su2"}, "output": {"force_interval": -1}}, "force_interval"),
     ({"mesh": {"file": "m.su2"}, "output": {"restart_interval": -1}}, "restart_interval"),
     ({"mesh": {"file": "m.su2"}, "solver": {"restart_cfl": 10.0}}, "'restart_cfl' needs 'restart'"),
@@ -391,3 +394,11 @@ def test_turbulence_model_names(tdata, rc, qcr, ft2):
     case = parse_case({"mesh": {"file": "m.su2"}, "flow": {"equations": "rans", "reynolds": 1e6}, "turbulence": tdata})
     t = case.turbulence
     assert (t.rc, t.qcr2000, t.ft2) == (rc, qcr, ft2)
+
+
+def test_reference_markers():
+    """``[reference] markers`` selects the force markers."""
+    case = parse_case({"mesh": {"file": "m.su2"}, "reference": {"markers": ["wing", "body"]},
+                       "boundaries": {"wing": "slip_wall", "body": "slip_wall", "sym": "slip_wall"}})
+    assert case.reference.markers == ("wing", "body")
+    assert parse_case({"mesh": {"file": "m.su2"}}).reference.markers is None

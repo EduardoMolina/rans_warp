@@ -230,8 +230,11 @@ Sections
    moment coefficients (:class:`~rans_warp.post.forces.ReferenceValues`,
    defaults 1, 1 and the origin), in grid units. Lift is normal to the free
    stream in the :math:`x`-:math:`z` plane, drag along it, and ``CM`` is the
-   pitching moment about :math:`y`. Forces are integrated over all wall
-   markers (slip and no-slip).
+   pitching moment about :math:`y`. Forces are integrated over the
+   ``markers`` listed here; by default over the no-slip walls, or over the
+   slip walls when there is no no-slip wall (Euler runs). Symmetry planes
+   (slip walls of a viscous half model) are therefore left out, as their
+   pressure would otherwise enter the side force ``CY``.
 ``[boundaries]``
    One entry per mesh marker: ``farfield``, ``slip_wall`` (also symmetry
    planes), ``supersonic_inflow``, ``supersonic_outflow`` or

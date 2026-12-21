@@ -30,7 +30,7 @@ from rans_warp.physics.gas import GAMMA
 
 __all__ = ["ForceCoefficients", "ReferenceValues", "force_coefficients", "pressure_nodal_forces"]
 
-_WALLS = (BCKind.SLIP_WALL, BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
+_NO_SLIP = (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
 
 
 @dataclass(frozen=True)
@@ -45,11 +45,15 @@ class ReferenceValues:
         Reference length :math:`c` of the moments.
     moment_center : tuple of float
         Moment reference point.
+    markers : tuple of str, optional
+        Wall markers the forces are integrated over (default: see
+        :func:`force_coefficients`).
     """
 
     area: float = 1.0
     length: float = 1.0
     moment_center: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    markers: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if not self.area > 0.0 or not self.length > 0.0:
@@ -57,6 +61,10 @@ class ReferenceValues:
         if len(self.moment_center) != 3:
             raise ValueError("moment_center needs three coordinates")
         object.__setattr__(self, "moment_center", tuple(float(v) for v in self.moment_center))
+        if self.markers is not None:
+            if isinstance(self.markers, str) or not all(isinstance(m, str) for m in self.markers):
+                raise ValueError("markers must be a list of marker names")
+            object.__setattr__(self, "markers", tuple(self.markers))
 
 
 @dataclass
@@ -147,8 +155,12 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     reference : ReferenceValues, optional
         Reference area, length and moment center (default: unit values at the origin).
     markers : sequence of str, optional
-        Wall markers to integrate over (default: every slip and no-slip wall
-        with faces). The viscous force always covers all no-slip walls.
+        Wall markers to integrate over (default: ``reference.markers``, else
+        the no-slip walls with faces, or the slip walls when there is no
+        no-slip wall). In viscous runs slip walls are symmetry planes or
+        inviscid boundaries, whose pressure would otherwise enter the forces
+        (the side force of a half model with a symmetry plane, for example).
+        The viscous force is taken at the nodes of these markers.
 
     Returns
     -------
@@ -160,7 +172,15 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     fs = disc.freestream
     counts = mesh.marker_face_counts()
     if markers is None:
-        markers = [n for n, k in disc.bc_kinds.items() if k in _WALLS and counts.get(n, 0)]
+        markers = ref.markers
+    if markers is None:
+        no_slip = [n for n, k in disc.bc_kinds.items() if k in _NO_SLIP and counts.get(n, 0)]
+        markers = no_slip or [n for n, k in disc.bc_kinds.items() if k == BCKind.SLIP_WALL and counts.get(n, 0)]
+    else:
+        unknown = set(markers) - set(counts)
+        if unknown:
+            raise ValueError(f"force markers not in the mesh: {sorted(unknown)}")
+    markers = list(markers)
     Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
     p = (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
     Fp = pressure_nodal_forces(mesh, p, fs.pressure, markers, disc.settings.degree)
@@ -168,6 +188,9 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     if getattr(disc, "viscous", False) and len(getattr(disc, "wall_nodes", [])):
         _, visc, _ = disc.wall_forces(U)
         Fv[disc.wall_nodes] = visc
+        keep = np.zeros(mesh.n_nodes, dtype=bool)
+        keep[mesh.boundary_nodes(markers)] = True
+        Fv[~keep] = 0.0
     a, b = np.radians(fs.alpha), np.radians(fs.beta)
     e_d = np.array([np.cos(a) * np.cos(b), -np.sin(b), np.sin(a) * np.cos(b)])
     e_l = np.array([-np.sin(a), 0.0, np.cos(a)])

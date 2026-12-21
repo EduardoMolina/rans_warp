@@ -734,7 +734,7 @@ RANS cases. Findings so far:
   (:math:`T_w \ge 0.96` at step 30), where conservative unknowns lost the
   wall within six steps. The run is still in the start-up transient
   (residual rising while lift develops, :math:`C_D` falling from 0.30 to
-  0.10); a full run is pending.
+  0.10); see the 150-step Level-1 and Level-2 runs below.
 * **SUPG on coarse boundary layers**: on the OAT15A Level-1 boundary layer
   (about eight points, growth ratio 1.5–2) the SUPG term at the first node
   off the wall is as large as the viscous term and cancels it, and a laminar
@@ -790,6 +790,44 @@ RANS cases. Findings so far:
   * **Next test:** the case where the limiter matters is W1. On an A10G, 60
     steps ended at CFL 84 with :math:`\omega` = 0.91, CL 0.482 and CD
     0.0231, still in the transient.
+* **W1 wing, Levels 1 and 2** (``cases/DPW8-W1/case.toml``, SA-neg,
+  primitive unknowns, 150 steps each on one A10G):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Grid
+       - Nodes
+       - Residual drop
+       - Wall time
+       - :math:`C_L`
+       - :math:`C_D` (pressure + viscous)
+       - :math:`C_M`
+     * - L1
+       - 150,292
+       - 4.2e-6
+       - 4,255 s
+       - 0.46682
+       - 0.021066 (0.014955 + 0.006111)
+       - −0.065321
+     * - L2
+       - 602,844
+       - 1.9e-9
+       - 12,229 s
+       - 0.47263
+       - 0.020541 (0.014466 + 0.006075)
+       - −0.066311
+
+  Neither run met the tolerance in 150 steps, but L2 converges much
+  better than L1 and lift, drag and moment change little between the
+  grids. The side force of these runs (:math:`C_Y` −0.0025 and 0.0217)
+  is not meaningful: the forces were then integrated over every wall
+  marker, slip walls included, so :math:`C_Y` held the pressure on the
+  symmetry plane ``2_POS``. That plane carries a force along :math:`y`
+  only, so :math:`C_L`, :math:`C_D` and :math:`C_M` are not affected.
+  Forces are now integrated over the no-slip walls by default
+  (``[reference] markers`` chooses others). Converging W1 and running the
+  Level-3 grid wait for multi-GPU runs (M7).
 * **ilu0_iterative on OAT15A Level 1** fails. Its Jacobi triangular sweeps
   become unstable once the CFL number passes about 13: GMRES hits its limit
   with a growing linear residual, and the run never leaves CFL 6–15. This

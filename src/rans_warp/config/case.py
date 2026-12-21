@@ -77,6 +77,7 @@ separators are ignored, so ``"SA-RC-QCR2000"``, ``"sa-rc-qcr"`` and
     area = 225.0
     length = 7.7778
     moment_center = [6.0726, 0.0, 0.0]
+    markers = ["wing", "fuselage"]       # optional; default: the no-slip walls
 
 A run continues a previous one from its restart file (written to the output
 directory as ``<name>_restart.h5`` at the end of every run, and every
@@ -422,6 +423,11 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
         except KeyError:
             raise CaseError(f"Unknown boundary condition {kind!r} for marker {name!r}; "
                             f"choose from {[k.name.lower() for k in BCKind]}") from None
+
+    if reference.markers is not None and boundaries:
+        unknown = set(reference.markers) - set(boundaries)
+        if unknown:
+            raise CaseError(f"[reference] markers {sorted(unknown)} have no entry in [boundaries]")
 
     disc = _build(EulerSettings, data.get("discretization", {}), "discretization")
     sdata = dict(data.get("solver", {}))
