@@ -1149,3 +1149,59 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   vector. After 30 steps the runs are still in the transient (residual 0.26 to
   0.68 of the initial one), so the forces are not comparable yet, and the cost of
   ``ilu0`` at large CFL numbers is not measured on this case.
+* **The same case over its 150 steps** with ``ilu0``. The forces agree on 1, 2
+  and 4 GPUs to 6e-6 of :math:`C_L`, and with the earlier run on one GPU with
+  ``ilub`` (:math:`C_L` 0.46682, :math:`C_D` 0.021066, :math:`C_M` −0.065321,
+  residual drop 4.2e-6, 4,255 s of total wall time):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - GPUs
+       - Residual drop
+       - :math:`C_L`
+       - :math:`C_D`
+       - :math:`C_M`
+       - Krylov vectors
+       - Time [s]
+       - Speedup
+       - Fixed time per step [s]
+       - Time per vector [s]
+     * - 1
+       - 4.0e-6
+       - 0.466821
+       - 0.021066
+       - −0.065321
+       - 11,090
+       - 3463.8
+       - 1.00
+       - 7.75
+       - 0.238
+     * - 2
+       - 3.1e-6
+       - 0.466818
+       - 0.021067
+       - −0.065321
+       - 11,876
+       - 2397.4
+       - 1.44
+       - 4.66
+       - 0.159
+     * - 4
+       - 3.2e-6
+       - 0.466820
+       - 0.021067
+       - −0.065321
+       - 12,393
+       - 1799.8
+       - 1.92
+       - 2.70
+       - 0.121
+
+  The last two columns are fitted to the step times. The Krylov vectors grow by
+  only 12 % on 4 GPUs; the work per step scales by 2.9 and the work per vector by
+  2.0, and the vectors take about four fifths of the time. Combining these fits
+  with the 30-step ``ilub`` runs gives an estimate, not a profile, of the cost of
+  a vector: about 30 % for the ILU(0) solve, the rest for the JFNK residual
+  evaluation and the orthogonalization. No run met the tolerance: the stall on
+  Level 1 does not depend on the partitions or on the preconditioner.

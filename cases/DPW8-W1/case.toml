@@ -2,13 +2,15 @@
 # M 0.76, Re 5e6 on Cref = 7.7778 in, T 322.22 K (580 R), alpha 0.5 deg, chi_inf 3,
 # Pr 0.72, Pr_t 0.9, adiabatic wall. Grid in inches (semispan 30), symmetry plane y = 0.
 # Solver and discretization: those of cases/onera_m6/turb_hexa.toml (Ahrabi-Mavriplis controller,
-# ILUB with a dual-CFL matrix, JFNK from the first step, RCM ordering, pressure shock switch).
+# a dual-CFL matrix, JFNK from the first step, RCM ordering, pressure shock switch).
 # Status (2026-12-16): drops 5 orders in 150 steps, then cycles at the CFL cap: every step above
 # CFL 1000 ("dual") is rejected (JFNK and the assembled retry), the CFL number falls by 1.5^3 and
 # climbs back. The attempt lines printed under a rejected step (and the "rejections" column of the
 # history CSV) give the reason: linear, limiter, line search or inadmissible.
 # Status (2026-12-21): 150 steps on an A10G drop the residual 4.2e-6 on L1 and 1.9e-9 on L2
-# (CL 0.4668 / 0.4726, CD 0.02107 / 0.02054). Converging W1 and the L3 grid wait for multi-GPU (M7).
+# (CL 0.4668 / 0.4726, CD 0.02107 / 0.02054), with preconditioner = "ilub".
+# Status (2026-12-22): with "ilu0" L1 gives the same forces on 1, 2 and 4 A10G (residual drop 3-4e-6 in
+# 150 steps, 3464 / 2397 / 1800 s). L1 still stalls above the tolerance; L2 with "ilu0" is untested.
 # Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
 # Scaling on several GPUs:  python scripts/gpu_scaling.py [--steps 30]
 
@@ -61,9 +63,9 @@ max_change = 0.2                       # theta: relative change of density and t
 linear_tol = 1e-3
 linear_restart = 100                   # no restarts
 linear_maxiter = 100
-preconditioner = "ilub"                # 20 Richardson sweeps on ILU(0) of the dual-CFL matrix
+preconditioner = "ilu0"                # one solve with ILU(0) of the dual-CFL matrix ("ilub", 20 sweeps, is slower here)
 cfl_cap = 1000.0
-ilub_sweeps = 20
+ilub_sweeps = 20                       # used by "ilub" only, like ilub_relaxation
 ilub_relaxation = 0.4
 jfnk_below = inf                       # exact Jacobian action from the first step
 max_iterations = 150
