@@ -1293,8 +1293,49 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   CFL numbers of 657 and above, 94 of the 106 at 985 or 657. Their true linear residuals are
   0.5 to 2.2, although some of the solves stopped before the 100 vectors allowed,
   which GMRES does only when its own estimate meets the tolerance of 1e-3: the
-  finite-difference products were not those of one linear operator. Whether the
-  step is too small (round-off) or too large (kinks of the residual) is to be
-  measured with ``scripts/jfnk_step_check.py``. The final coefficients are
+  finite-difference products were not those of one linear operator. The final coefficients are
   :math:`C_L` = 0.466816, :math:`C_D` = 0.021067, :math:`C_M` = -0.065321 for the
   switched run and 0.466820, 0.021067, -0.065321 for the assembled one.
+
+* **Finite-difference step of the JFNK products.** ``scripts/jfnk_step_check.py``
+  repeated one step at CFL 985 from the last state of the switched run (step 300,
+  4 GPUs, at most 100 vectors, tolerance 1e-3):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - ``jfnk_epsilon``
+       - Vectors
+       - True linear residual
+       - Step taken with
+       - Relaxation
+     * - 1.5e-9
+       - 92
+       - 25
+       - assembled Jacobian
+       - 0.207
+     * - 1.5e-8 (default)
+       - 86
+       - 1.86
+       - assembled Jacobian
+       - 0.207
+     * - 1.5e-7
+       - 100
+       - 0.131
+       - JFNK
+       - 1
+     * - 1.5e-6
+       - 100
+       - 0.0158
+       - JFNK
+       - 1
+     * - 1.5e-5
+       - 100
+       - 0.831
+       - assembled Jacobian
+       - 0.207
+
+  Up to 1.5e-6 the error falls by about a factor of ten for each factor of ten in the
+  step, as round-off does; at 1.5e-5 the error of the difference formula dominates. The W1 case uses
+  1.5e-6. This is one state; a full run with this value is to be measured before
+  the solver's default is changed.

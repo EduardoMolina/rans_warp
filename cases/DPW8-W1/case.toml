@@ -70,6 +70,7 @@ cfl_cap = 1000.0
 ilub_sweeps = 20                       # used by "ilub" only, like ilub_relaxation
 ilub_relaxation = 0.4
 jfnk_below = 1e-3                      # assembled Jacobian first, its exact action below this residual drop
+jfnk_epsilon = 1.5e-6                  # the default 1.5e-8 loses the products in round-off (scripts/jfnk_step_check.py)
 max_iterations = 150
 rel_tol = 1e-10
 turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no longer dominates the norms
