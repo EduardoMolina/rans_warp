@@ -1337,5 +1337,43 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
 
   Up to 1.5e-6 the error falls by about a factor of ten for each factor of ten in the
   step, as round-off does; at 1.5e-5 the error of the difference formula dominates. The W1 case uses
-  1.5e-6. This is one state; a full run with this value is to be measured before
-  the solver's default is changed.
+  1.5e-6.
+
+  The full Level 1 run with 1.5e-6, against the same run with the default step (300
+  steps, 4 GPUs; steps / seconds):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - ``jfnk_epsilon``
+       - 1e-4
+       - 1e-5
+       - 1e-6
+       - 1e-8
+       - Smallest drop
+       - Failed JFNK attempts
+       - Vectors (in failed attempts)
+     * - 1.5e-8
+       - 134 / 713
+       - 174 / 1234
+       - 203 / 1689
+       - —
+       - 1.6e-8 (step 300, 3333 s)
+       - 106
+       - 23,650 (10,539)
+     * - 1.5e-6
+       - 137 / 743
+       - 149 / 932
+       - 167 / 1223
+       - 191 / 1655
+       - 1.1e-9 (step 255)
+       - 41
+       - 16,454 (4,808)
+
+  After about step 230 the second run stays at a residual norm of 3.2e-9 to 3.9e-9,
+  a drop of about 1.1e-9. There both operators give
+  well-solved updates (relative linear residual below 1e-3, CFL 11 to 38) along which
+  the residual rises at every sampled relaxation, so the CFL number is cut to 3.4 and
+  no further progress is made. Whether this floor is round-off in the residual or a
+  term that is not smooth is not known. The solver's default stays at 1.5e-8: other
+  cases have not been compared.
