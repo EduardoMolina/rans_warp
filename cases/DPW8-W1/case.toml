@@ -10,6 +10,7 @@
 # Status (2026-12-21): 150 steps on an A10G drop the residual 4.2e-6 on L1 and 1.9e-9 on L2
 # (CL 0.4668 / 0.4726, CD 0.02107 / 0.02054). Converging W1 and the L3 grid wait for multi-GPU (M7).
 # Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
+# Scaling on several GPUs:  python scripts/gpu_scaling.py [--steps 30]
 
 [mesh]
 file = "L1.cgns"

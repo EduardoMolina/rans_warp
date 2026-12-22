@@ -110,3 +110,31 @@ error, so one failure does not stop the run. Its stages (``--stages``):
 
    python scripts/gpu_check.py --quick --stages info,bench,consistency   # minutes
    python scripts/gpu_check.py                                            # everything
+
+Multi-GPU scaling
+^^^^^^^^^^^^^^^^^
+
+``scripts/gpu_scaling.py`` runs one case on 1, 2, 4, ... GPUs (one partition
+per GPU, each run in its own process) and tabulates the force coefficients
+against the first run, the steps and Krylov vectors, the speedup of the solver
+time, and the speedup per Krylov vector. The first step of each run, which
+loads kernels and captures graphs, is not timed.
+
+.. code-block:: bash
+
+   python scripts/gpu_scaling.py --steps 30          # DPW-8 W1 Level 1 on 1, 2, 4 GPUs, timing only
+   python scripts/gpu_scaling.py                     # all its steps: forces and timing
+   python scripts/gpu_scaling.py --mesh cases/DPW8-W1/L2.cgns --steps 30
+   python scripts/download_onera_m6.py --turbulent   # a small case that converges fully
+   python scripts/gpu_scaling.py cases/onera_m6/turb_hexa.toml
+
+The two speedups separate the two losses: more Krylov vectors, because the
+preconditioner is weaker on more partitions, and less time saved per vector,
+because of halos, communication and small partitions. Forces are judged (relative
+difference 1e-4, ``--force-tol``) between runs that converged or reduced the
+residual by four orders (``--judge-drop``). The W1 grids (150k nodes on Level 1,
+603k on Level 2) are not in git. The ONERA M6 grid (46,417 nodes) is too small to
+judge speed: the ILU triangular solves launch hundreds of small kernels per
+application, whose cost hardly depends on the partition size.
+Results go to ``results/gpu_scaling/<case>/`` (``scaling.md``, ``scaling.json`` and
+the log of every run).

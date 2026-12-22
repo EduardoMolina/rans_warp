@@ -3,7 +3,7 @@
 # M 0.8395, alpha 3.06 deg, Re 11.72e6 on 0.64607 m (mean aerodynamic chord), T 288.15 K,
 # Sutherland (110.4 K), Pr 0.72, Pr_t 0.9, adiabatic wall, nu_tilde_inf = 3 nu_inf (SU2 NU_FACTOR).
 # Grid: mesh_ONERAM6_turb_hexa_43008.su2 (43,008 hexahedra, 46,417 nodes, metres), from the SU2
-# TestCases repository (rans/oneram6).
+# TestCases repository (rans/oneram6): python scripts/download_onera_m6.py --turbulent
 # SU2 differences that remain: cell-vertex finite volumes (Roe, MUSCL, van Albada) against SUPG;
 # standard SA without ft2 (SU2 "SA") against SA-neg (same solution where nu_tilde >= 0).
 # SU2 regression values after 20 NK iterations (not converged): CL 0.221522, CD 0.049358.

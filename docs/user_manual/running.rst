@@ -504,7 +504,8 @@ Partitions get the cell layers they need
 per GPU), and with ``devices = "cpu"`` the partitioned solver runs on the CPU.
 Output files, forces, restart files and the history are the same as for a
 serial run, on the global mesh (restart files are interchangeable between
-serial and partitioned runs). Implicit residual smoothing
+serial and partitioned runs). ``scripts/gpu_scaling.py`` compares a case on several
+GPU counts (:doc:`../developer_guide/testing`). Implicit residual smoothing
 (``irs_coefficient``) is not available on partitions.
 
 Other commands
