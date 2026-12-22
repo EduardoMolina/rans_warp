@@ -1205,3 +1205,35 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   a vector: about 30 % for the ILU(0) solve, the rest for the JFNK residual
   evaluation and the orthogonalization. No run met the tolerance: the stall on
   Level 1 does not depend on the partitions or on the preconditioner.
+* **JFNK or the assembled Jacobian** (same case, ``ilu0``, 4 GPUs, 150 steps).
+  The assembled products halve the time per Krylov vector and need fewer
+  vectors, but the run stalls at a residual 56 times larger, and its
+  :math:`C_L` is 6.5e-4 (relative) off:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Operator
+       - Residual drop
+       - :math:`C_L`
+       - :math:`C_D`
+       - Krylov vectors
+       - Time [s]
+       - Time per vector [s]
+     * - JFNK from the first step (``jfnk_below = inf``)
+       - 3.2e-6
+       - 0.466820
+       - 0.021067
+       - 12,393
+       - 1799.8
+       - 0.121
+     * - Assembled only (``jfnk = false``)
+       - 1.8e-4
+       - 0.467122
+       - 0.021072
+       - 3,465
+       - 600.6
+       - 0.058
+
+  Starting with the assembled Jacobian and switching to JFNK at a residual drop of
+  1e-3 (``jfnk_below = 1e-3``, the default setting) is to be measured.

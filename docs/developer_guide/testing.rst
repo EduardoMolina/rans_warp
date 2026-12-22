@@ -138,3 +138,11 @@ judge speed: the ILU triangular solves launch hundreds of small kernels per
 application, whose cost hardly depends on the partition size.
 Results go to ``results/gpu_scaling/<case>/`` (``scaling.md``, ``scaling.json`` and
 the log of every run).
+
+``scripts/compare_histories.py`` reads the convergence histories of finished runs and
+tabulates the steps and seconds to reach each residual drop and why steps were
+rejected. Use it to compare solver settings:
+
+.. code-block:: bash
+
+   python scripts/compare_histories.py results/gpu_scaling/*/p4
