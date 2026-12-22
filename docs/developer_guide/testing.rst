@@ -146,3 +146,11 @@ rejected (``--failures``: against the CFL number). Use it to compare solver sett
 .. code-block:: bash
 
    python scripts/compare_histories.py results/gpu_scaling/*/p4
+
+``scripts/jfnk_step_check.py`` repeats one step from a restart file with several
+finite-difference steps of the JFNK products (``jfnk_epsilon``) and tabulates the true
+linear residuals. Use it when JFNK linear solves fail:
+
+.. code-block:: bash
+
+   python scripts/jfnk_step_check.py case.toml --restart results/case_restart.h5 --cfl 985

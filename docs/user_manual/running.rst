@@ -338,6 +338,10 @@ Sections
         - Switch to Jacobian-free Newton below this relative residual.
           ``inf`` uses JFNK from the first step (the exact action of the full
           residual, with the assembled matrix only in the preconditioner).
+      * - ``jfnk_epsilon``
+        - 1.49e-8
+        - Relative finite-difference step of the JFNK products.
+          ``scripts/jfnk_step_check.py`` tests values on a restart file.
       * - ``controller``
         - ``"ser"``
         - ``"ahrabi"``: the PTC controller of Ahrabi and Mavriplis (2020),

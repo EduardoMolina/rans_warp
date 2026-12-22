@@ -1288,3 +1288,13 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   steps (1746 s). The switch is worth its cost below a drop of about 1e-5 and
   makes no difference above, so it is the default of the W1 case. In its 300
   steps 106 JFNK linear solves were not accepted; 26 of these steps were rejected.
+
+  The failed attempts used 10,539 of the run's 23,650 Krylov vectors (45 %), all at
+  CFL numbers of 657 and above, 94 of the 106 at 985 or 657. Their true linear residuals are
+  0.5 to 2.2, although some of the solves stopped before the 100 vectors allowed,
+  which GMRES does only when its own estimate meets the tolerance of 1e-3: the
+  finite-difference products were not those of one linear operator. Whether the
+  step is too small (round-off) or too large (kinks of the residual) is to be
+  measured with ``scripts/jfnk_step_check.py``. The final coefficients are
+  :math:`C_L` = 0.466816, :math:`C_D` = 0.021067, :math:`C_M` = -0.065321 for the
+  switched run and 0.466820, 0.021067, -0.065321 for the assembled one.
