@@ -1277,7 +1277,14 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
 
   JFNK needs fewer steps and more time: the switched run is 1.5 to 1.75 times faster
   to the drops both reached. In every run the smallest residual is that of the last
-  or last but one step, so the runs were cut off by the step limit, not stalled. In
+  or last but one step, so the 150-step runs were cut off by the step limit, not stalled. In
   the JFNK run 49 JFNK linear solves were not accepted (up to 100 vectors each);
   in 21 of these steps the assembled retry also failed, in the line search, and the
   controller cut the CFL number (292 at the last step).
+
+  Continued from their restart files, the switched run reached 1e-5 at step 174
+  (1234 s), 1e-6 at step 203 (1689 s) and 1.6e-8 at step 300 (3333 s); the
+  assembled run needed 355 steps (1384 s) for 1e-5 and was at 4.2e-6 after 450
+  steps (1746 s). The switch is worth its cost below a drop of about 1e-5 and
+  makes no difference above, so it is the default of the W1 case. In its 300
+  steps 106 JFNK linear solves were not accepted; 26 of these steps were rejected.

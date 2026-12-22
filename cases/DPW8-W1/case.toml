@@ -2,7 +2,7 @@
 # M 0.76, Re 5e6 on Cref = 7.7778 in, T 322.22 K (580 R), alpha 0.5 deg, chi_inf 3,
 # Pr 0.72, Pr_t 0.9, adiabatic wall. Grid in inches (semispan 30), symmetry plane y = 0.
 # Solver and discretization: those of cases/onera_m6/turb_hexa.toml (Ahrabi-Mavriplis controller,
-# a dual-CFL matrix, JFNK from the first step, RCM ordering, pressure shock switch).
+# a dual-CFL matrix, RCM ordering, pressure shock switch).
 # Status (2026-12-16): drops 5 orders in 150 steps, then cycles at the CFL cap: every step above
 # CFL 1000 ("dual") is rejected (JFNK and the assembled retry), the CFL number falls by 1.5^3 and
 # climbs back. The attempt lines printed under a rejected step (and the "rejections" column of the
@@ -11,6 +11,8 @@
 # (CL 0.4668 / 0.4726, CD 0.02107 / 0.02054), with preconditioner = "ilub".
 # Status (2026-12-22): with "ilu0" L1 gives the same forces on 1, 2 and 4 A10G (residual drop 3-4e-6 in
 # 150 steps, 3464 / 2397 / 1800 s). L1 was still converging when it reached the step limit; L2 with "ilu0" is untested.
+# jfnk_below = 1e-3 is faster than JFNK from the first step: on 4 GPUs a drop of 1e-5 in 1234 s against
+# 1521 s, and 1.6e-8 after 300 steps (3333 s); raise max_iterations to 300 or more for a deep residual.
 # Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
 # Scaling on several GPUs:  python scripts/gpu_scaling.py [--steps 30]
 
@@ -67,7 +69,7 @@ preconditioner = "ilu0"                # one solve with ILU(0) of the dual-CFL m
 cfl_cap = 1000.0
 ilub_sweeps = 20                       # used by "ilub" only, like ilub_relaxation
 ilub_relaxation = 0.4
-jfnk_below = inf                       # exact Jacobian action from the first step
+jfnk_below = 1e-3                      # assembled Jacobian first, its exact action below this residual drop
 max_iterations = 150
 rel_tol = 1e-10
 turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no longer dominates the norms

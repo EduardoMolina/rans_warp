@@ -35,6 +35,8 @@ def test_analyze(script, tmp_path):
     assert a["reached"] == {1e-1: (2, 2.0), 1e-2: (4, 9.0), 1e-3: (4, 9.0)}  # the first step is not timed
     assert (a["steps"], a["seconds"], a["rejected"], a["best_step"]) == (4, 9.0, 1, 4)
     assert a["best"] == pytest.approx(5e-4)
+    assert (a["vectors"], a["lost_vectors"]) == (25, 10)  # five attempts of five vectors, two of them failed
+    assert a["by_cfl"]["2.25"]["rejected"] == 1 and a["by_cfl"]["2.25"]["linear"] == [0.7]
     assert a["reasons"] == {"jfnk linear": 1, "assembled line search": 1}
 
 
@@ -45,5 +47,8 @@ def test_report(script, tmp_path, capsys):
     assert script.main([str(tmp_path / "a" / "p4"), str(tmp_path / "b" / "p4" / "w1_history.csv")]) == 0
     out = capsys.readouterr().out
     assert "| a/p4 | 2 / 2 | 4 / 9 | 4 / 9 |" in out and "| b/p4 |" in out
+    assert "by CFL" not in out
+    script.main(["--failures", str(tmp_path / "a" / "p4")])
+    assert "| 2.25 | 1 | 1 | jfnk linear 1, assembled line search 1 | 10 | 0.7 to 0.7 |" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         script.main([str(tmp_path)])

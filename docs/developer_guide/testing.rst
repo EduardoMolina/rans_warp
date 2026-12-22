@@ -141,7 +141,7 @@ the log of every run).
 
 ``scripts/compare_histories.py`` reads the convergence histories of finished runs and
 tabulates the steps and seconds to reach each residual drop and why steps were
-rejected. Use it to compare solver settings:
+rejected (``--failures``: against the CFL number). Use it to compare solver settings:
 
 .. code-block:: bash
 
