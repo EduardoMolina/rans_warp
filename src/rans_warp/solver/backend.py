@@ -30,7 +30,6 @@ import math
 import numpy as np
 import warp as wp
 from warp.optim.linear import LinearOperator
-from warp.utils import array_inner
 
 from rans_warp.linalg.distributed import (
     AdditiveSchwarz,
@@ -41,6 +40,7 @@ from rans_warp.linalg.distributed import (
 )
 from rans_warp.linalg.krylov import KrylovResult, solve_gmres
 from rans_warp.linalg.precond import Preconditioner
+from rans_warp.linalg.reductions import inner_product
 from rans_warp.types import mat66d, vec6d
 
 __all__ = ["DistributedBackend", "SerialBackend", "make_backend"]
@@ -107,7 +107,7 @@ class SerialBackend:
 
     def norm(self, x) -> float:
         """Euclidean norm."""
-        return math.sqrt(float(array_inner(x, x)))
+        return math.sqrt(float(inner_product(x, x)))
 
     def argmin(self, w, which) -> tuple[float, int, int]:
         """Smallest nodal value of ``w``: (value, node, ``which`` at that node)."""

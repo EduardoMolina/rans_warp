@@ -37,10 +37,10 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 from warp.fem.linalg import array_axpy
-from warp.utils import array_inner
 
 from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core
 from rans_warp.linalg.precond import Preconditioner
+from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.partition import PartitionedMesh
 from rans_warp.runtime import assign_partitions_to_devices
@@ -324,7 +324,7 @@ class DistributedLayout(VectorSpace):
     def inner(self, a: DistributedVector, b: DistributedVector) -> float:
         # launch every partial product first (devices work concurrently), then read them
         for p in range(self.n_parts):
-            array_inner(a.owned(p), b.owned(p), out=self._dots[p])
+            inner_product(a.owned(p), b.owned(p), out=self._dots[p])
         return float(sum(d.numpy()[0] for d in self._dots))
 
     def norm(self, v: DistributedVector) -> float:

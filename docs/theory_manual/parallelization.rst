@@ -121,9 +121,9 @@ part of the coupling across partition interfaces. Only levels with complete
 rows are used, :math:`k \le L - 1`: the rows of the outermost level :math:`L`
 lack cells, and a subdomain matrix with such rows is a Neumann-like problem
 that preconditions poorly once the pseudo-time term is small. On a PTC solve of
-the Euler manufactured solution (4 partitions) the linear solves of the last
-steps hit the 300-iteration limit with :math:`k = L = 1`, and needed 21
-iterations with :math:`k = 1, L = 2`. The run driver therefore builds the
+the Euler manufactured solution the linear solves of the last steps hit the
+300-iteration limit with :math:`k = L = 1` (3 and 6 partitions); with
+:math:`k = 1, L = 2` they needed at most 21 iterations (4 partitions). The run driver therefore builds the
 partitions with :math:`L = \max(L_{req}, k + 1)` layers. With one partition the
 preconditioner is the serial one (tested).
 

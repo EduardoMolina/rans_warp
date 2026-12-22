@@ -2,7 +2,7 @@
 
 The default solver is our restarted **flexible GMRES** (:func:`fgmres`), built
 from Warp primitives: the operator's matrix-vector product,
-:func:`warp.utils.array_inner` and :func:`warp.fem.linalg.array_axpy`, with the
+:func:`~rans_warp.linalg.reductions.inner_product` and :func:`warp.fem.linalg.array_axpy`, with the
 small Hessenberg least-squares problem solved on the host by Givens rotations.
 Arnoldi uses modified Gram-Schmidt. Because the preconditioned directions are
 stored, the preconditioner may change from one iteration to the next
@@ -25,7 +25,8 @@ import numpy as np
 import warp as wp
 from warp.fem.linalg import array_axpy
 from warp.optim.linear import LinearOperator, aslinearoperator, gmres, preconditioner
-from warp.utils import array_inner
+
+from rans_warp.linalg.reductions import inner_product
 
 __all__ = ["LOCAL_SPACE", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core", "solve_gmres"]
 
@@ -121,7 +122,7 @@ class VectorSpace:
 
     def inner(self, a, b) -> float:
         """Euclidean inner product."""
-        return float(array_inner(a, b))
+        return float(inner_product(a, b))
 
     def norm(self, v) -> float:
         """Euclidean norm."""

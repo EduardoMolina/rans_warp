@@ -998,7 +998,9 @@ on different GPUs.
 * Additive Schwarz with ILU(0), ILUB, line Gauss-Seidel and block Jacobi
   local solvers converges on 4 partitions. GMRES iterations (tolerance 1e-8)
   for an Euler Jacobian with a pseudo-time diagonal on a mixed
-  :math:`8^3` box:
+  :math:`8^3` box. They were measured with :math:`L = 2` cell layers before
+  the overlap was limited to :math:`k \le L - 1`, so the last column includes
+  incomplete subdomain rows:
 
   .. list-table::
      :header-rows: 1
@@ -1030,10 +1032,10 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   and residuals to round-off), with the SER controller and with the
   Ahrabi-Mavriplis controller, ILUB, dual CFL, primitive unknowns and turbulence
   scaling.
-* Euler manufactured solution (mixed :math:`5^3` box, ILU(0), 4 partitions):
-  with :math:`k = L = 1` the linear solves of the last steps hit the
+* Euler manufactured solution (mixed :math:`5^3` box, ILU(0)):
+  with :math:`k = L = 1` (3 and 6 partitions) the linear solves of the last steps hit the
   300-iteration limit (subdomain rows of the outermost level lack cells); with
-  complete subdomain rows the solve takes 9 steps (8 serial) with 6 to 21
+  complete subdomain rows (4 partitions) the solve takes 9 steps (8 serial) with 6 to 21
   GMRES iterations per step:
 
   .. list-table::

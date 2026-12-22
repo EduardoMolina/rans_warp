@@ -114,6 +114,17 @@ Survey for M7 (Warp 1.20.1):
 * ``warp.utils.array_inner(a, b, out=...)`` writes the partial sum to a device
   array without a host synchronization, so the partial inner products of all
   partitions are launched before any is read.
+* ``array_inner`` calls a native routine that runs in the *current* CUDA
+  context. Warp 1.20 makes the arrays' device current first; Warp 1.19 does
+  not, and an inner product of arrays on another GPU is then an illegal memory
+  access (CUDA error 700, reported later by an unrelated copy or allocation).
+  Always call :func:`rans_warp.linalg.reductions.inner_product`, which sets the
+  device. ``warp.sparse`` sets it itself in both versions. The other native
+  routines of ``warp.utils`` (``radix_sort_pairs``, ``runlength_encode``, ...),
+  which we do not use, need the same care in 1.19.
+* ``wp.launch`` does not check by default that its arrays are on the launch
+  device (``wp.config.launch_array_access_mode`` is ``RELAXED``). The
+  ``multigpu`` tests set ``STRICT``, which names the kernel and argument.
 * ``warp.sparse.bsr_mv`` multiplies every row of a matrix; the distributed
   product needs only the owned rows (the first rows of the local matrix), so a
   small row-range BSR product kernel is used instead of a second matrix
@@ -216,7 +227,9 @@ Euler solver (M3)
   ``dtype=wp.float64``. ``vec6d`` arrays are passed as they are, since their
   memory layout is the same.
 * **Vector updates**: :func:`warp.fem.linalg.array_axpy` (``y = alpha x + beta y``)
-  and :func:`warp.utils.array_inner` cover all FGMRES vector operations.
+  and :func:`warp.utils.array_inner` (through
+  :func:`rans_warp.linalg.reductions.inner_product`) cover all FGMRES vector
+  operations.
 * **Reductions**: ``wp.atomic_min`` works on ``float64``. The update limiter
   uses it to find the global relaxation factor in one kernel.
 * **Own FGMRES instead of** ``warp.optim.linear.gmres``: on the CPU device,

@@ -36,10 +36,10 @@ from __future__ import annotations
 import warp as wp
 import warp.sparse as wps
 from warp.optim.linear import LinearOperator
-from warp.utils import array_inner
 
 from rans_warp.linalg.graph import GraphRunner
 from rans_warp.linalg.precond.ilu import BlockILU0
+from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.types import vec6d
 
@@ -226,7 +226,7 @@ class BlockILUSmoother:
         tol2, div2 = wp.float64(self.tol**2), wp.float64(self.divergence**2)
         wp.launch(_start_kernel, dim=1, outputs=[state], device=dev)
         if check:
-            array_inner(v, v, out=norms[0:1])
+            inner_product(v, v, out=norms[0:1])
         # k = 0: x^0 = 0, so r^0 = v and x^1 = omega (LU)^{-1} v
         self.ilu.solve(v, d)
         wp.launch(_axpby_kernel, dim=n, inputs=[d, d, w, wp.float64(0.0)], outputs=[x], device=dev)
@@ -234,7 +234,7 @@ class BlockILUSmoother:
             wp.copy(r, v)
             wps.bsr_mv(self.A, x, r, alpha=-1.0, beta=1.0)  # r = v - A x
             if check:
-                array_inner(r, r, out=norms[1:2])
+                inner_product(r, r, out=norms[1:2])
                 wp.launch(_check_kernel, dim=1, inputs=[norms, tol2, div2], outputs=[state, self._diverged],
                           device=dev)
                 wp.launch(_save_kernel, dim=n, inputs=[state, x], outputs=[xprev], device=dev)

@@ -75,6 +75,11 @@ The development machine (macOS) runs Warp on the CPU only. GPU and multi-GPU
 tests run on a separate Linux GPU machine (AWS) with the same command; tests
 marked ``gpu``/``multigpu`` then execute instead of being skipped.
 
+CUDA reports an illegal memory access (error 700) late, and it breaks the
+device for the rest of the process: only the *first* failing test counts, and
+later "failed to allocate" errors are consequences. Rerun that test alone with
+``CUDA_LAUNCH_BLOCKING=1`` to see the call at fault.
+
 Most discretization and solver tests use the ``cpu_device`` fixture. Set
 ``RANS_WARP_TEST_DEVICE`` to run them on a GPU instead:
 
