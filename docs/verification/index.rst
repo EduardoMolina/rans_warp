@@ -958,6 +958,10 @@ Tests in ``tests/linalg/test_distributed.py``, with several partitions on one
 device (simulated ranks); the same tests marked ``multigpu`` place partitions
 on different GPUs.
 
+The ``multigpu`` tests pass on a node with four A10G GPUs (user run,
+2026-12-22): the partitioned Euler and RANS residuals, the Euler Jacobian with
+ILU(0) additive Schwarz and FGMRES, and an Euler PTC solve.
+
 * Partitions: every node is owned exactly once; RCB parts differ by at most a
   few nodes; nodes of level below the overlap see all their cells; local cells
   and boundary faces are global ones; send and receive lists name the same
