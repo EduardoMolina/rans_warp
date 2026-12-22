@@ -1091,4 +1091,61 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
 * ``rans-warp run`` with ``[parallel] partitions = 3`` on the laminar flat
   plate (line Gauss-Seidel): the same number of steps and the serial force
   coefficients to 1e-7; a partitioned run continues from a restart file.
+* **DPW-8 W1 Level 1 on 1, 2 and 4 A10G** (150,292 nodes, first 30 steps,
+  ``scripts/gpu_scaling.py``, one partition per GPU, ``schwarz_overlap`` = 1). Times
+  are the solver times without the first step:
 
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - GPUs
+       - Krylov vectors
+       - Time [s]
+       - Speedup
+       - Time per vector [s]
+     * - ``ilub`` (20 sweeps)
+       - 1
+       - 229
+       - 522.1
+       - 1.00
+       - 2.300
+     * -
+       - 2
+       - 365
+       - 504.0
+       - 1.04
+       - 1.392
+     * -
+       - 4
+       - 529
+       - 500.4
+       - 1.04
+       - 0.951
+     * - ``ilu0`` (one solve)
+       - 1
+       - 879
+       - 434.7
+       - 1.00
+       - 0.496
+     * -
+       - 2
+       - 483
+       - 213.6
+       - 2.04
+       - 0.445
+     * -
+       - 4
+       - 457
+       - 135.6
+       - 3.21
+       - 0.299
+
+  With ``ilub`` the extra Krylov vectors of the Schwarz preconditioner cancel the
+  time saved per vector. With one ILU(0) solve per vector, 4 GPUs are 3.7 times
+  faster than with ``ilub``. Its speedups are not parallel efficiency: the runs
+  take different nonlinear paths, and the one on 1 GPU needed almost twice the
+  vectors. A halo exchange takes 0.3 ms on 2 GPUs and 2 ms on 4, a small part of a
+  vector. After 30 steps the runs are still in the transient (residual 0.26 to
+  0.68 of the initial one), so the forces are not comparable yet, and the cost of
+  ``ilu0`` at large CFL numbers is not measured on this case.

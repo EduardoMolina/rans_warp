@@ -15,6 +15,12 @@ captures graphs. Speedups are relative to the first partition count:
     additive-Schwarz preconditioner needs on more partitions.
 ``per vector``
     ratio of the solver times per Krylov vector: how well the devices are used.
+    It mixes in the work done once per step (Jacobian, factorization), so it
+    depends on the number of vectors per step; the two ``fit`` columns separate
+    them (least squares over the steps without a rejected attempt).
+
+The runs may take different nonlinear paths: compare the Krylov vectors before
+reading ``speedup`` as parallel efficiency.
 
 Forces are judged only between runs that converged or reduced the residual by
 ``--judge-drop`` (W1 ends its 150 steps above its tolerance); otherwise they are
@@ -51,10 +57,30 @@ DEFAULT_CASE = ROOT / "cases" / "DPW8-W1" / "case.toml"
 # ----------------------------------------------------------------------------
 # one run (child process)
 # ----------------------------------------------------------------------------
+def cost_split(vectors, seconds) -> tuple[float, float] | tuple[None, None]:
+    """Least-squares split of the step times into seconds per step and per Krylov vector.
+
+    ``(None, None)`` if the steps do not determine it (fewer than three, or all
+    with the same number of vectors).
+    """
+    import numpy as np
+
+    if len(vectors) < 3 or len(set(vectors)) < 2:
+        return None, None
+    M = np.column_stack([np.ones(len(vectors)), vectors])
+    fixed, per_vector = np.linalg.lstsq(M, np.asarray(seconds, dtype=float), rcond=None)[0]
+    return float(fixed), float(per_vector)
+
+
 def summarize_steps(history) -> dict:
     """Steps, Krylov vectors (rejected attempts included) and times of a PTC history."""
     vectors = [sum(a.linear.iterations for a in h.attempts) if h.attempts else h.linear.iterations for h in history]
+    # rejected attempts add residual evaluations: fit the clean steps only
+    clean = [(n, h.seconds) for n, h in list(zip(vectors, history))[1:] if all(a.accepted for a in h.attempts)]
+    fixed, per_vector = cost_split([n for n, _ in clean], [t for _, t in clean])
     return {
+        "fixed_seconds_per_step": fixed,
+        "seconds_per_vector": per_vector,
         "steps": len(history),
         "rejected_steps": sum(h.relaxation == 0.0 for h in history),
         "krylov": sum(vectors),
@@ -208,7 +234,8 @@ def table(rows: list[dict]) -> str:
     a = [line(["partitions", "steps", "Krylov vectors", "residual drop", "CL", "CD", "CM", "max difference", "forces equal"]),
          line(["---"] * 9)]
     b = [line(["partitions", "solve [s]", "s/step", "ms/vector", "speedup", "efficiency", "speedup per vector",
-               "nodes/GPU + halo", "halo exchange [ms]", "memory [GB]"]), line(["---"] * 10)]
+               "fit: fixed s/step", "fit: s/vector", "nodes/GPU + halo", "halo exchange [ms]", "memory [GB]"]),
+         line(["---"] * 12)]
     for k, r in enumerate(rows):
         f = r["forces"] or {}
         a.append(line([r["partitions"], r["steps"], r["krylov"], f"{r['residual_drop']:.1e}",
@@ -217,7 +244,8 @@ def table(rows: list[dict]) -> str:
                        "—" if k == 0 or not f else verdict[r["forces_match"]]]))
         b.append(line([r["partitions"], f"{r['timed_seconds']:.1f}", f"{_per(r, 'timed_steps'):.3f}",
                        f"{1e3 * _per(r, 'timed_krylov'):.2f}", f"{r['speedup']:.2f}", f"{r['efficiency']:.0%}",
-                       f"{r['speedup_per_vector']:.2f}", f"{r['owned_max']} + {r['halo_max']}",
+                       f"{r['speedup_per_vector']:.2f}", num(r.get("fixed_seconds_per_step"), ".3f"),
+                       num(r.get("seconds_per_vector"), ".4f"), f"{r['owned_max']} + {r['halo_max']}",
                        num(r.get("halo_ms"), ".3f"), num(r.get("memory_gb"), ".1f")]))
     return "\n".join(a) + "\n\n" + "\n".join(b) + "\n"
 

@@ -100,6 +100,13 @@ def test_step_summary_counts_rejected_attempts(script):
     assert (s["krylov"], s["timed_krylov"], s["timed_seconds"], s["rejected_steps"]) == (16, 11, 2.0, 1)
 
 
+def test_cost_split(script):
+    n = [2, 5, 9, 30]
+    assert script.cost_split(n, [3.0 + 0.25 * k for k in n]) == pytest.approx((3.0, 0.25))
+    assert script.cost_split([4, 4, 4], [1.0, 1.0, 1.0]) == (None, None)
+    assert script.cost_split([1, 2], [1.0, 2.0]) == (None, None)
+
+
 def test_plate_on_partitions(script, tmp_path, capsys):
     write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 6)))
     (tmp_path / "small.toml").write_text(CASE)
