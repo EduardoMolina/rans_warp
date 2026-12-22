@@ -1377,3 +1377,12 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   no further progress is made. Whether this floor is round-off in the residual or a
   term that is not smooth is not known. The solver's default stays at 1.5e-8: other
   cases have not been compared.
+
+* **Level 2 with these settings** (4 GPUs) does not converge well. At steps 277 to 290 the CFL number is
+  292 and the residual falls by about 0.7 % per step. The assembled linear
+  solves converge in 27 vectors, so ILU(0) is not the limit; every JFNK solve stops
+  after about 50 vectors on the GMRES estimate with a true relative residual of 1.7
+  to 2.8, and the assembled retry is relaxed to about 0.25, which holds the CFL number.
+  The earlier run with ILUB, JFNK from the first step and the default
+  ``jfnk_epsilon`` reached 1.9e-9 in 150 steps on this grid. The step
+  1.5e-6 is therefore suspected, not yet confirmed.

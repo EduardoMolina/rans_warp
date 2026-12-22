@@ -47,7 +47,7 @@ def script():
 
 
 def _rows(text):
-    return [[c.strip() for c in ln.strip("|").split("|")] for ln in text.splitlines() if ln.startswith("| 1")]
+    return [[c.strip() for c in ln.strip("|").split("|")] for ln in text.splitlines() if ln.startswith("| s")]
 
 
 def test_a_step_lost_in_round_off_is_shown(script, tmp_path, capsys):
@@ -60,9 +60,13 @@ def test_a_step_lost_in_round_off_is_shown(script, tmp_path, capsys):
     for extra in ([], ["--partitions", "2"]):
         assert script.main([*argv, *extra]) == 0
         lost, *good = _rows(capsys.readouterr().out)
-        assert float(lost[2]) > 0.1 and lost[3] == "linear" and lost[4] == "assembled"
+        assert float(lost[3]) > 0.1 and lost[4] == "linear" and lost[5] == "assembled"
         for row in good:
-            assert float(row[2]) <= 1e-3 and row[3] == "accepted" and row[4] == "jfnk"
+            assert float(row[3]) <= 1e-3 and row[4] == "accepted" and row[5] == "jfnk"
+    assert script.main([*argv[:3], "--epsilons", "1e-8", "--norms", "state,scaled"]) == 0
+    assert [r[0] for r in _rows(capsys.readouterr().out)] == ["state", "scaled"]
+    with pytest.raises(SystemExit):
+        script.main([*argv, "--norms", "other"])
     assert restart.read_bytes() == before
     with pytest.raises(SystemExit):
         script.main([str(tmp_path / "case.toml"), "--restart", str(tmp_path / "none.h5")])

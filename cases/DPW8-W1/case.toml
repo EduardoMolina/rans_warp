@@ -10,11 +10,12 @@
 # Status (2026-12-21): 150 steps on an A10G drop the residual 4.2e-6 on L1 and 1.9e-9 on L2
 # (CL 0.4668 / 0.4726, CD 0.02107 / 0.02054), with preconditioner = "ilub".
 # Status (2026-12-22): with "ilu0" L1 gives the same forces on 1, 2 and 4 A10G (residual drop 3-4e-6 in
-# 150 steps, 3464 / 2397 / 1800 s). L1 was still converging when it reached the step limit; L2 with "ilu0" is untested.
+# 150 steps, 3464 / 2397 / 1800 s). L1 was still converging when it reached the step limit; L2 with "ilu0": see jfnk_epsilon below.
 # jfnk_below = 1e-3 is faster than JFNK from the first step: on 4 GPUs a drop of 1e-5 in 1234 s against
 # 1521 s, and 1.6e-8 after 300 steps (3333 s); raise max_iterations to 300 or more for a deep residual.
 # jfnk_epsilon = 1.5e-6 (instead of 1.5e-8): 1e-5 in 932 s, 1e-6 in 1223 s, 1e-8 in 1655 s (191 steps), then a
 # floor near 1.1e-9, so rel_tol = 1e-10 is not reached on L1.
+# On L2 the same settings crawl (4 GPUs, step 290: CFL 292, every JFNK solve fails, 25 % updates), cause open.
 # Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
 # Scaling on several GPUs:  python scripts/gpu_scaling.py [--steps 30]
 

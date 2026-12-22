@@ -200,6 +200,11 @@ class PTCSettings:
         Relative finite-difference step :math:`\\varepsilon` of the JFNK products,
         :math:`\\epsilon = \\varepsilon\\,(1 + \\|U\\|)/\\|v\\|` (default: the square root
         of the machine precision). Too small a step loses the product in round-off.
+    jfnk_norm : {"state", "scaled"}
+        Variables of the norms in :math:`\\epsilon`: ``"state"``, the solver's unknowns;
+        ``"scaled"``, the unknowns with the turbulence one divided by
+        ``turbulence_scale``, so that it does not set the step of the mean flow
+        (the same as ``"state"`` when ``turbulence_scale`` is 1). Experimental.
     turbulence_scale : float
         Scale :math:`C` of the turbulence unknown, :math:`\\tilde\\nu = C\\eta`;
         the turbulence residual counts :math:`1/C` times in every norm
@@ -267,6 +272,7 @@ class PTCSettings:
     jfnk: bool = True
     jfnk_below: float = 1.0e-3
     jfnk_epsilon: float = 2.0 ** -26  # sqrt of the machine precision
+    jfnk_norm: str = "state"
     turbulence_scale: float = 1.0
     controller: str = "ser"
     cfl_beta: float = 1.5
@@ -286,6 +292,8 @@ class PTCSettings:
             raise ValueError("turbulence_scale must be positive")
         if not 0.0 < self.jfnk_epsilon < 1.0:
             raise ValueError("jfnk_epsilon must be in (0, 1)")
+        if self.jfnk_norm not in ("state", "scaled"):
+            raise ValueError(f"jfnk_norm must be 'state' or 'scaled', got {self.jfnk_norm!r}")
         if self.line_search_residual not in ("steady", "unsteady"):
             raise ValueError(f"line_search_residual must be 'steady' or 'unsteady', got {self.line_search_residual!r}")
         if not 0.0 <= self.cfl_omega_keep <= 1.0:
@@ -941,7 +949,8 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
-                op = _jfnk_operator(disc, bk, U, R, dts, cfl, mask, Tm, scaling, irs, st.jfnk_epsilon)
+                op = _jfnk_operator(disc, bk, U, R, dts, cfl, mask, Tm, scaling, irs, st.jfnk_epsilon,
+                                    st.jfnk_norm)
                 bk.fill(dU, 0.0)
                 lin = bk.gmres(op, rhs, dU, M, st)
             else:
@@ -1152,19 +1161,23 @@ def _cubic_line_search(disc, bk, st: PTCSettings, U, dU, r: float, Ut, Rt, omega
 
 
 def _jfnk_operator(disc, bk, U, R, dts, cfl: float, mask=None, Tm=None, scaling: _Scaling | None = None,
-                   irs=None, epsilon: float = PTCSettings.jfnk_epsilon):
+                   irs=None, epsilon: float = PTCSettings.jfnk_epsilon, norm: str = "state"):
     """Matrix-free operator :math:`v \\mapsto V/(\\sigma\\Delta t)\\,M v + (R(U + \\epsilon v) - R(U))/\\epsilon`,
-    or :math:`D^{-1}(\\ldots)(Dv)` with a turbulence scaling."""
+    or :math:`D^{-1}(\\ldots)(Dv)` with a turbulence scaling. ``norm = "scaled"`` takes the
+    norms in :math:`\\epsilon` of :math:`D^{-1}U` and :math:`v` instead of :math:`U` and :math:`Dv`."""
     Up = bk.empty_like(U)
     Rp = bk.empty_like(U)
     Jv = bk.empty_like(U)
     xs = bk.empty_like(U) if scaling is not None and scaling.active else None
-    unorm = bk.norm(U)
+    scaled = norm == "scaled" and xs is not None
+    unorm = scaling.norm(U) if scaled else bk.norm(U)
 
     def matvec(x, y, z, alpha, beta):
+        xn = bk.norm(x) if scaled else None
         if xs is not None:
             x = scaling.apply(x, scaling.d, xs)
-        xn = bk.norm(x)
+        if not scaled:
+            xn = bk.norm(x)
         if xn == 0.0:
             bk.fill(Jv, 0.0)
         else:

@@ -342,6 +342,10 @@ Sections
         - 1.49e-8
         - Relative finite-difference step of the JFNK products.
           ``scripts/jfnk_step_check.py`` tests values on a restart file.
+      * - ``jfnk_norm``
+        - ``"state"``
+        - ``"scaled"`` measures that step in the unknowns scaled by
+          ``turbulence_scale``. Experimental.
       * - ``controller``
         - ``"ser"``
         - ``"ahrabi"``: the PTC controller of Ahrabi and Mavriplis (2020),

@@ -14,7 +14,7 @@ steps do, the residual is not smooth over the step. The run's files are only rea
 Usage::
 
     python scripts/jfnk_step_check.py cases/DPW8-W1/case.toml \\
-        --restart results/gpu_scaling/case_hybrid/p4/L1_Helden_restart.h5 --partitions 4 --cfl 985
+        --restart results/gpu_scaling/case_hybrid/p4/L1_Helden_restart.h5 --partitions 4 --cfl 985 --norms state,scaled
 """
 
 from __future__ import annotations
@@ -37,15 +37,15 @@ from rans_warp.solver.ptc import solve_ptc
 EPSILONS = "1.5e-9,1.5e-8,1.5e-7,1.5e-6,1.5e-5"
 
 
-def check(disc, case, restart, epsilons, cfl=None):
-    """One step per value; yields ``(epsilon, PTCStep, seconds)``."""
-    for e in epsilons:
+def check(disc, case, restart, epsilons, cfl=None, norms=None):
+    """One step per value; yields ``(norm, epsilon, PTCStep, seconds)``."""
+    for norm, e in ((n, e) for n in norms or [case.solver.jfnk_norm] for e in epsilons):
         U0, start, _ = load_restart(restart, disc, case.flow.equations, cfl)
-        st = replace(case.solver, jfnk=True, jfnk_below=math.inf, jfnk_epsilon=e, max_iterations=1,
+        st = replace(case.solver, jfnk=True, jfnk_below=math.inf, jfnk_epsilon=e, jfnk_norm=norm, max_iterations=1,
                      rel_tol=0.0, abs_tol=0.0, verbose=False)
         t0 = time.perf_counter()
         res = solve_ptc(disc, U0, st, restart=start)
-        yield e, res.history[0], time.perf_counter() - t0
+        yield norm, e, res.history[0], time.perf_counter() - t0
 
 
 def main(argv=None) -> int:
@@ -54,6 +54,7 @@ def main(argv=None) -> int:
     ap.add_argument("--restart", type=Path, required=True, help="restart file of a run of this case and mesh")
     ap.add_argument("--cfl", type=float, default=None, help="CFL number of the step (default: the saved one)")
     ap.add_argument("--epsilons", default=EPSILONS, help=f"comma-separated values (default {EPSILONS})")
+    ap.add_argument("--norms", default=None, help="comma-separated values of jfnk_norm (state, scaled; default: the case's)")
     ap.add_argument("--partitions", type=int, default=None, help="default: the case's")
     ap.add_argument("--mesh", type=Path, default=None, help="another grid of the case")
     ap.add_argument("--device", default=None)
@@ -64,6 +65,9 @@ def main(argv=None) -> int:
         ap.error("--epsilons must be numbers separated by commas")
     if not all(e > 0.0 for e in epsilons):
         ap.error("--epsilons must be positive")
+    norms = args.norms.split(",") if args.norms else None
+    if norms and not set(norms) <= {"state", "scaled"}:
+        ap.error("--norms must be state, scaled or both")
     if not args.restart.is_file():
         ap.error(f"no restart file {args.restart}")
     initialize()
@@ -84,12 +88,12 @@ def main(argv=None) -> int:
         return 2
     print(f"{args.restart}: step {start.iteration}, CFL {start.cfl:.4g}, linear_tol {case.solver.linear_tol:g}, "
           f"linear_maxiter {case.solver.linear_maxiter}\n")
-    print("| jfnk_epsilon | vectors | true linear residual | JFNK attempt | step taken with | relaxation | seconds |")
-    print("|" + " --- |" * 7)
-    for e, h, seconds in check(disc, case, args.restart, epsilons, args.cfl):
+    print("| jfnk_norm | jfnk_epsilon | vectors | true linear residual | JFNK attempt | step taken with | relaxation | seconds |")
+    print("|" + " --- |" * 8)
+    for norm, e, h, seconds in check(disc, case, args.restart, epsilons, args.cfl, norms):
         a = h.attempts[0]
         taken = h.operator if h.attempts[-1].accepted else "none (rejected)"
-        print(f"| {e:.2g} | {a.linear.iterations} | {a.linear_relative:.2e} | {a.reason or 'accepted'} | {taken} | "
+        print(f"| {norm} | {e:.2g} | {a.linear.iterations} | {a.linear_relative:.2e} | {a.reason or 'accepted'} | {taken} | "
               f"{h.relaxation:.3f} | {seconds:.0f} |", flush=True)
     return 0
 
