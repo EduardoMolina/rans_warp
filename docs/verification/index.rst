@@ -1385,4 +1385,81 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   to 2.8, and the assembled retry is relaxed to about 0.25, which holds the CFL number.
   The earlier run with ILUB, JFNK from the first step and the default
   ``jfnk_epsilon`` reached 1.9e-9 in 150 steps on this grid. The step
-  1.5e-6 is therefore suspected, not yet confirmed.
+  1.5e-6 was the cause: one step repeated from the last state (step 300, CFL 292,
+  tolerance 1e-3) gives
+
+  .. list-table::
+     :header-rows: 1
+
+     * - ``jfnk_norm``
+       - ``jfnk_epsilon``
+       - Vectors
+       - True linear residual
+       - Step taken with
+       - Relaxation
+     * - ``state``
+       - 1.5e-9
+       - 69
+       - 0.581
+       - assembled Jacobian
+       - 0.258
+     * - ``state``
+       - 1.5e-8
+       - 61
+       - 0.0549
+       - JFNK
+       - 1
+     * - ``state``
+       - 1.5e-7
+       - 61
+       - 0.108
+       - JFNK
+       - 1
+     * - ``state``
+       - 1.5e-6
+       - 51
+       - 2.88
+       - assembled Jacobian
+       - 0.258
+     * - ``state``
+       - 1.5e-5
+       - 100
+       - 1.67
+       - assembled Jacobian
+       - 0.258
+     * - ``scaled``
+       - 1.5e-9
+       - 45
+       - 2.29
+       - assembled Jacobian
+       - 0.258
+     * - ``scaled``
+       - 1.5e-8
+       - 69
+       - 0.0678
+       - JFNK
+       - 1
+     * - ``scaled``
+       - 1.5e-7
+       - 64
+       - 6.1e-3
+       - JFNK
+       - 1
+     * - ``scaled``
+       - 1.5e-6
+       - 53
+       - 9.5e-4
+       - JFNK
+       - 1
+     * - ``scaled``
+       - 1.5e-5
+       - 45
+       - 2.65
+       - assembled Jacobian
+       - 0.258
+
+  With the norms of the state no value meets the tolerance, and the value that suits
+  the late Level 1 state fails here. With the norms of the scaled unknowns, where the
+  turbulence unknown does not set the step of the mean flow, 1.5e-8 to 1.5e-6 all give
+  a full Newton step and 1.5e-6 meets the tolerance. ``jfnk_norm = "scaled"`` is to be
+  checked on the Level 1 state and in full runs before it becomes the default.
