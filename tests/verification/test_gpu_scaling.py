@@ -122,6 +122,25 @@ def test_plate_on_partitions(script, tmp_path, capsys):
     assert "converged" in (out / "small" / "p2" / "log.txt").read_text()
 
 
+def test_resume_continues_the_run(script, tmp_path, capsys):
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 6)))
+    (tmp_path / "small.toml").write_text(CASE)
+    argv = [str(tmp_path / "small.toml"), "--devices", "cpu", "--partitions", "2", "--out", str(tmp_path / "r")]
+    assert script.main([*argv, "--resume"]) == 1  # nothing to continue yet
+    assert "needs the restart file" in capsys.readouterr().out
+    run = tmp_path / "r" / "small" / "p2"
+    assert script.main([*argv, "--steps", "4"]) == 0
+    first = json.loads((run / "run.json").read_text())
+    assert not first["converged"] and first["steps"] == 4 and first["first_step"] == 0
+    assert script.main([*argv, "--resume"]) == 0
+    second = json.loads((run / "run.json").read_text())
+    assert second["converged"] and second["first_step"] == 4
+    assert second["residual_drop"] < 1e-8 < first["residual_drop"]  # relative to the first run's start
+    lines = next(run.glob("*_history.csv")).read_text().splitlines()
+    assert len(lines) == 2 + 4 + second["steps"]  # header, initial state, both runs
+    assert (run / "log.txt").read_text().count("partitions (rcb)") == 2
+
+
 def test_default_case_and_output_names(script, tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(script, "run_one", lambda a: seen.update(case=a.case, out=a.out) or 0)

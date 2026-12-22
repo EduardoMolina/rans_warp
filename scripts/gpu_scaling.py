@@ -24,13 +24,15 @@ reading ``speedup`` as parallel efficiency.
 
 Forces are judged only between runs that converged or reduced the residual by
 ``--judge-drop`` (W1 ends its 150 steps above its tolerance); otherwise they are
-listed only. ``--steps`` stops early, to time larger grids.
+listed only. ``--steps`` stops early, to time larger grids; ``--resume`` continues
+finished runs from their restart files.
 
 Usage::
 
     python scripts/gpu_scaling.py --steps 30             # W1 Level 1 on 1, 2, 4 GPUs, timing only
     python scripts/gpu_scaling.py                        # all its steps: forces and timing
     python scripts/gpu_scaling.py --mesh cases/DPW8-W1/L2.cgns --steps 30
+    python scripts/gpu_scaling.py --partitions 4 --resume  # further steps of the 4-GPU run
     python scripts/gpu_scaling.py --schwarz-overlap 0    # block Jacobi over the partitions
     python scripts/gpu_scaling.py cases/onera_m6/turb_hexa.toml   # small, converges fully
 
@@ -119,7 +121,7 @@ def run_one(args) -> int:
 
     import warp as wp
 
-    from rans_warp.config.case import load_case
+    from rans_warp.config.case import RestartConfig, load_case
     from rans_warp.runtime import initialize
     from rans_warp.solver.driver import run_case
 
@@ -142,6 +144,12 @@ def run_one(args) -> int:
         mesh=replace(case.mesh, file=args.mesh) if args.mesh else case.mesh,
         output=replace(case.output, directory=out, force_interval=0, restart_interval=0),
         parallel=replace(case.parallel, partitions=p, devices=names, method=args.method or case.parallel.method))
+    if args.resume:
+        file = case.output.restart_file
+        if not file.is_file():
+            print(f"error: --resume needs the restart file of an earlier run, {file}")
+            return 2
+        case = replace(case, restart=RestartConfig(file))
     res = run_case(case)
 
     devs = [wp.get_device(n) for n in names]
@@ -150,6 +158,7 @@ def run_one(args) -> int:
         "devices": names,
         "device_names": [d.name for d in devs],
         "warp": wp.config.version,
+        "first_step": res.solution.first_iteration,
         "nodes": res.mesh.n_nodes,
         "converged": bool(res.solution.converged),
         "residual_drop": res.solution.residual / res.solution.initial_residual,
@@ -253,13 +262,13 @@ def table(rows: list[dict]) -> str:
 # ----------------------------------------------------------------------------
 # driver
 # ----------------------------------------------------------------------------
-def _spawn(p: int, argv: list[str], out: Path) -> int:
+def _spawn(p: int, argv: list[str], out: Path, resume: bool = False) -> int:
     """Run one partition count in a child process; copy its output to a log file."""
     d = out / f"p{p}"
     d.mkdir(parents=True, exist_ok=True)
     (d / "run.json").unlink(missing_ok=True)  # never report an earlier run
     cmd = [sys.executable, "-u", str(Path(__file__).resolve()), *argv, "--worker", str(p)]
-    with open(d / "log.txt", "w") as log, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    with open(d / "log.txt", "a" if resume else "w") as log, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                            text=True, errors="replace") as proc:
         for text in proc.stdout:
             sys.stdout.write(text)
@@ -278,6 +287,9 @@ def main(argv=None) -> int:
                                       "N partitions use the first N, or share them if there are fewer")
     ap.add_argument("--mesh", type=lambda s: Path(s).resolve(), help="grid file to use instead of the case's")
     ap.add_argument("--steps", type=int, default=0, help="limit the nonlinear steps (default: those of the case)")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue every run from its restart file, for the case's (or --steps) further steps; "
+                         "the table covers the new steps, the history file all of them")
     ap.add_argument("--schwarz-overlap", type=int, help="overlap levels of the preconditioner (default: the case's)")
     ap.add_argument("--method", choices=("rcb", "metis"), help="node partitioner (default: the case's)")
     ap.add_argument("--force-tol", type=float, default=1e-4, help="relative force difference accepted as equal")
@@ -309,7 +321,7 @@ def main(argv=None) -> int:
     runs, failed, rows = [], [], []
     for p in counts:
         print(f"\n=== {p} partition{'s' if p > 1 else ''} ===", flush=True)
-        code = _spawn(p, argv, args.out)
+        code = _spawn(p, argv, args.out, args.resume)
         if code or not (args.out / f"p{p}" / "run.json").is_file():
             failed.append(p)
             print(f"run failed (exit code {code}), see {args.out / f'p{p}' / 'log.txt'}", flush=True)

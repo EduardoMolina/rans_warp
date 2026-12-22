@@ -10,7 +10,7 @@
 # Status (2026-12-21): 150 steps on an A10G drop the residual 4.2e-6 on L1 and 1.9e-9 on L2
 # (CL 0.4668 / 0.4726, CD 0.02107 / 0.02054), with preconditioner = "ilub".
 # Status (2026-12-22): with "ilu0" L1 gives the same forces on 1, 2 and 4 A10G (residual drop 3-4e-6 in
-# 150 steps, 3464 / 2397 / 1800 s). L1 still stalls above the tolerance; L2 with "ilu0" is untested.
+# 150 steps, 3464 / 2397 / 1800 s). L1 was still converging when it reached the step limit; L2 with "ilu0" is untested.
 # Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
 # Scaling on several GPUs:  python scripts/gpu_scaling.py [--steps 30]
 

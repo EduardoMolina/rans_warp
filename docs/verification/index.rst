@@ -1203,12 +1203,12 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   2.0, and the vectors take about four fifths of the time. Combining these fits
   with the 30-step ``ilub`` runs gives an estimate, not a profile, of the cost of
   a vector: about 30 % for the ILU(0) solve, the rest for the JFNK residual
-  evaluation and the orthogonalization. No run met the tolerance: the stall on
-  Level 1 does not depend on the partitions or on the preconditioner.
+  evaluation and the orthogonalization. No run met the tolerance in
+  150 steps; the residual was still falling at the last one.
 * **JFNK or the assembled Jacobian** (same case, ``ilu0``, 4 GPUs, 150 steps).
   The assembled products halve the time per Krylov vector and need fewer
-  vectors, but the run stalls at a residual 56 times larger, and its
-  :math:`C_L` is 6.5e-4 (relative) off:
+  vectors, but the run takes more steps: after 150 the residual is 56 times larger
+  and :math:`C_L` differs by 6.5e-4 (relative):
 
   .. list-table::
      :header-rows: 1
@@ -1235,5 +1235,49 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
        - 600.6
        - 0.058
 
-  Starting with the assembled Jacobian and switching to JFNK at a residual drop of
-  1e-3 (``jfnk_below = 1e-3``, the default setting) is to be measured.
+  Steps and seconds to each residual drop, with a third run that switches from the
+  assembled Jacobian to JFNK at a drop of 1e-3 (``jfnk_below = 1e-3``, the default
+  setting):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Operator
+       - 1e-1
+       - 1e-2
+       - 1e-3
+       - 1e-4
+       - 1e-5
+       - After 150 steps
+       - Rejected steps
+     * - JFNK
+       - 33 / 185
+       - 58 / 478
+       - 75 / 794
+       - 94 / 1071
+       - 129 / 1521
+       - 3.2e-6 (1800 s)
+       - 21
+     * - Assembled, then JFNK
+       - 40 / 126
+       - 83 / 296
+       - 116 / 455
+       - 134 / 713
+       - —
+       - 3.4e-5 (917 s)
+       - 9
+     * - Assembled
+       - 40 / 126
+       - 83 / 296
+       - 116 / 456
+       - —
+       - —
+       - 1.7e-4 (601 s)
+       - 2
+
+  JFNK needs fewer steps and more time: the switched run is 1.5 to 1.75 times faster
+  to the drops both reached. In every run the smallest residual is that of the last
+  or last but one step, so the runs were cut off by the step limit, not stalled. In
+  the JFNK run 49 JFNK linear solves were not accepted (up to 100 vectors each);
+  in 21 of these steps the assembled retry also failed, in the line search, and the
+  controller cut the CFL number (292 at the last step).
