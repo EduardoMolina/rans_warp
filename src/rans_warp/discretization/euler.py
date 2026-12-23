@@ -296,6 +296,64 @@ def _state_gradient(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), 
 
 
 @wp.func
+def _interp_scalar(v: wp.array(dtype=wp.float64), conn: wp.array2d(dtype=wp.int32), e: int,
+                   N: wp.array2d(dtype=wp.float64), q: int) -> wp.float64:
+    s = wp.float64(0.0)
+    for a in range(conn.shape[1]):
+        s += N[q, a] * v[conn[e, a]]
+    return s
+
+
+@wp.func
+def _inverse6(A: mat66d) -> mat66d:
+    return inverse_qr(A)
+
+
+@wp.func_grad(_inverse6)
+def _inverse6_adjoint(A: mat66d, adj_ret: mat66d):
+    """:math:`\\bar A = -A^{-T}\\bar B A^{-T}` for :math:`B = A^{-1}` (Warp's QR is not differentiated correctly)."""
+    T = wp.transpose(inverse_qr(A))
+    wp.adjoint[A] += -(T * adj_ret * T)
+
+
+@wp.func
+def _abs_jacobian_sum(U: vec6d, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64), eps: wp.float64) -> mat66d:
+    """:math:`\\sum_k |A_{\\nabla\\phi_k}(U)|` over the nodes of a cell, gradients at its center."""
+    s = mat66d()
+    for k in range(dNc.shape[1]):
+        s += abs_jacobian(U, _grad_n(jinv_t, dNc, 0, k), eps)
+    return s
+
+
+@wp.func
+def _wave_sums(u: wp.vec3d, c: wp.float64, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64)) -> wp.vec2d:
+    """:math:`\\sum_k (|\\mathbf u\\cdot\\nabla\\phi_k| + c|\\nabla\\phi_k|)` and :math:`\\sum_k |\\nabla\\phi_k|^2`."""
+    s = wp.vec2d()
+    for k in range(dNc.shape[1]):
+        g = _grad_n(jinv_t, dNc, 0, k)
+        s += wp.vec2d(wp.abs(wp.dot(u, g)) + c * wp.length(g), wp.dot(g, g))
+    return s
+
+
+@wp.func
+def _max_gradient(jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64)) -> wp.float64:
+    """:math:`\\max_k |\\nabla\\phi_k|` at the cell center (only compared with, never differentiated)."""
+    s = wp.float64(0.0)
+    for k in range(dNc.shape[1]):
+        s = wp.max(s, wp.length(_grad_n(jinv_t, dNc, 0, k)))
+    return s
+
+
+@wp.func
+def _directional_sum(d: wp.vec3d, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64)) -> wp.float64:
+    """:math:`\\sum_k |\\mathbf d\\cdot\\nabla\\phi_k|` at the cell center."""
+    s = wp.float64(0.0)
+    for k in range(dNc.shape[1]):
+        s += wp.abs(wp.dot(d, _grad_n(jinv_t, dNc, 0, k)))
+    return s
+
+
+@wp.func
 def _strong_residual(Uh: vec6d, gx: vec6d, gy: vec6d, gz: vec6d, S: vec6d) -> vec6d:
     return (flux_jacobian(Uh, wp.vec3d(1.0, 0.0, 0.0)) * gx + flux_jacobian(Uh, wp.vec3d(0.0, 1.0, 0.0)) * gy
             + flux_jacobian(Uh, wp.vec3d(0.0, 0.0, 1.0)) * gz - S)
@@ -429,7 +487,7 @@ def _dp_du_dir(U: vec6d, g: vec6d) -> vec6d:
 def _enthalpy_grad(U: vec6d, g: vec6d) -> vec6d:
     """Derivative of :math:`(\\rho, \\rho\\mathbf u, \\rho h_t, \\rho\\tilde\\nu)` along ``g = dU``."""
     out = g
-    out[4] = g[4] + wp.dot(_dp_du(U), g)
+    out[4] += wp.dot(_dp_du(U), g)
     return out
 
 
@@ -439,7 +497,7 @@ def _enthalpy_matrix(U: vec6d) -> mat66d:
     T = wp.identity(n=6, dtype=wp.float64)
     d = _dp_du(U)
     for c in range(6):
-        T[4, c] = T[4, c] + d[c]
+        T[4, c] += d[c]
     return T
 
 
@@ -471,7 +529,6 @@ def _coefficients_kernel(
     dt: wp.array(dtype=wp.float64),
 ):
     e = wp.tid()
-    nv = conn.shape[1]
     J = cell_jacobian(coords, conn, e, dNc, 0)
     jinv_t = wp.transpose(wp.inverse(J))
     Xc = _interp_state(U, conn, e, Nc, 0)
@@ -503,9 +560,7 @@ def _coefficients_kernel(
         nu_sa = nu_v
         if vp.turb != 0:
             nu_sa = wp.max(vp.c_mu / SIGMA * (mu + Uc[5] * sa_fn(Uc[5] / mu)) / rho, wp.float64(0.0))
-            dc = wp.float64(0.0)
-            for k in range(nv):
-                dc += Nc[0, k] * wd[conn[e, k]]
+            dc = _interp_scalar(wd, conn, e, Nc, 0)
             G = mat36d()
             for m in range(6):
                 G[0, m] = gx[m]
@@ -516,21 +571,18 @@ def _coefficients_kernel(
             # RC: f_r1 without the r~ term (no recovered strain-rate gradient here)
             src = wp.abs(sa_source_tangent(Uc, G, wp.max(dc, wp.float64(1.0e-30)), mu, e5, mat36d(), wp.float64(0.0),
                                            vp.c_mu, vp.ft2, vp.rc, wp.mat33d(), wp.mat33d(), wp.mat33d())[1])
-    tinv = mat66d()
-    s_dt = wp.float64(0.0)
-    s_v = wp.float64(0.0)
-    for k in range(nv):
-        g = _grad_n(jinv_t, dNc, 0, k)
-        if supg != 0:
-            tinv += abs_jacobian(Uc, g, eps)
-        s_dt += wp.abs(wp.dot(u, g)) + c * wp.length(g)
-        s_v += wp.dot(g, g)
-    s_dt += wp.max(nu_v, nu_sa) * s_v
+    # The sums over the nodes are used nonlinearly below, so they are formed in functions: reverse mode does not
+    # restore values accumulated in a loop of the kernel itself (developer guide, Warp usage).
+    sums = _wave_sums(u, c, jinv_t, dNc)
+    s_v = sums[1]
+    s_dt = sums[0] + wp.max(nu_v, nu_sa) * s_v
     if supg != 0:
+        tinv = _abs_jacobian_sum(Uc, jinv_t, dNc, eps)
         for m in range(5):
-            tinv[m, m] = tinv[m, m] + nu_v * s_v
-        tinv[5, 5] = tinv[5, 5] + nu_sa * s_v + src
-        tau[e] = inverse_qr(tinv)
+            tinv[m, m] += nu_v * s_v
+        tinv[5, 5] += nu_sa * s_v
+        tinv[5, 5] += src
+        tau[e] = _inverse6(tinv)
     else:
         tau[e] = mat66d()
     dt[e] = wp.float64(1.0) / s_dt
@@ -556,15 +608,8 @@ def _coefficients_kernel(
         h2 = wp.float64(0.0)  # h / 2
         # direction of the density gradient, unless it changes the density by less than 1e-8 across the cell
         # (round-off of a uniform density, e.g. an impulsive start: a random direction would give a huge h)
-        gmax = wp.float64(0.0)
-        for k in range(nv):
-            gmax = wp.max(gmax, wp.length(_grad_n(jinv_t, dNc, 0, k)))
-        if lg > wp.float64(1.0e-8) * rho * gmax:
-            jdir = grho / lg
-            sj = wp.float64(0.0)
-            for k in range(nv):
-                sj += wp.abs(wp.dot(jdir, _grad_n(jinv_t, dNc, 0, k)))
-            h2 = wp.float64(1.0) / sj
+        if lg > wp.float64(1.0e-8) * rho * _max_gradient(jinv_t, dNc):
+            h2 = wp.float64(1.0) / _directional_sum(grho / lg, jinv_t, dNc)
         # off when the scaled state varies by less than 1e-10 across the cell (round-off)
         d = h2 * wp.sqrt(g2)  # scaled variation of the state across the cell
         if d > wp.float64(1.0e-10):
@@ -839,6 +884,8 @@ class EulerDiscretization:
     cgns_bc_kinds: dict[str, BCKind] = CGNS_BC_KINDS
     #: Whether the discretization has viscous terms (no-slip walls allowed).
     viscous: bool = False
+    # work arrays carry gradients while rans_warp.discretization.linearization records a tape
+    _record_gradients: bool = False
 
     def _viscous_coefficient_args(self) -> list:
         """Kernel arguments of the viscous part of tau and of the time-step scale.
@@ -1017,17 +1064,18 @@ class EulerDiscretization:
         st = self.settings
         sc = st.sc_coefficient if st.shock_capturing else 0.0
         beta = 0 if st.sc_beta is None else st.sc_beta
+        rg = self._record_gradients
         tau, nu, dt = {}, {}, {}
         extra = self._strong_source_terms(U)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, st.degree, self.device)
             ne = conn.shape[0]
-            tau[ct] = wp.empty(ne, dtype=mat66d, device=self.device)
-            nu[ct] = wp.empty(ne, dtype=wp.float64, device=self.device)
-            dt[ct] = wp.empty(ne, dtype=wp.float64, device=self.device)
+            tau[ct] = wp.empty(ne, dtype=mat66d, device=self.device, requires_grad=rg)
+            nu[ct] = wp.empty(ne, dtype=wp.float64, device=self.device, requires_grad=rg)
+            dt[ct] = wp.empty(ne, dtype=wp.float64, device=self.device, requires_grad=rg)
             Sc = self._source_c[ct]
             if extra is not None:
-                Sc = wp.empty_like(Sc)
+                Sc = wp.empty_like(Sc, requires_grad=rg)
                 wp.launch(_add_kernel, dim=ne, inputs=[self._source_c[ct], extra[0][ct]], outputs=[Sc],
                           device=self.device)
             wp.launch(
@@ -1060,7 +1108,8 @@ class EulerDiscretization:
             ``vec6d`` residual per node.
         """
         coeffs = coeffs or self.coefficients(U)
-        R = out if out is not None else wp.empty(self.mesh.n_nodes, dtype=vec6d, device=self.device)
+        R = out if out is not None else wp.empty(self.mesh.n_nodes, dtype=vec6d, device=self.device,
+                                                 requires_grad=self._record_gradients)
         R.zero_()
         deg = self.settings.degree
         for ct, conn in self.dmesh.cells.items():

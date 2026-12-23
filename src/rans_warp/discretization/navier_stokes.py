@@ -103,7 +103,7 @@ def _gradient(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), e: int
         Ub = U[conn[e, b]]
         for j in range(3):
             for c in range(6):
-                G[j, c] = G[j, c] + g[j] * Ub[c]
+                G[j, c] += g[j] * Ub[c]
     return G
 
 
@@ -168,7 +168,7 @@ def _viscous_residual_kernel(
         ga = _grad_n(jinv_t, dN, q, a)
         w = weights[q] * wp.determinant(J)
         for c in range(6):
-            acc[c] = acc[c] + w * (ga[0] * Fv[0, c] + ga[1] * Fv[1, c] + ga[2] * Fv[2, c])
+            acc[c] += w * (ga[0] * Fv[0, c] + ga[1] * Fv[1, c] + ga[2] * Fv[2, c])
     wp.atomic_add(R, conn[e, a], acc)
 
 
@@ -220,6 +220,35 @@ def _center_flux(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), e: 
                         _cons_gradient(_gradient(U, conn, e, jinv_t, dNc, 0), state_jacobian(Xc, vs)), vp)
 
 
+@wp.func
+def _cell_volume(coords: wp.array(dtype=wp.vec3d), conn: wp.array2d(dtype=wp.int32), e: int,
+                 weights: wp.array(dtype=wp.float64), dN: wp.array3d(dtype=wp.float64)) -> wp.float64:
+    v = wp.float64(0.0)
+    for q in range(weights.shape[0]):
+        v += weights[q] * wp.determinant(cell_jacobian(coords, conn, e, dN, q))
+    return v
+
+
+@wp.func
+def _cell_center(coords: wp.array(dtype=wp.vec3d), conn: wp.array2d(dtype=wp.int32), e: int,
+                 Nc: wp.array2d(dtype=wp.float64)) -> wp.vec3d:
+    x = wp.vec3d()
+    for b in range(conn.shape[1]):
+        x += Nc[0, b] * coords[conn[e, b]]
+    return x
+
+
+@wp.func
+def _first_adjacent(offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                    conn: wp.array2d(dtype=wp.int32), e: int, a: int, i: int) -> int:
+    """1 if no node of cell ``e`` before local node ``a`` is adjacent to node ``i``, else 0."""
+    first = int(1)
+    for a2 in range(a):
+        if find_block(offsets, columns, conn[e, a2], i) >= 0:
+            first = 0
+    return first
+
+
 @wp.kernel
 def _patch_fit_kernel(
     coords: wp.array(dtype=wp.vec3d),
@@ -246,23 +275,14 @@ def _patch_fit_kernel(
     each once.
     """
     e = wp.tid()
-    nv = conn.shape[1]
-    vol = wp.float64(0.0)
-    for q in range(weights.shape[0]):
-        vol += weights[q] * wp.determinant(cell_jacobian(coords, conn, e, dN, q))
-    J = cell_jacobian(coords, conn, e, dNc, 0)
-    jinv_t = wp.transpose(wp.inverse(J))
-    Fv = wp.float64(-1.0) * mat36d()
-    computed = int(0)
-    xc = wp.vec3d()
-    for b in range(nv):
-        xc += Nc[0, b] * coords[conn[e, b]]
-    for a in range(nv):
+    # values used inside the loops come from functions (reverse mode, see the developer guide)
+    vol = _cell_volume(coords, conn, e, weights, dN)
+    xc = _cell_center(coords, conn, e, Nc)
+    jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dNc, 0)))
+    Fv = _center_flux(U, conn, e, jinv_t, Nc, dNc, vs, vp)
+    for a in range(conn.shape[1]):
         j = conn[e, a]
         if boundary[j] == 0:  # interior node: one ring
-            if computed == 0:
-                Fv = _center_flux(U, conn, e, jinv_t, Nc, dNc, vs, vp)
-                computed = 1
             d = xc - coords[j]
             p = wp.vec4d(wp.float64(1.0), d[0], d[1], d[2])
             wp.atomic_add(M, j, vol * wp.outer(p, p))
@@ -270,23 +290,14 @@ def _patch_fit_kernel(
                 wp.atomic_add(B, j, k, (vol * p[k]) * Fv)
         for blk in range(offsets[j], offsets[j + 1]):
             i = columns[blk]
-            if boundary[i] == 0:
-                continue
-            # count the cell once per boundary node: only through its first node adjacent to i
-            first = int(1)
-            for a2 in range(a):
-                if find_block(offsets, columns, conn[e, a2], i) >= 0:
-                    first = 0
-            if first == 0:
-                continue
-            if computed == 0:
-                Fv = _center_flux(U, conn, e, jinv_t, Nc, dNc, vs, vp)
-                computed = 1
-            d = xc - coords[i]
-            p = wp.vec4d(wp.float64(1.0), d[0], d[1], d[2])
-            wp.atomic_add(M, i, vol * wp.outer(p, p))
-            for k in range(4):
-                wp.atomic_add(B, i, k, (vol * p[k]) * Fv)
+            if boundary[i] != 0:
+                # count the cell once per boundary node: only through its first node adjacent to i
+                if _first_adjacent(offsets, columns, conn, e, a, i) != 0:
+                    d2 = xc - coords[i]
+                    p2 = wp.vec4d(wp.float64(1.0), d2[0], d2[1], d2[2])
+                    wp.atomic_add(M, i, vol * wp.outer(p2, p2))
+                    for k in range(4):
+                        wp.atomic_add(B, i, k, (vol * p2[k]) * Fv)
 
 
 @wp.kernel
@@ -316,7 +327,7 @@ def _flux_divergence(Fp: wp.array(dtype=mat36d), conn: wp.array2d(dtype=wp.int32
         g = _grad_n(jinv_t, dN, q, b)
         F = Fp[conn[e, b]]
         for c in range(6):
-            d[c] = d[c] + g[0] * F[0, c] + g[1] * F[1, c] + g[2] * F[2, c]
+            d[c] += g[0] * F[0, c] + g[1] * F[1, c] + g[2] * F[2, c]
     return d
 
 
@@ -361,7 +372,7 @@ def _face_gradient(U: wp.array(dtype=vec6d), own: wp.array2d(dtype=wp.int32), fG
             Ub = U[nb]
             for j in range(3):
                 for c in range(6):
-                    G[j, c] = G[j, c] + g[j] * Ub[c]
+                    G[j, c] += g[j] * Ub[c]
     return G
 
 
@@ -392,7 +403,7 @@ def _viscous_bc_residual_kernel(
                           _cons_gradient(_face_gradient(U, own, fG, f, q), state_jacobian(Xh, vs)), vp)
         w = weights[q] * N[q, a]
         for c in range(6):
-            acc[c] = acc[c] - w * (n[0] * Fv[0, c] + n[1] * Fv[1, c] + n[2] * Fv[2, c])
+            acc[c] -= w * (n[0] * Fv[0, c] + n[1] * Fv[1, c] + n[2] * Fv[2, c])
     wp.atomic_add(R, faces[f, a], acc)
 
 
@@ -453,7 +464,8 @@ def _strong_bc_residual_kernel(nodes: wp.array(dtype=wp.int32), rows: wp.array(d
     k = wp.tid()
     i = nodes[k]
     Ui = U[i]
-    r = R[i]
+    R0 = R[i]
+    r = vec6d()  # each component is written once (reverse mode, see the developer guide)
     target = Ub[i]
     if vs != 0:
         target = prim_from_cons(Ub[i])
@@ -465,6 +477,8 @@ def _strong_bc_residual_kernel(nodes: wp.array(dtype=wp.int32), rows: wp.array(d
                 r[c] = Ui[c] - coef[k][c]
             else:
                 r[c] = Ui[c] - coef[k][c] * Ui[0]
+        else:
+            r[c] = R0[c]
     R[i] = r
 
 
@@ -656,9 +670,10 @@ class NavierStokesDiscretization(EulerDiscretization):
             return None
         deg, law, dev = self.settings.degree, self._law_args(), self.device
         n = self.mesh.n_nodes
-        Fp = wp.empty(n, dtype=mat36d, device=dev)
-        M = wp.zeros(n, dtype=wp.mat44d, device=dev)
-        B = wp.zeros((n, 4), dtype=mat36d, device=dev)
+        rg = self._record_gradients
+        Fp = wp.empty(n, dtype=mat36d, device=dev, requires_grad=rg)
+        M = wp.zeros(n, dtype=wp.mat44d, device=dev, requires_grad=rg)
+        B = wp.zeros((n, 4), dtype=mat36d, device=dev, requires_grad=rg)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, deg, dev)
             wp.launch(_patch_fit_kernel, dim=conn.shape[0],
@@ -670,8 +685,8 @@ class NavierStokesDiscretization(EulerDiscretization):
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, deg, dev)
             ne = conn.shape[0]
-            points[ct] = wp.empty((ne, ref.weights.shape[0]), dtype=vec6d, device=dev)
-            center[ct] = wp.empty(ne, dtype=vec6d, device=dev)
+            points[ct] = wp.empty((ne, ref.weights.shape[0]), dtype=vec6d, device=dev, requires_grad=rg)
+            center[ct] = wp.empty(ne, dtype=vec6d, device=dev, requires_grad=rg)
             wp.launch(_flux_divergence_kernel, dim=ne, inputs=[self.dmesh.coords, conn, ref.dN, ref.dN_center, Fp],
                       outputs=[points[ct], center[ct]], device=dev)
         return center, points

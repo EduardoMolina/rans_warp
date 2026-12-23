@@ -358,6 +358,25 @@ the full residual once the residual is small (:doc:`temporal_nonlinear`).
 Each linearization is checked against central finite differences in
 ``tests/discretization/test_euler.py``.
 
+Adjoint gradients need the derivative without frozen terms. With
+:math:`c(U)` standing for the cell coefficients (:math:`\tau_e`,
+:math:`\nu_e`, the strong-residual sources and the recovered velocity Hessian
+of SA-RC),
+
+.. math::
+
+   J^T w = \Big(\frac{\partial R}{\partial U}\Big|_c\Big)^T w
+         + \Big(\frac{\partial c}{\partial U}\Big)^T
+           \Big(\frac{\partial R}{\partial c}\Big)^T w .
+
+:class:`rans_warp.discretization.linearization.ResidualTape` evaluates this by
+reverse-mode differentiation of the residual kernels. The inverse in
+:math:`\tau_e = T^{-1}` and the least-squares solve of the Hessian recovery use
+their analytic adjoints: :math:`\bar T = -\tau_e^T\, \bar\tau_e\, \tau_e^T`, and
+for :math:`Z = B A^{-1}` with symmetric :math:`A`,
+:math:`\bar B = \bar Z A^{-1}` and :math:`\bar A = -Z^T\bar B`. Strong rows are
+part of the residual, so :math:`J^T` includes them.
+
 With primitive unknowns the Jacobian is taken with respect to :math:`Q`.
 A nodal change :math:`\delta Q_b` changes the state and gradient at a
 quadrature point by

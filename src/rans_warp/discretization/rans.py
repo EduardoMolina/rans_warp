@@ -45,7 +45,9 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
-from rans_warp.discretization.euler import BCKind, CellCoefficients, EulerSettings, _grad_n, _interp_state
+from rans_warp.discretization.euler import (
+    BCKind, CellCoefficients, EulerSettings, _grad_n, _interp_scalar, _interp_state,
+)
 from rans_warp.discretization.navier_stokes import (
     NavierStokesDiscretization, _col, _cons_gradient, _grad_tangent, _gradient, _row,
 )
@@ -62,15 +64,6 @@ from rans_warp.types import mat36d, mat66d, vec6d
 __all__ = ["RANSDiscretization"]
 
 _D_FLOOR = 1.0e-30  # wall-distance floor (interior quadrature points never reach it)
-
-
-@wp.func
-def _interp_scalar(v: wp.array(dtype=wp.float64), conn: wp.array2d(dtype=wp.int32), e: int,
-                   N: wp.array2d(dtype=wp.float64), q: int) -> wp.float64:
-    s = wp.float64(0.0)
-    for a in range(conn.shape[1]):
-        s += N[q, a] * v[conn[e, a]]
-    return s
 
 
 _vec9d = wp.types.vector(length=9, dtype=wp.float64)
@@ -93,6 +86,108 @@ def _quadratic_basis(d: wp.vec3d) -> _vec9d:
                   d[1] * d[2])
 
 
+@wp.func
+def _neighbor_distance(coords: wp.array(dtype=wp.vec3d), offsets: wp.array(dtype=wp.int32),
+                       columns: wp.array(dtype=wp.int32), i: int) -> wp.float64:
+    """Sum of the distances from node ``i`` to its neighbors."""
+    s = wp.float64(0.0)
+    for blk in range(offsets[i], offsets[i + 1]):
+        if columns[blk] != i:
+            s += wp.length(coords[columns[blk]] - coords[i])
+    return s
+
+
+@wp.func
+def _fit_matrix_term(d: wp.vec3d) -> _mat99d:
+    p = _quadratic_basis(d)
+    return (wp.float64(1.0) / wp.dot(d, d)) * wp.outer(p, p)
+
+
+@wp.func
+def _fit_rhs_term(d: wp.vec3d, du: wp.vec3d) -> _mat39d:
+    return (wp.float64(1.0) / wp.dot(d, d)) * wp.outer(du, _quadratic_basis(d))
+
+
+@wp.func
+def _fit_matrix(coords: wp.array(dtype=wp.vec3d), offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                i: int, h: wp.float64, two_rings: int) -> _mat99d:
+    """Normal matrix of the quadratic fit around node ``i``."""
+    A = _mat99d()
+    for blk in range(offsets[i], offsets[i + 1]):
+        j = columns[blk]
+        if j != i:
+            A += _fit_matrix_term((coords[j] - coords[i]) / h)
+            if two_rings != 0:
+                for blk2 in range(offsets[j], offsets[j + 1]):
+                    m = columns[blk2]
+                    if m != i and m != j:
+                        A += _fit_matrix_term((coords[m] - coords[i]) / h)
+    return A
+
+
+@wp.func
+def _fit_rhs(coords: wp.array(dtype=wp.vec3d), U: wp.array(dtype=vec6d), vs: int, offsets: wp.array(dtype=wp.int32),
+             columns: wp.array(dtype=wp.int32), i: int, h: wp.float64, two_rings: int) -> _mat39d:
+    """Right-hand sides of the quadratic fit around node ``i`` (one row per velocity component)."""
+    ui = _velocity(U[i], vs)
+    B = _mat39d()
+    for blk in range(offsets[i], offsets[i + 1]):
+        j = columns[blk]
+        if j != i:
+            B += _fit_rhs_term((coords[j] - coords[i]) / h, _velocity(U[j], vs) - ui)
+            if two_rings != 0:
+                for blk2 in range(offsets[j], offsets[j + 1]):
+                    m = columns[blk2]
+                    if m != i and m != j:
+                        B += _fit_rhs_term((coords[m] - coords[i]) / h, _velocity(U[m], vs) - ui)
+    return B
+
+
+@wp.func
+def _solve_rows(A: _mat99d, B: _mat39d) -> _mat39d:
+    """:math:`B A^{-1}` for a symmetric positive definite ``A`` (Cholesky); zero if ``A`` is singular."""
+    # factorization A = L L^T
+    L = _mat99d()
+    ok = int(1)
+    for c in range(9):
+        s = A[c, c]
+        for k in range(c):
+            s -= L[c, k] * L[c, k]
+        if s <= wp.float64(1.0e-12) * A[c, c] or s <= wp.float64(0.0):
+            ok = 0
+        else:
+            L[c, c] = wp.sqrt(s)
+            for r in range(c + 1, 9):
+                t = A[r, c]
+                for k in range(c):
+                    t -= L[r, k] * L[c, k]
+                L[r, c] = t / L[c, c]
+    Z = _mat39d()
+    if ok != 0:
+        for comp in range(3):
+            y = _vec9d()
+            for r in range(9):
+                t = B[comp, r]
+                for k in range(r):
+                    t -= L[r, k] * y[k]
+                y[r] = t / L[r, r]
+            for rr in range(9):
+                r = 8 - rr
+                t = y[r]
+                for k in range(r + 1, 9):
+                    t -= L[k, r] * Z[comp, k]
+                Z[comp, r] = t / L[r, r]
+    return Z
+
+
+@wp.func_grad(_solve_rows)
+def _solve_rows_adjoint(A: _mat99d, B: _mat39d, adj_ret: _mat39d):
+    """For :math:`Z = B A^{-1}`: :math:`\\bar B = \\bar Z A^{-1}`, :math:`\\bar A = -Z^T \\bar B` (one more solve)."""
+    S = _solve_rows(A, adj_ret)
+    wp.adjoint[B] += S
+    wp.adjoint[A] += -(wp.transpose(_solve_rows(A, B)) * S)
+
+
 @wp.kernel
 def _hessian_fit_kernel(
     coords: wp.array(dtype=wp.vec3d),
@@ -111,75 +206,22 @@ def _hessian_fit_kernel(
     distance and weights :math:`1/|d|^2`; a singular fit gives zero.
     """
     i = wp.tid()
-    xi = coords[i]
-    ui = _velocity(U[i], vs)
-    h = wp.float64(0.0)
-    cnt = int(0)
-    for blk in range(offsets[i], offsets[i + 1]):
-        m = columns[blk]
-        if m != i:
-            h += wp.length(coords[m] - xi)
-            cnt += 1
+    cnt = offsets[i + 1] - offsets[i] - 1  # neighbors (the row also holds the node itself)
     if cnt == 0:
         H[i] = mat36d()
         return
-    h = h / wp.float64(cnt)
-    two_rings = boundary[i] != 0 or cnt < _MIN_RING
-    A = _mat99d()
-    B = _mat39d()
-    for blk in range(offsets[i], offsets[i + 1]):
-        j = columns[blk]
-        if j == i:
-            continue
-        d = (coords[j] - xi) / h
-        p = _quadratic_basis(d)
-        w = wp.float64(1.0) / wp.dot(d, d)
-        A += w * wp.outer(p, p)
-        B += w * wp.outer(_velocity(U[j], vs) - ui, p)
-        if two_rings:
-            for blk2 in range(offsets[j], offsets[j + 1]):
-                m = columns[blk2]
-                if m == i or m == j:
-                    continue
-                d2 = (coords[m] - xi) / h
-                p2 = _quadratic_basis(d2)
-                w2 = wp.float64(1.0) / wp.dot(d2, d2)
-                A += w2 * wp.outer(p2, p2)
-                B += w2 * wp.outer(_velocity(U[m], vs) - ui, p2)
-    # Cholesky factorization A = L L^T
-    L = _mat99d()
-    ok = int(1)
-    for c in range(9):
-        s = A[c, c]
-        for k in range(c):
-            s -= L[c, k] * L[c, k]
-        if s <= wp.float64(1.0e-12) * A[c, c] or s <= wp.float64(0.0):
-            ok = 0
-        else:
-            L[c, c] = wp.sqrt(s)
-            for r in range(c + 1, 9):
-                t = A[r, c]
-                for k in range(c):
-                    t -= L[r, k] * L[c, k]
-                L[r, c] = t / L[c, c]
+    h = _neighbor_distance(coords, offsets, columns, i) / wp.float64(cnt)
+    two_rings = int(0)
+    if boundary[i] != 0 or cnt < _MIN_RING:
+        two_rings = 1
+    # sums in functions: the factorization below needs their values in reverse mode (developer guide)
+    A = _fit_matrix(coords, offsets, columns, i, h, two_rings)
+    B = _fit_rhs(coords, U, vs, offsets, columns, i, h, two_rings)
+    Z = _solve_rows(A, B)
     out = mat36d()
-    if ok != 0:
-        for comp in range(3):
-            y = _vec9d()
-            for r in range(9):
-                t = B[comp, r]
-                for k in range(r):
-                    t -= L[r, k] * y[k]
-                y[r] = t / L[r, r]
-            x = _vec9d()
-            for rr in range(9):
-                r = 8 - rr
-                t = y[r]
-                for k in range(r + 1, 9):
-                    t -= L[k, r] * x[k]
-                x[r] = t / L[r, r]
-            for m in range(6):
-                out[comp, m] = x[3 + m] / (h * h)
+    for comp in range(3):
+        for m in range(6):
+            out[comp, m] = Z[comp, 3 + m] / (h * h)
     H[i] = out
 
 
@@ -346,7 +388,7 @@ def _sa_strong_source_kernel(
             gSy = _strain_gradient(Hq, 1)
             gSz = _strain_gradient(Hq, 2)
         s = Sq[e, q]
-        s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
+        s[5] += sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
         Sq[e, q] = s
     jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dNc, 0)))
     Xh = _interp_state(U, conn, e, Nc, 0)
@@ -363,7 +405,7 @@ def _sa_strong_source_kernel(
         gSy = _strain_gradient(Hq, 1)
         gSz = _strain_gradient(Hq, 2)
     s = Sc[e]
-    s[5] = s[5] + sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
+    s[5] += sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
     Sc[e] = s
 
 
@@ -457,7 +499,7 @@ class RANSDiscretization(NavierStokesDiscretization):
         warp.array
             ``mat36d`` per node: row :math:`c` holds :math:`\\partial^2 u_c` for xx, yy, zz, xy, xz, yz.
         """
-        H = wp.empty(self.mesh.n_nodes, dtype=mat36d, device=self.device)
+        H = wp.empty(self.mesh.n_nodes, dtype=mat36d, device=self.device, requires_grad=self._record_gradients)
         wp.launch(_hessian_fit_kernel, dim=self.mesh.n_nodes,
                   inputs=[self.dmesh.coords, U, self._vs, self._boundary_flag, self.pattern.offsets,
                           self.pattern.columns],
@@ -493,8 +535,9 @@ class RANSDiscretization(NavierStokesDiscretization):
             center, points = {}, {}
             for ct, conn in self.dmesh.cells.items():
                 ref = device_reference(ct, self.settings.degree, dev)
-                points[ct] = wp.zeros((conn.shape[0], ref.weights.shape[0]), dtype=vec6d, device=dev)
-                center[ct] = wp.zeros(conn.shape[0], dtype=vec6d, device=dev)
+                points[ct] = wp.zeros((conn.shape[0], ref.weights.shape[0]), dtype=vec6d, device=dev,
+                                      requires_grad=self._record_gradients)
+                center[ct] = wp.zeros(conn.shape[0], dtype=vec6d, device=dev, requires_grad=self._record_gradients)
         else:
             center, points = base
         Hp = self._rc_hessian(U)

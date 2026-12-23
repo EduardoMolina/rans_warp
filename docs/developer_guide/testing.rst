@@ -42,7 +42,10 @@ Kinds of tests
 * **Exactness tests**: shape functions, quadrature rules and discrete
   operators reproduce what they should exactly (polynomials, volumes).
 * **Linearization tests**: every hand-derived Jacobian is compared with
-  finite differences.
+  finite differences, and every residual kernel differentiated by Warp's
+  reverse mode is compared with the assembled Jacobian and with finite
+  differences (``tests/discretization/test_linearization.py``; see
+  :ref:`sec-warp-reverse-mode` for why this is required).
 * **Cross-checks with warp.fem** on pure tetrahedral and hexahedral meshes.
 * **Order of accuracy**: method of manufactured solutions, expecting
   :math:`O(h^2)` in space and :math:`O(\Delta t^2)` in time.

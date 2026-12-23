@@ -383,3 +383,43 @@ SA-neg RANS and wall distance (M6)
 * A Warp kernel variable keeps the type of its first assignment: reusing a
   name (``c`` as a float, then as a loop index) is a compile error, not a
   shadowing.
+
+.. _sec-warp-reverse-mode:
+
+Reverse mode through the residual kernels (M11)
+-----------------------------------------------
+
+**Decision**: products with the transposed exact Jacobian come from a
+``wp.Tape`` over the unchanged residual evaluation
+(:class:`~rans_warp.discretization.linearization.ResidualTape`), not from
+hand-written adjoint kernels. The forward code and its derivative cannot drift
+apart, and :math:`\tau_e`, the shock-capturing viscosity and the reconstructed
+terms need no derivation by hand.
+
+Warp (1.19 and 1.20) differentiates some constructs **wrongly and without a
+message**. The rules for code that a tape records:
+
+* **Do not use a value accumulated in a dynamic loop nonlinearly in the same
+  function.** A loop is dynamic when its length is only known at run time
+  (``range(conn.shape[1])``). The backward pass recomputes forward values but
+  skips such loops, so the sum has its initial value there:
+  ``1 / s`` after the loop gave NaN, a product gave a plausible wrong number.
+  Accumulate in a ``wp.func`` that returns the sum, and use the result in the
+  caller. Accumulating and scattering a linear result
+  (``wp.atomic_add(R, i, acc)``) is fine.
+* The same holds for flags and cached values set in a dynamic loop and used
+  in a later iteration.
+* **Write each component of a local vector or matrix once**, or update it in
+  place: ``A[i, i] += x`` is right, ``A[i, i] = A[i, i] + x`` is not. The
+  option ``wp.config.enable_vector_component_overwrites`` also cures this, but
+  it is global, off by default and lengthens compilation, so the code does not
+  depend on it.
+* **Linear solves and inverses get an analytic adjoint** with
+  ``@wp.func_grad``. ``warp.fem.linalg.inverse_qr`` overwrites components and
+  is differentiated wrongly with the default options.
+* **Searches need an empty adjoint**: the reverse of the ``while`` loop in
+  :func:`~rans_warp.mesh.connectivity.find_block` did not terminate.
+* Gradients flow only through arrays created with ``requires_grad=True``. Work
+  arrays of the discretizations get it while a ``ResidualTape`` records, and
+  not otherwise. Arrays computed on the host (wall distance, face tables, cell
+  widths) are constants to the tape.

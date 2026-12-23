@@ -178,6 +178,16 @@ def device_face_reference(face_type: FaceType, degree: int = 2, device=None) -> 
 # Warp functions and kernels
 # ----------------------------------------------------------------------------
 @wp.func
+def _face_tangent(coords: wp.array(dtype=wp.vec3d), faces: wp.array2d(dtype=wp.int32), f: int,
+                  dN: wp.array3d(dtype=wp.float64), q: int, d: int) -> wp.vec3d:
+    """Derivative of the position on face ``f`` along reference direction ``d``."""
+    t = wp.vec3d()
+    for a in range(faces.shape[1]):
+        t += coords[faces[f, a]] * dN[q, a, d]
+    return t
+
+
+@wp.func
 def face_area_vector(
     coords: wp.array(dtype=wp.vec3d),
     faces: wp.array2d(dtype=wp.int32),
@@ -209,13 +219,8 @@ def face_area_vector(
     wp.vec3d
         The vector area element at the point.
     """
-    xs = wp.vec3d()
-    xt = wp.vec3d()
-    for a in range(faces.shape[1]):
-        x = coords[faces[f, a]]
-        xs += x * dN[q, a, 0]
-        xt += x * dN[q, a, 1]
-    return wp.cross(xs, xt)
+    # tangents from a function of their own: the cross product needs their values in reverse mode
+    return wp.cross(_face_tangent(coords, faces, f, dN, q, 0), _face_tangent(coords, faces, f, dN, q, 1))
 
 
 @wp.func
