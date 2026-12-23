@@ -1463,3 +1463,28 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   turbulence unknown does not set the step of the mean flow, 1.5e-8 to 1.5e-6 all give
   a full Newton step and 1.5e-6 meets the tolerance. ``jfnk_norm = "scaled"`` is to be
   checked on the Level 1 state and in full runs before it becomes the default.
+
+  Continued from step 300 after this check, the Level 2 run converged in 39 more steps
+  (1679 s, 4 GPUs) to a residual norm of 1.7e-8, with CFL numbers up to 7500 accepted. Its
+  coefficients are those of the earlier 1-GPU run with ILUB:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Level 2
+       - :math:`C_L`
+       - :math:`C_D`
+       - :math:`C_M`
+     * - 1 GPU, ILUB
+       - 0.47263
+       - 0.020541
+       - -0.066311
+     * - 4 GPUs, ILU(0)
+       - 0.472635
+       - 0.020541
+       - -0.066311
+
+  In the last steps, above a CFL number of about 2000, the JFNK solves use all 100 vectors
+  and end at relative residuals of 0.1 to 1; three steps were rejected there. The
+  time from the free stream is still to be measured, because the first 300 steps
+  used the step size that fails on this grid.
