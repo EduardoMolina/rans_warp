@@ -65,7 +65,10 @@ repository root; this page tracks status.
      - Partitioning, halo exchange, distributed GMRES, scaling on AWS;
        multi-block ILUB for the GPU; faster Jacobian assembly; DPW-8 W1
        converged on Levels 1–3
-     - Planned
+     - In progress (partitioning, partitioned residual/Jacobian,
+       distributed FGMRES with additive Schwarz, partitioned PTC and
+       ``[parallel]`` runs done; GPU runs, scaling, multi-block ILUB,
+       Jacobian assembly and W1 to do)
    * - M8
      - URANS
      - BDF2 with PTC sub-iterations

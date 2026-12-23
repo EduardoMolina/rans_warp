@@ -11,6 +11,8 @@ Main entry points:
 * :func:`~rans_warp.mesh.connectivity.build_sparsity` -- Jacobian sparsity.
 * :func:`~rans_warp.mesh.lines.build_lines` -- lines for line-implicit
   preconditioners.
+* :func:`~rans_warp.mesh.partition.partition_mesh` -- overlapping partitions
+  for multi-device runs.
 """
 
 from rans_warp.mesh.elements import CELL_INFO, FACE_INFO, CellType, FaceType

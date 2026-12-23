@@ -96,6 +96,48 @@ GPUs run one after another. It is a reference for ``wp.copy`` between
 devices, ``wp.ScopedDevice``, ``wp.ScopedStream``, ``wp.wait_stream`` and
 ``wp.ScopedMempool``, not a design to copy.
 
+Survey for M7 (Warp 1.20.1):
+
+* ``wp.copy(dest, src, stream=...)`` copies between any two devices. Without
+  ``stream`` it uses the current stream of the destination (CUDA) device, so a
+  copy must be ordered after the kernel that filled the source buffer on the
+  other GPU: the halo exchange makes the receiving stream wait for the sending
+  one (``Stream.wait_stream``), copies on the receiving stream, and makes the
+  sending stream wait for the copy before reusing the buffer.
+  ``wp.synchronize_device`` orders copies that involve the CPU device (no
+  streams there).
+* Kernels with ``wp.array(dtype=typing.Any)`` arguments are generic: one
+  pack/unpack kernel serves ``vec6d`` and ``float64`` arrays.
+* One-dimensional slices (``a[:n]``) are views without copies, accepted by
+  kernels, ``array_inner`` and our preconditioner operators: the owned values
+  and the level prefixes of a local array are used in place.
+* ``warp.utils.array_inner(a, b, out=...)`` writes the partial sum to a device
+  array without a host synchronization, so the partial inner products of all
+  partitions are launched before any is read.
+* ``array_inner`` calls a native routine that runs in the *current* CUDA
+  context. Warp 1.20 makes the arrays' device current first; Warp 1.19 does
+  not, and an inner product of arrays on another GPU is then an illegal memory
+  access (CUDA error 700, reported later by an unrelated copy or allocation).
+  Always call :func:`rans_warp.linalg.reductions.inner_product`, which sets the
+  device. ``warp.sparse`` sets it itself in both versions. The other native
+  routines of ``warp.utils`` (``radix_sort_pairs``, ``runlength_encode``, ...),
+  which we do not use, need the same care in 1.19.
+* ``wp.launch`` does not check by default that its arrays are on the launch
+  device (``wp.config.launch_array_access_mode`` is ``RELAXED``). The
+  ``multigpu`` tests set ``STRICT``, which names the kernel and argument.
+* ``warp.sparse.bsr_mv`` multiplies every row of a matrix; the distributed
+  product needs only the owned rows (the first rows of the local matrix), so a
+  small row-range BSR product kernel is used instead of a second matrix
+  structure.
+* No distributed or multi-device Krylov solver or preconditioner exists in
+  Warp; ``warp.fem.LinearGeometryPartition`` partitions cells for assembly, not
+  nodes with halos.
+
+**Decision**: our own partitioner with overlapping local meshes (owner
+computes), halo exchange with ``wp.copy`` between devices and stream waits, the
+serial FGMRES loop on a distributed vector space, and additive Schwarz around
+the existing serial preconditioners.
+
 Mesh geometry and sparsity (M1)
 -------------------------------
 
@@ -185,7 +227,9 @@ Euler solver (M3)
   ``dtype=wp.float64``. ``vec6d`` arrays are passed as they are, since their
   memory layout is the same.
 * **Vector updates**: :func:`warp.fem.linalg.array_axpy` (``y = alpha x + beta y``)
-  and :func:`warp.utils.array_inner` cover all FGMRES vector operations.
+  and :func:`warp.utils.array_inner` (through
+  :func:`rans_warp.linalg.reductions.inner_product`) cover all FGMRES vector
+  operations.
 * **Reductions**: ``wp.atomic_min`` works on ``float64``. The update limiter
   uses it to find the global relaxation factor in one kernel.
 * **Own FGMRES instead of** ``warp.optim.linear.gmres``: on the CPU device,

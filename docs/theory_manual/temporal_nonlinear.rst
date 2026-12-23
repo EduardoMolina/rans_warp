@@ -261,7 +261,15 @@ therefore hybrid:
    .. math::
 
       J v \approx \frac{R(U + \epsilon v) - R(U)}{\epsilon},
-      \qquad \epsilon = \frac{\sqrt{\varepsilon_{mach}}\,(1 + \|U\|)}{\|v\|}.
+      \qquad \epsilon = \frac{\varepsilon\,(1 + \|U\|)}{\|v\|},
+      \qquad \varepsilon = \sqrt{\varepsilon_{mach}} \text{ by default}.
+
+   :math:`\varepsilon` is the setting ``jfnk_epsilon``. Too small a step loses the product in round-off, and too large a one crosses
+   the kinks of the residual. In both cases the products are not those of one
+   linear operator, and the true linear residual stays far above the GMRES
+   estimate. On a small SA-neg plate (4,851 nodes, CFL 5000) the true relative residual was
+   8e-4 with the default and with steps 10 and 100 times larger, but 8e-3, 8e-2
+   and 0.8 with steps 10, 100 and 1000 times smaller.
 
    The assembled matrix (with the pseudo-time term) is the preconditioner.
 3. If a JFNK linear solve does not converge, or the line search rejects

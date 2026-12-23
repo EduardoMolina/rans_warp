@@ -950,3 +950,541 @@ Validation (are we solving the right equations?)
 * NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate (M6,
   done), bump-in-channel, NACA 0012 (M6).
 * DPW-8 CRM wing-body and HLPW-6 CRM-HL against workshop results (M10).
+
+Results: partitioned solver (M7)
+--------------------------------
+
+Tests in ``tests/linalg/test_distributed.py``, with several partitions on one
+device (simulated ranks); the same tests marked ``multigpu`` place partitions
+on different GPUs.
+
+The ``multigpu`` tests pass on a node with four A10G GPUs (user run,
+2026-12-22): the partitioned Euler and RANS residuals, the Euler Jacobian with
+ILU(0) additive Schwarz and FGMRES, and an Euler PTC solve.
+
+* Partitions: every node is owned exactly once; RCB parts differ by at most a
+  few nodes; nodes of level below the overlap see all their cells; local cells
+  and boundary faces are global ones; send and receive lists name the same
+  global nodes. METIS partitions (``pymetis``) are tested when installed.
+* Halo exchange restores every halo value from its owner.
+* Residual of 4 partitions vs the serial residual, on a perturbed mixed mesh
+  with every boundary condition and a non-uniform state:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Discretization
+       - overlap 1
+       - overlap 2
+       - overlap 3
+     * - Euler (shock capturing on)
+       - 0
+       - 0
+       - 0
+     * - Navier-Stokes
+       - 2.4e-2
+       - 3.7e-4
+       - 0
+     * - RANS (SA-neg)
+       - 6.5e-3
+       - 9.9e-5
+       - 0
+
+  (maximum difference relative to the largest residual). SA-neg-RC-QCR2000
+  (the RC velocity Hessian is also fitted over two rings at boundary nodes)
+  equals the serial residual with three layers as well. The viscous
+  discretizations need three cell layers because of the reconstructed viscous
+  flux (:doc:`../theory_manual/parallelization`); with them the residual and
+  the Jacobian-vector product equal the serial ones (bitwise on the CPU).
+* Distributed FGMRES without preconditioner takes the same iterations as the
+  serial solver and gives the same solution to 1e-9; with one partition,
+  additive Schwarz with ILU(0) is the serial ILU(0) solve.
+* Additive Schwarz with ILU(0), ILUB, line Gauss-Seidel and block Jacobi
+  local solvers converges on 4 partitions. GMRES iterations (tolerance 1e-8)
+  for an Euler Jacobian with a pseudo-time diagonal on a mixed
+  :math:`8^3` box. They were measured with :math:`L = 2` cell layers before
+  the overlap was limited to :math:`k \le L - 1`, so the last column includes
+  incomplete subdomain rows:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - partitions
+       - overlap 0 (block Jacobi)
+       - overlap 1
+       - overlap 2
+     * - 1
+       - 8
+       - 8
+       - 8
+     * - 2
+       - 10
+       - 8
+       - 8
+     * - 4
+       - 11
+       - 8
+       - 8
+     * - 8
+       - 12
+       - 8
+       - 8
+
+Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
+
+* One partition takes the serial steps (same linear iterations, CFL numbers
+  and residuals to round-off), with the SER controller and with the
+  Ahrabi-Mavriplis controller, ILUB, dual CFL, primitive unknowns and turbulence
+  scaling.
+* Euler manufactured solution (mixed :math:`5^3` box, ILU(0)):
+  with :math:`k = L = 1` (3 and 6 partitions) the linear solves of the last steps hit the
+  300-iteration limit (subdomain rows of the outermost level lack cells); with
+  complete subdomain rows (4 partitions) the solve takes 9 steps (8 serial) with 6 to 21
+  GMRES iterations per step:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - cell layers :math:`L`
+       - Schwarz overlap :math:`k`
+       - steps
+       - GMRES iterations per step
+     * - 1
+       - 0
+       - 9
+       - 13 – 34
+     * - 2
+       - 1
+       - 9
+       - 6 – 21
+     * - 3
+       - 2
+       - 9
+       - 6 – 21
+
+* SA-neg flat plate (198 nodes, primitive unknowns, Ahrabi-Mavriplis
+  controller, ILUB with dual CFL 100, JFNK, turbulence scale 100): 22 steps
+  serial and on 2 or 4 partitions; total GMRES iterations:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - partitions
+       - :math:`k = 0`
+       - :math:`k = 1`
+       - :math:`k = 2`
+     * - 1 (serial)
+       - 104
+       - 104
+       - 104
+     * - 2
+       - 320
+       - 149
+       - 138
+     * - 4
+       - 461
+       - 229
+       - 176
+
+  The solution, wall forces and eddy viscosity equal the serial ones to the
+  convergence tolerance.
+* ``rans-warp run`` with ``[parallel] partitions = 3`` on the laminar flat
+  plate (line Gauss-Seidel): the same number of steps and the serial force
+  coefficients to 1e-7; a partitioned run continues from a restart file.
+* **DPW-8 W1 Level 1 on 1, 2 and 4 A10G** (150,292 nodes, first 30 steps,
+  ``scripts/gpu_scaling.py``, one partition per GPU, ``schwarz_overlap`` = 1). Times
+  are the solver times without the first step:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - GPUs
+       - Krylov vectors
+       - Time [s]
+       - Speedup
+       - Time per vector [s]
+     * - ``ilub`` (20 sweeps)
+       - 1
+       - 229
+       - 522.1
+       - 1.00
+       - 2.300
+     * -
+       - 2
+       - 365
+       - 504.0
+       - 1.04
+       - 1.392
+     * -
+       - 4
+       - 529
+       - 500.4
+       - 1.04
+       - 0.951
+     * - ``ilu0`` (one solve)
+       - 1
+       - 879
+       - 434.7
+       - 1.00
+       - 0.496
+     * -
+       - 2
+       - 483
+       - 213.6
+       - 2.04
+       - 0.445
+     * -
+       - 4
+       - 457
+       - 135.6
+       - 3.21
+       - 0.299
+
+  With ``ilub`` the extra Krylov vectors of the Schwarz preconditioner cancel the
+  time saved per vector. With one ILU(0) solve per vector, 4 GPUs are 3.7 times
+  faster than with ``ilub``. Its speedups are not parallel efficiency: the runs
+  take different nonlinear paths, and the one on 1 GPU needed almost twice the
+  vectors. A halo exchange takes 0.3 ms on 2 GPUs and 2 ms on 4, a small part of a
+  vector. After 30 steps the runs are still in the transient (residual 0.26 to
+  0.68 of the initial one), so the forces are not comparable yet, and the cost of
+  ``ilu0`` at large CFL numbers is not measured on this case.
+* **The same case over its 150 steps** with ``ilu0``. The forces agree on 1, 2
+  and 4 GPUs to 6e-6 of :math:`C_L`, and with the earlier run on one GPU with
+  ``ilub`` (:math:`C_L` 0.46682, :math:`C_D` 0.021066, :math:`C_M` −0.065321,
+  residual drop 4.2e-6, 4,255 s of total wall time):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - GPUs
+       - Residual drop
+       - :math:`C_L`
+       - :math:`C_D`
+       - :math:`C_M`
+       - Krylov vectors
+       - Time [s]
+       - Speedup
+       - Fixed time per step [s]
+       - Time per vector [s]
+     * - 1
+       - 4.0e-6
+       - 0.466821
+       - 0.021066
+       - −0.065321
+       - 11,090
+       - 3463.8
+       - 1.00
+       - 7.75
+       - 0.238
+     * - 2
+       - 3.1e-6
+       - 0.466818
+       - 0.021067
+       - −0.065321
+       - 11,876
+       - 2397.4
+       - 1.44
+       - 4.66
+       - 0.159
+     * - 4
+       - 3.2e-6
+       - 0.466820
+       - 0.021067
+       - −0.065321
+       - 12,393
+       - 1799.8
+       - 1.92
+       - 2.70
+       - 0.121
+
+  The last two columns are fitted to the step times. The Krylov vectors grow by
+  only 12 % on 4 GPUs; the work per step scales by 2.9 and the work per vector by
+  2.0, and the vectors take about four fifths of the time. Combining these fits
+  with the 30-step ``ilub`` runs gives an estimate, not a profile, of the cost of
+  a vector: about 30 % for the ILU(0) solve, the rest for the JFNK residual
+  evaluation and the orthogonalization. No run met the tolerance in
+  150 steps; the residual was still falling at the last one.
+* **JFNK or the assembled Jacobian** (same case, ``ilu0``, 4 GPUs, 150 steps).
+  The assembled products halve the time per Krylov vector and need fewer
+  vectors, but the run takes more steps: after 150 the residual is 56 times larger
+  and :math:`C_L` differs by 6.5e-4 (relative):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Operator
+       - Residual drop
+       - :math:`C_L`
+       - :math:`C_D`
+       - Krylov vectors
+       - Time [s]
+       - Time per vector [s]
+     * - JFNK from the first step (``jfnk_below = inf``)
+       - 3.2e-6
+       - 0.466820
+       - 0.021067
+       - 12,393
+       - 1799.8
+       - 0.121
+     * - Assembled only (``jfnk = false``)
+       - 1.8e-4
+       - 0.467122
+       - 0.021072
+       - 3,465
+       - 600.6
+       - 0.058
+
+  Steps and seconds to each residual drop, with a third run that switches from the
+  assembled Jacobian to JFNK at a drop of 1e-3 (``jfnk_below = 1e-3``, the default
+  setting):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Operator
+       - 1e-1
+       - 1e-2
+       - 1e-3
+       - 1e-4
+       - 1e-5
+       - After 150 steps
+       - Rejected steps
+     * - JFNK
+       - 33 / 185
+       - 58 / 478
+       - 75 / 794
+       - 94 / 1071
+       - 129 / 1521
+       - 3.2e-6 (1800 s)
+       - 21
+     * - Assembled, then JFNK
+       - 40 / 126
+       - 83 / 296
+       - 116 / 455
+       - 134 / 713
+       - —
+       - 3.4e-5 (917 s)
+       - 9
+     * - Assembled
+       - 40 / 126
+       - 83 / 296
+       - 116 / 456
+       - —
+       - —
+       - 1.7e-4 (601 s)
+       - 2
+
+  JFNK needs fewer steps and more time: the switched run is 1.5 to 1.75 times faster
+  to the drops both reached. In every run the smallest residual is that of the last
+  or last but one step, so the 150-step runs were cut off by the step limit, not stalled. In
+  the JFNK run 49 JFNK linear solves were not accepted (up to 100 vectors each);
+  in 21 of these steps the assembled retry also failed, in the line search, and the
+  controller cut the CFL number (292 at the last step).
+
+  Continued from their restart files, the switched run reached 1e-5 at step 174
+  (1234 s), 1e-6 at step 203 (1689 s) and 1.6e-8 at step 300 (3333 s); the
+  assembled run needed 355 steps (1384 s) for 1e-5 and was at 4.2e-6 after 450
+  steps (1746 s). The switch is worth its cost below a drop of about 1e-5 and
+  makes no difference above, so it is the default of the W1 case. In its 300
+  steps 106 JFNK linear solves were not accepted; 26 of these steps were rejected.
+
+  The failed attempts used 10,539 of the run's 23,650 Krylov vectors (45 %), all at
+  CFL numbers of 657 and above, 94 of the 106 at 985 or 657. Their true linear residuals are
+  0.5 to 2.2, although some of the solves stopped before the 100 vectors allowed,
+  which GMRES does only when its own estimate meets the tolerance of 1e-3: the
+  finite-difference products were not those of one linear operator. The final coefficients are
+  :math:`C_L` = 0.466816, :math:`C_D` = 0.021067, :math:`C_M` = -0.065321 for the
+  switched run and 0.466820, 0.021067, -0.065321 for the assembled one.
+
+* **Finite-difference step of the JFNK products.** ``scripts/jfnk_step_check.py``
+  repeated one step at CFL 985 from the last state of the switched run (step 300,
+  4 GPUs, at most 100 vectors, tolerance 1e-3):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - ``jfnk_epsilon``
+       - Vectors
+       - True linear residual
+       - Step taken with
+       - Relaxation
+     * - 1.5e-9
+       - 92
+       - 25
+       - assembled Jacobian
+       - 0.207
+     * - 1.5e-8 (default)
+       - 86
+       - 1.86
+       - assembled Jacobian
+       - 0.207
+     * - 1.5e-7
+       - 100
+       - 0.131
+       - JFNK
+       - 1
+     * - 1.5e-6
+       - 100
+       - 0.0158
+       - JFNK
+       - 1
+     * - 1.5e-5
+       - 100
+       - 0.831
+       - assembled Jacobian
+       - 0.207
+
+  Up to 1.5e-6 the error falls by about a factor of ten for each factor of ten in the
+  step, as round-off does; at 1.5e-5 the error of the difference formula dominates. The W1 case uses
+  1.5e-6.
+
+  The full Level 1 run with 1.5e-6, against the same run with the default step (300
+  steps, 4 GPUs; steps / seconds):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - ``jfnk_epsilon``
+       - 1e-4
+       - 1e-5
+       - 1e-6
+       - 1e-8
+       - Smallest drop
+       - Failed JFNK attempts
+       - Vectors (in failed attempts)
+     * - 1.5e-8
+       - 134 / 713
+       - 174 / 1234
+       - 203 / 1689
+       - —
+       - 1.6e-8 (step 300, 3333 s)
+       - 106
+       - 23,650 (10,539)
+     * - 1.5e-6
+       - 137 / 743
+       - 149 / 932
+       - 167 / 1223
+       - 191 / 1655
+       - 1.1e-9 (step 255)
+       - 41
+       - 16,454 (4,808)
+
+  After about step 230 the second run stays at a residual norm of 3.2e-9 to 3.9e-9,
+  a drop of about 1.1e-9. There both operators give
+  well-solved updates (relative linear residual below 1e-3, CFL 11 to 38) along which
+  the residual rises at every sampled relaxation, so the CFL number is cut to 3.4 and
+  no further progress is made. Whether this floor is round-off in the residual or a
+  term that is not smooth is not known. The solver's default stays at 1.5e-8: other
+  cases have not been compared.
+
+* **Level 2 with these settings** (4 GPUs) does not converge well. At steps 277 to 290 the CFL number is
+  292 and the residual falls by about 0.7 % per step. The assembled linear
+  solves converge in 27 vectors, so ILU(0) is not the limit; every JFNK solve stops
+  after about 50 vectors on the GMRES estimate with a true relative residual of 1.7
+  to 2.8, and the assembled retry is relaxed to about 0.25, which holds the CFL number.
+  The earlier run with ILUB, JFNK from the first step and the default
+  ``jfnk_epsilon`` reached 1.9e-9 in 150 steps on this grid. The step
+  1.5e-6 was the cause: one step repeated from the last state (step 300, CFL 292,
+  tolerance 1e-3) gives
+
+  .. list-table::
+     :header-rows: 1
+
+     * - ``jfnk_norm``
+       - ``jfnk_epsilon``
+       - Vectors
+       - True linear residual
+       - Step taken with
+       - Relaxation
+     * - ``state``
+       - 1.5e-9
+       - 69
+       - 0.581
+       - assembled Jacobian
+       - 0.258
+     * - ``state``
+       - 1.5e-8
+       - 61
+       - 0.0549
+       - JFNK
+       - 1
+     * - ``state``
+       - 1.5e-7
+       - 61
+       - 0.108
+       - JFNK
+       - 1
+     * - ``state``
+       - 1.5e-6
+       - 51
+       - 2.88
+       - assembled Jacobian
+       - 0.258
+     * - ``state``
+       - 1.5e-5
+       - 100
+       - 1.67
+       - assembled Jacobian
+       - 0.258
+     * - ``scaled``
+       - 1.5e-9
+       - 45
+       - 2.29
+       - assembled Jacobian
+       - 0.258
+     * - ``scaled``
+       - 1.5e-8
+       - 69
+       - 0.0678
+       - JFNK
+       - 1
+     * - ``scaled``
+       - 1.5e-7
+       - 64
+       - 6.1e-3
+       - JFNK
+       - 1
+     * - ``scaled``
+       - 1.5e-6
+       - 53
+       - 9.5e-4
+       - JFNK
+       - 1
+     * - ``scaled``
+       - 1.5e-5
+       - 45
+       - 2.65
+       - assembled Jacobian
+       - 0.258
+
+  With the norms of the state no value meets the tolerance, and the value that suits
+  the late Level 1 state fails here. With the norms of the scaled unknowns, where the
+  turbulence unknown does not set the step of the mean flow, 1.5e-8 to 1.5e-6 all give
+  a full Newton step and 1.5e-6 meets the tolerance. ``jfnk_norm = "scaled"`` is to be
+  checked on the Level 1 state and in full runs before it becomes the default.
+
+  Continued from step 300 after this check, the Level 2 run converged in 39 more steps
+  (1679 s, 4 GPUs) to a residual norm of 1.7e-8, with CFL numbers up to 7500 accepted. Its
+  coefficients are those of the earlier 1-GPU run with ILUB:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Level 2
+       - :math:`C_L`
+       - :math:`C_D`
+       - :math:`C_M`
+     * - 1 GPU, ILUB
+       - 0.47263
+       - 0.020541
+       - -0.066311
+     * - 4 GPUs, ILU(0)
+       - 0.472635
+       - 0.020541
+       - -0.066311
+
+  In the last steps, above a CFL number of about 2000, the JFNK solves use all 100 vectors
+  and end at relative residuals of 0.1 to 1; three steps were rejected there. The
+  time from the free stream is still to be measured, because the first 300 steps
+  used the step size that fails on this grid.

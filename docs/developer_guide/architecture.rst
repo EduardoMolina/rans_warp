@@ -28,7 +28,8 @@ yet; the milestone that adds them is given in brackets.
      mesh/generators.py    analytic test meshes (all cell types, mixed; wedge ramp, bump,
                            wall clustering, flat plate)
      mesh/lines.py         geometric lines for the line-implicit preconditioners
-     mesh/                 partitioning, wall distance                   (planned, M6/M7)
+     mesh/wall_distance.py nodal distance to no-slip walls (wp.Mesh BVH)
+     mesh/partition.py     RCB / METIS partitioning, overlapping local meshes, halo lists
      physics/gas.py        ideal gas relations, FreeStream (nondimensional)
      physics/inviscid.py   Euler flux, Jacobians, |A_n| (wp.func)
      physics/viscous.py    ViscousGas, viscous flux and its tangent (wp.func), NumPy reference
@@ -39,16 +40,20 @@ yet; the milestone that adds them is given in brackets.
      discretization/navier_stokes.py  viscous terms, reconstructed viscous strong
                            residual, strong no-slip/Dirichlet rows, wall forces
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
+     linalg/reductions.py  inner product on the arrays' device
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
      linalg/graph.py       replay of fixed launch sequences as (CUDA) graphs
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
                            fine-grained iterative); line Jacobi / line Gauss-Seidel
-     linalg/               distributed vectors/operators                 (planned, M7)
+     linalg/distributed.py halo exchange, distributed vectors/matrices, FGMRES,
+                           additive-Schwarz preconditioners
+     discretization/distributed.py  one serial discretization per partition
      verification/mms.py   manufactured solutions, error norms, convergence studies
      verification/euler_mms.py  Euler manufactured solution (complex-step source)
      verification/ns_mms.py     Navier-Stokes manufactured solution, Couette flow, studies
      verification/blasius.py    Blasius solution and the laminar flat-plate case
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)
+     solver/backend.py     PTC vector work on one device or over partitions
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      solver/               BDF2                                         (planned, M8)
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)

@@ -1,0 +1,539 @@
+"""Distributed vectors, operators, FGMRES and additive-Schwarz preconditioners (milestone M7).
+
+A distributed vector holds one Warp array per partition
+(:class:`rans_warp.mesh.partition.Partition`), over the partition's local nodes:
+owned nodes first, then halo nodes. The vectors kept by the solvers are
+**consistent**: every halo value equals the value at the owner. Element-wise
+operations on whole local arrays keep a vector consistent; operators compute
+owned rows only and then refresh the halos with a halo exchange
+(:class:`HaloExchange`). Inner products sum the owned parts only.
+
+Partitions may share a device ("simulated ranks", used for testing on the CPU)
+or sit on different GPUs. On CUDA, the receiving device's stream waits for the
+sender's stream, copies the packed values with :func:`warp.copy` (peer to
+peer where :func:`rans_warp.runtime.enable_peer_access` enabled it) and unpacks
+them; the sender's stream then waits for the copy before its buffer is reused.
+
+* :class:`DistributedLayout` -- partitions, devices, halo exchange; vector
+  creation, scatter/gather, the :class:`~rans_warp.linalg.krylov.VectorSpace`
+  of :func:`distributed_fgmres`.
+* :class:`DistributedMatrix` -- one local BSR matrix per partition; the product
+  uses the owned rows.
+* :class:`AdditiveSchwarz` -- (restricted) additive Schwarz: on each partition a
+  serial preconditioner (:class:`rans_warp.linalg.precond.Preconditioner`) of
+  the local matrix restricted to the nodes of level :math:`\\le k`; the owned
+  part of the local solution is kept. :math:`k = 0` is block Jacobi over the
+  partitions (non-overlapping), :math:`k \\ge 1` restricted additive Schwarz
+  :cite:p:`cai1999` with :math:`k` node layers of overlap.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+import warp as wp
+import warp.sparse as wps
+from warp.fem.linalg import array_axpy
+
+from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core
+from rans_warp.linalg.precond import Preconditioner
+from rans_warp.linalg.reductions import inner_product
+from rans_warp.mesh.connectivity import SparsityPattern
+from rans_warp.mesh.partition import PartitionedMesh
+from rans_warp.runtime import assign_partitions_to_devices
+from rans_warp.types import mat66d, vec6d
+
+__all__ = [
+    "AdditiveSchwarz",
+    "DistributedLayout",
+    "DistributedMatrix",
+    "DistributedVector",
+    "HaloExchange",
+    "PerPart",
+    "distributed_fgmres",
+    "prefix_pattern",
+]
+
+
+# ----------------------------------------------------------------------------
+# Kernels
+# ----------------------------------------------------------------------------
+@wp.kernel
+def _pack_kernel(src: wp.array(dtype=Any), idx: wp.array(dtype=wp.int32), buf: wp.array(dtype=Any)):
+    k = wp.tid()
+    buf[k] = src[idx[k]]
+
+
+@wp.kernel
+def _unpack_kernel(buf: wp.array(dtype=Any), idx: wp.array(dtype=wp.int32), dst: wp.array(dtype=Any)):
+    k = wp.tid()
+    dst[idx[k]] = buf[k]
+
+
+@wp.kernel
+def _direct_kernel(src: wp.array(dtype=Any), sidx: wp.array(dtype=wp.int32), didx: wp.array(dtype=wp.int32),
+                   dst: wp.array(dtype=Any)):
+    k = wp.tid()
+    dst[didx[k]] = src[sidx[k]]
+
+
+@wp.kernel
+def _bsr_rows_mv_kernel(
+    offsets: wp.array(dtype=wp.int32),
+    columns: wp.array(dtype=wp.int32),
+    values: wp.array(dtype=mat66d),
+    x: wp.array(dtype=vec6d),
+    y: wp.array(dtype=vec6d),
+    alpha: wp.float64,
+    beta: wp.float64,
+    z: wp.array(dtype=vec6d),
+):
+    i = wp.tid()
+    s = vec6d()
+    for k in range(offsets[i], offsets[i + 1]):
+        s += values[k] * x[columns[k]]
+    if beta == wp.float64(0.0):
+        z[i] = alpha * s
+    else:
+        z[i] = alpha * s + beta * y[i]
+
+
+@wp.kernel
+def _combine_kernel(t: wp.array(dtype=vec6d), y: wp.array(dtype=vec6d), alpha: wp.float64, beta: wp.float64,
+                    z: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    if beta == wp.float64(0.0):
+        z[i] = alpha * t[i]
+    else:
+        z[i] = alpha * t[i] + beta * y[i]
+
+
+@wp.kernel
+def _gather_blocks_kernel(src: wp.array(dtype=mat66d), idx: wp.array(dtype=wp.int32), dst: wp.array(dtype=mat66d)):
+    k = wp.tid()
+    dst[k] = src[idx[k]]
+
+
+# ----------------------------------------------------------------------------
+# Halo exchange
+# ----------------------------------------------------------------------------
+class HaloExchange:
+    """Refreshes halo values from their owners.
+
+    Parameters
+    ----------
+    pmesh : PartitionedMesh
+        Partitions with their send and receive lists.
+    devices : sequence of warp.context.Device
+        Device of each partition.
+    """
+
+    def __init__(self, pmesh: PartitionedMesh, devices: Sequence[wp.context.Device]):
+        self.devices = list(devices)
+        #: (sender q, receiver p, send indices on q's device, receive indices on p's device)
+        self.links: list[tuple[int, int, wp.array, wp.array]] = []
+        for p, part in enumerate(pmesh.parts):
+            for q, ridx in part.recv.items():
+                sidx = pmesh.parts[q].send[p]
+                self.links.append((
+                    q, p,
+                    wp.array(sidx.astype(np.int32), dtype=wp.int32, device=self.devices[q]),
+                    wp.array(ridx.astype(np.int32), dtype=wp.int32, device=self.devices[p]),
+                ))
+        self._buffers: dict[tuple, tuple[wp.array, wp.array]] = {}
+
+    @property
+    def n_values(self) -> int:
+        """int: Number of halo values one exchange moves."""
+        return sum(link[2].shape[0] for link in self.links)
+
+    def _buffer(self, k: int, dtype) -> tuple[wp.array, wp.array]:
+        key = (k, dtype)
+        if key not in self._buffers:
+            q, p, sidx, _ = self.links[k]
+            n = sidx.shape[0]
+            self._buffers[key] = (wp.empty(n, dtype=dtype, device=self.devices[q]),
+                                  wp.empty(n, dtype=dtype, device=self.devices[p]))
+        return self._buffers[key]
+
+    def exchange(self, arrays: Sequence[wp.array]) -> None:
+        """Overwrite the halo values of every partition with the owners' values.
+
+        Parameters
+        ----------
+        arrays : sequence of warp.array
+            One array per partition, first axis over its local nodes; the owned
+            values are read, the halo values written.
+        """
+        remote = []
+        for k, (q, p, sidx, ridx) in enumerate(self.links):
+            n = sidx.shape[0]
+            if n == 0:
+                continue
+            src, dst = arrays[q], arrays[p]
+            if src.device == dst.device:
+                wp.launch(_direct_kernel, dim=n, inputs=[src, sidx, ridx], outputs=[dst], device=dst.device)
+                continue
+            sbuf, _ = self._buffer(k, src.dtype)
+            wp.launch(_pack_kernel, dim=n, inputs=[src, sidx], outputs=[sbuf], device=src.device)
+            remote.append(k)
+        if not remote:
+            return
+        waited = set()
+        for k in remote:
+            q, p, sidx, ridx = self.links[k]
+            sbuf, rbuf = self._buffer(k, arrays[q].dtype)
+            sdev, ddev = self.devices[q], self.devices[p]
+            if sdev.is_cuda and ddev.is_cuda:
+                rstream = wp.get_stream(ddev)
+                rstream.wait_stream(wp.get_stream(sdev))
+                wp.copy(rbuf, sbuf, stream=rstream)
+                waited.add((q, p))
+            else:
+                wp.synchronize_device(sdev)
+                wp.copy(rbuf, sbuf)
+            wp.launch(_unpack_kernel, dim=sidx.shape[0], inputs=[rbuf, ridx], outputs=[arrays[p]], device=ddev)
+        # the sender's next pack must not overwrite a buffer still being copied
+        for q, p in waited:
+            wp.get_stream(self.devices[q]).wait_stream(wp.get_stream(self.devices[p]))
+
+
+# ----------------------------------------------------------------------------
+# Vectors and layout
+# ----------------------------------------------------------------------------
+class PerPart(list):
+    """One object per partition (arrays, sizes, matrices' values).
+
+    A plain list that marks per-partition data: the distributed PTC backend
+    (:class:`rans_warp.solver.backend.DistributedBackend`) passes item ``p`` of
+    every such argument to the launch on partition ``p``.
+    """
+
+
+class DistributedVector:
+    """One Warp array per partition, over its local nodes (owned first).
+
+    Parameters
+    ----------
+    parts : list of warp.array
+        Local arrays.
+    layout : DistributedLayout
+        The layout they follow.
+    """
+
+    def __init__(self, parts: list[wp.array], layout: DistributedLayout):
+        self.parts = parts
+        self.layout = layout
+
+    @property
+    def dtype(self):
+        """Warp dtype of the values."""
+        return self.parts[0].dtype
+
+    def owned(self, p: int) -> wp.array:
+        """View of the owned values of partition ``p``."""
+        return self.parts[p][: self.layout.n_owned[p]]
+
+    def numpy(self) -> np.ndarray:
+        """Global array assembled from the owned values (host copy)."""
+        return self.layout.to_global(self)
+
+    def exchange(self) -> DistributedVector:
+        """Refresh the halo values from their owners (in place); returns ``self``."""
+        self.layout.exchange.exchange(self.parts)
+        return self
+
+
+class DistributedLayout(VectorSpace):
+    """Partitions mapped to devices, with their halo exchange.
+
+    It is the :class:`~rans_warp.linalg.krylov.VectorSpace` of distributed
+    vectors: inner products sum the owned values of every partition.
+
+    Parameters
+    ----------
+    pmesh : PartitionedMesh
+        The partitioned mesh.
+    devices : sequence of warp.context.Device or str, optional
+        Devices; partitions are assigned round-robin
+        (:func:`rans_warp.runtime.assign_partitions_to_devices`). Default: the
+        current Warp device for all.
+    """
+
+    def __init__(self, pmesh: PartitionedMesh, devices: Sequence | None = None):
+        self.pmesh = pmesh
+        devs = [wp.get_device(d) for d in (devices or [wp.get_device()])]
+        self.devices = assign_partitions_to_devices(pmesh.n_parts, devs)
+        self.n_owned = [p.n_owned for p in pmesh.parts]
+        self.n_local = [p.n_local for p in pmesh.parts]
+        self.exchange = HaloExchange(pmesh, self.devices)
+        self._dots = [wp.zeros(1, dtype=wp.float64, device=d) for d in self.devices]
+
+    @property
+    def n_parts(self) -> int:
+        """int: Number of partitions."""
+        return self.pmesh.n_parts
+
+    # -- creation -----------------------------------------------------------
+    def zeros(self, dtype=vec6d) -> DistributedVector:
+        """A zero vector."""
+        return DistributedVector([wp.zeros(n, dtype=dtype, device=d) for n, d in zip(self.n_local, self.devices)],
+                                 self)
+
+    def from_global(self, values: np.ndarray, dtype=vec6d) -> DistributedVector:
+        """Scatter a global nodal array to the partitions (owned and halo values).
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            Global array, first axis over the nodes.
+        dtype : warp type, optional
+            Warp dtype of the local arrays.
+
+        Returns
+        -------
+        DistributedVector
+            A consistent vector.
+        """
+        loc = self.pmesh.scatter(values)
+        return DistributedVector([wp.array(a, dtype=dtype, device=d) for a, d in zip(loc, self.devices)], self)
+
+    def from_local(self, parts: list[wp.array], exchange: bool = True) -> DistributedVector:
+        """Wrap local arrays (optionally refreshing their halos from the owners)."""
+        v = DistributedVector(list(parts), self)
+        return v.exchange() if exchange else v
+
+    def to_global(self, v: DistributedVector) -> np.ndarray:
+        """Global host array from the owned values of a distributed vector."""
+        return self.pmesh.gather([a.numpy() for a in v.parts])
+
+    # -- VectorSpace ---------------------------------------------------------
+    def zeros_like(self, v: DistributedVector) -> DistributedVector:
+        return DistributedVector([wp.zeros_like(a) for a in v.parts], self)
+
+    def empty_like(self, v: DistributedVector) -> DistributedVector:
+        return DistributedVector([wp.empty_like(a) for a in v.parts], self)
+
+    def copy(self, dst: DistributedVector, src: DistributedVector) -> None:
+        for a, b in zip(dst.parts, src.parts):
+            wp.copy(a, b)
+
+    def inner(self, a: DistributedVector, b: DistributedVector) -> float:
+        # launch every partial product first (devices work concurrently), then read them
+        for p in range(self.n_parts):
+            inner_product(a.owned(p), b.owned(p), out=self._dots[p])
+        return float(sum(d.numpy()[0] for d in self._dots))
+
+    def norm(self, v: DistributedVector) -> float:
+        return math.sqrt(max(self.inner(v, v), 0.0))
+
+    def axpy(self, x: DistributedVector, y: DistributedVector, alpha: float, beta: float) -> None:
+        # on the whole local arrays: consistent inputs give consistent results
+        for a, b in zip(x.parts, y.parts):
+            array_axpy(a, b, alpha, beta)
+
+
+# ----------------------------------------------------------------------------
+# Operators
+# ----------------------------------------------------------------------------
+class DistributedMatrix:
+    """A block matrix distributed by rows: one local BSR matrix per partition.
+
+    Each local matrix is over the partition's local nodes; only the rows of the
+    owned nodes are used, so their columns must cover every node they couple
+    to (true for the Jacobian of a local mesh with ``overlap >= 1``).
+
+    Parameters
+    ----------
+    mats : list of warp.sparse.BsrMatrix
+        ``mat66d`` local matrices.
+    layout : DistributedLayout
+        The layout.
+    """
+
+    def __init__(self, mats: list[wps.BsrMatrix], layout: DistributedLayout):
+        self.mats = mats
+        self.layout = layout
+
+    def matvec(self, x: DistributedVector, y: DistributedVector, z: DistributedVector, alpha: float,
+               beta: float) -> None:
+        """:math:`z = \\alpha A x + \\beta y` (``x`` consistent; ``z`` made consistent)."""
+        for p, A in enumerate(self.mats):
+            wp.launch(_bsr_rows_mv_kernel, dim=self.layout.n_owned[p],
+                      inputs=[A.offsets, A.columns, A.values, x.parts[p], y.parts[p], wp.float64(alpha),
+                              wp.float64(beta)],
+                      outputs=[z.parts[p]], device=self.layout.devices[p])
+        z.exchange()
+
+
+def prefix_pattern(pattern: SparsityPattern, n: int) -> tuple[SparsityPattern, wp.array]:
+    """Sparsity of the leading ``n x n`` block of a pattern.
+
+    Parameters
+    ----------
+    pattern : SparsityPattern
+        Pattern of a local matrix.
+    n : int
+        Number of leading rows and columns kept.
+
+    Returns
+    -------
+    sub : SparsityPattern
+        The restricted pattern (no element-to-block maps).
+    blocks : warp.array
+        ``int32`` index, in the parent's block array, of every block of ``sub``.
+    """
+    off = pattern.offsets.numpy()
+    cols = pattern.columns.numpy()
+    rows = np.repeat(np.arange(pattern.n_rows), np.diff(off))
+    keep = np.nonzero((rows < n) & (cols < n))[0]
+    sub_off = np.zeros(n + 1, dtype=np.int32)
+    np.cumsum(np.bincount(rows[keep], minlength=n)[:n], out=sub_off[1:])
+    dev = pattern.device
+    sub = SparsityPattern(n, len(keep), wp.array(sub_off, dtype=wp.int32, device=dev),
+                          wp.array(cols[keep].astype(np.int32), dtype=wp.int32, device=dev), {}, dev)
+    return sub, wp.array(keep.astype(np.int32), dtype=wp.int32, device=dev)
+
+
+class _SchwarzOperator:
+    def __init__(self, owner: AdditiveSchwarz, ops: list):
+        self.owner = owner
+        self.ops = ops
+
+    def matvec(self, x: DistributedVector, y: DistributedVector, z: DistributedVector, alpha: float,
+               beta: float) -> None:
+        s = self.owner
+        for p, op in enumerate(self.ops):
+            dev = s.layout.devices[p]
+            nk, no = s.sizes[p], s.layout.n_owned[p]
+            t = s._tmp[p]
+            if op is None:
+                wp.copy(t, x.parts[p], count=nk)
+            else:
+                op.matvec(x.parts[p][:nk], t, t, 1.0, 0.0)
+            wp.launch(_combine_kernel, dim=no, inputs=[t, y.parts[p], wp.float64(alpha), wp.float64(beta)],
+                      outputs=[z.parts[p]], device=dev)
+        z.exchange()
+
+
+class AdditiveSchwarz:
+    """Restricted additive Schwarz with serial local preconditioners.
+
+    Parameters
+    ----------
+    kind : str
+        Local preconditioner, one of :data:`rans_warp.linalg.precond.KINDS`.
+    patterns : list of SparsityPattern
+        Pattern of each partition's local matrix.
+    layout : DistributedLayout
+        The layout.
+    overlap : int, optional
+        Node levels of overlap :math:`k` (0: block Jacobi over partitions). It
+        is capped at the partition overlap minus one, :math:`L - 1`: the rows
+        of the outermost node level lack cells, and subdomain matrices with
+        such rows (Neumann-like) precondition poorly once the pseudo-time term
+        is small (tested); see :attr:`overlap`.
+    **options
+        Further arguments of :class:`~rans_warp.linalg.precond.Preconditioner`
+        (sweeps, line options); line preconditioners get the local coordinates.
+    """
+
+    def __init__(self, kind: str, patterns: list[SparsityPattern], layout: DistributedLayout, overlap: int = 0,
+                 **options):
+        self.kind = kind
+        self.layout = layout
+        #: Overlap used, :math:`\\min(k, L - 1)`.
+        self.overlap = max(0, min(int(overlap), layout.pmesh.overlap - 1))
+        self.sizes, self.sub, self.maps, self.local, self._tmp, self._sub_mats = [], [], [], [], [], []
+        for part, pat, dev in zip(layout.pmesh.parts, patterns, layout.devices):
+            nk = part.n_up_to_level(self.overlap)
+            if nk == pat.n_rows:
+                sub, blocks = pat, None
+            else:
+                sub, blocks = prefix_pattern(pat, nk)
+            opts = dict(options)
+            if kind in ("line", "line_gs") and "lines" not in opts:
+                opts["coords"] = part.mesh.coords[:nk]
+            self.sizes.append(nk)
+            self.sub.append(sub)
+            self.maps.append(blocks)
+            self.local.append(Preconditioner(kind, sub, **opts))
+            self._tmp.append(wp.zeros(nk, dtype=vec6d, device=dev))
+            self._sub_mats.append(None if blocks is None else sub.make_matrix(mat66d))
+
+    def _restrict(self, p: int, A: wps.BsrMatrix | None) -> wps.BsrMatrix | None:
+        if A is None or self.maps[p] is None:
+            return A
+        out = self._sub_mats[p]
+        wp.launch(_gather_blocks_kernel, dim=self.sub[p].nnz, inputs=[A.values, self.maps[p]], outputs=[out.values],
+                  device=self.layout.devices[p])
+        return out
+
+    def update(self, A: DistributedMatrix, P: DistributedMatrix | None = None) -> _SchwarzOperator | None:
+        """Build the local preconditioners of a distributed matrix.
+
+        Parameters
+        ----------
+        A : DistributedMatrix
+            The matrix.
+        P : DistributedMatrix, optional
+            Matrix to factor instead of ``A`` (see
+            :meth:`rans_warp.linalg.precond.Preconditioner.update`).
+
+        Returns
+        -------
+        object or None
+            Operator with ``matvec(x, y, z, alpha, beta)`` (``None`` for ``"none"``).
+        """
+        if self.kind == "none":
+            return None
+        ops = []
+        for p, pre in enumerate(self.local):
+            Ap = self._restrict(p, A.mats[p])
+            if P is None:
+                ops.append(pre.update(Ap))
+                continue
+            # the dual-CFL matrix needs its own restricted copy
+            Pp = P.mats[p]
+            if self.maps[p] is not None:
+                Pp = self.sub[p].make_matrix(mat66d)
+                wp.launch(_gather_blocks_kernel, dim=self.sub[p].nnz, inputs=[P.mats[p].values, self.maps[p]],
+                          outputs=[Pp.values], device=self.layout.devices[p])
+            ops.append(pre.update(Ap, Pp))
+        return _SchwarzOperator(self, ops)
+
+
+# ----------------------------------------------------------------------------
+# Krylov
+# ----------------------------------------------------------------------------
+def distributed_fgmres(A, b: DistributedVector, x: DistributedVector, M=None, tol: float = 1e-10,
+                       atol: float = 0.0, restart: int = 30, maxiter: int = 1000) -> KrylovResult:
+    """Restarted flexible GMRES on distributed vectors, in place on ``x``.
+
+    The same Arnoldi loop as :func:`rans_warp.linalg.krylov.fgmres`
+    (:func:`~rans_warp.linalg.krylov.fgmres_core`); inner products are global.
+
+    Parameters
+    ----------
+    A : DistributedMatrix or object
+        Operator with ``matvec(x, y, z, alpha, beta)`` on distributed vectors.
+    b : DistributedVector
+        Right-hand side (consistent).
+    x : DistributedVector
+        Initial guess (consistent), overwritten with the solution.
+    M : object, optional
+        Preconditioner, e.g. from :meth:`AdditiveSchwarz.update`.
+    tol, atol : float, optional
+        Relative and absolute tolerances.
+    restart, maxiter : int, optional
+        Krylov subspace size and maximum total iterations.
+
+    Returns
+    -------
+    KrylovResult
+        Iterations and the true final residual.
+    """
+    return fgmres_core(A, b, x, M, tol, atol, restart, maxiter, b.layout)

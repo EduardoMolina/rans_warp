@@ -75,6 +75,11 @@ The development machine (macOS) runs Warp on the CPU only. GPU and multi-GPU
 tests run on a separate Linux GPU machine (AWS) with the same command; tests
 marked ``gpu``/``multigpu`` then execute instead of being skipped.
 
+CUDA reports an illegal memory access (error 700) late, and it breaks the
+device for the rest of the process: only the *first* failing test counts, and
+later "failed to allocate" errors are consequences. Rerun that test alone with
+``CUDA_LAUNCH_BLOCKING=1`` to see the call at fault.
+
 Most discretization and solver tests use the ``cpu_device`` fixture. Set
 ``RANS_WARP_TEST_DEVICE`` to run them on a GPU instead:
 
@@ -105,3 +110,47 @@ error, so one failure does not stop the run. Its stages (``--stages``):
 
    python scripts/gpu_check.py --quick --stages info,bench,consistency   # minutes
    python scripts/gpu_check.py                                            # everything
+
+Multi-GPU scaling
+^^^^^^^^^^^^^^^^^
+
+``scripts/gpu_scaling.py`` runs one case on 1, 2, 4, ... GPUs (one partition
+per GPU, each run in its own process) and tabulates the force coefficients
+against the first run, the steps and Krylov vectors, the speedup of the solver
+time, and the speedup per Krylov vector. The first step of each run, which
+loads kernels and captures graphs, is not timed.
+
+.. code-block:: bash
+
+   python scripts/gpu_scaling.py --steps 30          # DPW-8 W1 Level 1 on 1, 2, 4 GPUs, timing only
+   python scripts/gpu_scaling.py                     # all its steps: forces and timing
+   python scripts/gpu_scaling.py --mesh cases/DPW8-W1/L2.cgns --steps 30
+   python scripts/download_onera_m6.py --turbulent   # a small case that converges fully
+   python scripts/gpu_scaling.py cases/onera_m6/turb_hexa.toml
+
+The two speedups separate the two losses: more Krylov vectors, because the
+preconditioner is weaker on more partitions, and less time saved per vector,
+because of halos, communication and small partitions. Forces are judged (relative
+difference 1e-4, ``--force-tol``) between runs that converged or reduced the
+residual by four orders (``--judge-drop``). The W1 grids (150k nodes on Level 1,
+603k on Level 2) are not in git. The ONERA M6 grid (46,417 nodes) is too small to
+judge speed: the ILU triangular solves launch hundreds of small kernels per
+application, whose cost hardly depends on the partition size.
+Results go to ``results/gpu_scaling/<case>/`` (``scaling.md``, ``scaling.json`` and
+the log of every run).
+
+``scripts/compare_histories.py`` reads the convergence histories of finished runs and
+tabulates the steps and seconds to reach each residual drop and why steps were
+rejected (``--failures``: against the CFL number). Use it to compare solver settings:
+
+.. code-block:: bash
+
+   python scripts/compare_histories.py results/gpu_scaling/*/p4
+
+``scripts/jfnk_step_check.py`` repeats one step from a restart file with several
+finite-difference steps of the JFNK products (``jfnk_epsilon``) and tabulates the true
+linear residuals. Use it when JFNK linear solves fail:
+
+.. code-block:: bash
+
+   python scripts/jfnk_step_check.py case.toml --restart results/case_restart.h5 --cfl 985

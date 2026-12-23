@@ -338,6 +338,14 @@ Sections
         - Switch to Jacobian-free Newton below this relative residual.
           ``inf`` uses JFNK from the first step (the exact action of the full
           residual, with the assembled matrix only in the preconditioner).
+      * - ``jfnk_epsilon``
+        - 1.49e-8
+        - Relative finite-difference step of the JFNK products.
+          ``scripts/jfnk_step_check.py`` tests values on a restart file.
+      * - ``jfnk_norm``
+        - ``"state"``
+        - ``"scaled"`` measures that step in the unknowns scaled by
+          ``turbulence_scale``. Experimental.
       * - ``controller``
         - ``"ser"``
         - ``"ahrabi"``: the PTC controller of Ahrabi and Mavriplis (2020),
@@ -378,6 +386,11 @@ Sections
           and Mavriplis with a single block), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
+      * - ``schwarz_overlap``
+        - 1
+        - Partitioned runs (``[parallel]``): node levels of overlap of the
+          additive-Schwarz preconditioner around ``preconditioner``; 0 is block
+          Jacobi over the partitions.
 
    See :doc:`../theory_manual/temporal_nonlinear` for what they control.
 ``[output]``
@@ -390,6 +403,11 @@ Sections
    many steps, so that a run that is stopped (or killed) can be continued.
 ``[runtime]``
    ``device``: a Warp device alias (``"cpu"``, ``"cuda:0"``).
+``[parallel]``
+   Runs on several devices (see below): ``partitions`` (default 1, the serial
+   solver), ``method`` (``"rcb"`` or ``"metis"``), ``devices`` (``"auto"``:
+   every GPU, else the CPU; a number of GPUs; or a list of aliases) and
+   ``overlap`` (cell layers per partition; default: chosen automatically).
 
 Restarting a run
 ----------------
@@ -463,8 +481,40 @@ Choosing devices
    select_devices(["cuda:1"])  # a specific GPU
    select_devices("cpu")       # force the CPU
 
-Runs use a single device until multi-GPU support (M7). The CPU device works
-for small cases and tests; production cases target GPUs.
+The CPU device works for small cases and tests; production cases target GPUs.
+
+Running on several GPUs
+-----------------------
+
+``[parallel] partitions = N`` splits the mesh into ``N`` partitions, assigned
+round-robin to the devices of ``[parallel] devices``
+(:doc:`../theory_manual/parallelization`):
+
+.. code-block:: toml
+
+   [parallel]
+   partitions = 8
+   devices = "auto"          # every GPU of the node
+
+   [solver]
+   preconditioner = "ilub"   # applied on each partition (additive Schwarz)
+   schwarz_overlap = 1       # node levels shared between neighbor partitions
+
+The solver is the same PTC Newton-Krylov method with the same settings. Only
+the preconditioner changes: it becomes additive Schwarz, the selected
+preconditioner applied to each partition with ``schwarz_overlap`` levels of
+overlap (0: block Jacobi over the partitions). It weakens as partitions get
+smaller, so expect more GMRES iterations per step than in a serial run. With
+one level of overlap the number of nonlinear steps was unchanged in the tests.
+Partitions get the cell layers they need
+(:func:`~rans_warp.solver.driver.partition_overlap`: 3 for viscous runs, at least
+``schwarz_overlap + 1``). More partitions than devices is allowed (several
+per GPU), and with ``devices = "cpu"`` the partitioned solver runs on the CPU.
+Output files, forces, restart files and the history are the same as for a
+serial run, on the global mesh (restart files are interchangeable between
+serial and partitioned runs). ``scripts/gpu_scaling.py`` compares a case on several
+GPU counts (:doc:`../developer_guide/testing`). Implicit residual smoothing
+(``irs_coefficient``) is not available on partitions.
 
 Other commands
 --------------

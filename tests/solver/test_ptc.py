@@ -156,6 +156,7 @@ def test_ptc_holds_cfl_on_clean_steps(cpu_device):
 
 def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
     """Krylov solvers call z = alpha*A x + beta*y with beta = 0 on uninitialized y."""
+    from rans_warp.solver.backend import SerialBackend
     from rans_warp.solver.ptc import _jfnk_operator
 
     disc, Ue = _mms_problem("hex", 2, cpu_device)
@@ -163,13 +164,47 @@ def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
     co = disc.coefficients(U)
     R = disc.residual(U, co)
     n = disc.mesh.n_nodes
-    op = _jfnk_operator(disc, U, R, disc.nodal_time_scale(co), 10.0, n, cpu_device)
+    op = _jfnk_operator(disc, SerialBackend(disc, n), U, R, disc.nodal_time_scale(co), 10.0)
     x = wp.array(np.random.default_rng(0).normal(size=(n, 6)), dtype=vec6d, device=cpu_device)
     ref = wp.zeros_like(x)
     op.matvec(x, ref, ref, 1.0, 0.0)
     y = wp.array(np.full((n, 6), np.nan), dtype=vec6d, device=cpu_device)
     op.matvec(x, y, y, 1.0, 0.0)
     np.testing.assert_array_equal(y.numpy(), ref.numpy())
+
+
+@pytest.mark.parametrize("norm", ["state", "scaled"])
+def test_jfnk_step_uses_the_chosen_norm(norm, cpu_device):
+    """The perturbation is eps (1 + |U|) v/|v|, with the norms of the scaled unknowns for "scaled"."""
+    from rans_warp.solver.backend import SerialBackend
+    from rans_warp.solver.ptc import _jfnk_operator, _Scaling
+
+    C, eps, w = 1000.0, 1e-6, np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1e-3])
+    disc, Ue = _mms_problem("hex", 2, cpu_device)
+    U0 = np.array(Ue)
+    U0[:, 5] = 500.0  # dominates |U|
+    U = wp.array(U0, dtype=vec6d, device=cpu_device)
+    R = disc.residual(U, disc.coefficients(U))
+    dts = disc.nodal_time_scale(disc.coefficients(U))
+    n = disc.mesh.n_nodes
+    bk = SerialBackend(disc, n)
+    seen = []
+
+    class Spy:
+        def residual(self, Up, coeffs, out):
+            seen.append(Up.numpy() - U0)
+            return disc.residual(Up, coeffs, out=out)
+
+    op = _jfnk_operator(Spy(), bk, U, R, dts, 10.0, scaling=_Scaling(C, bk, U), epsilon=eps, norm=norm)
+    v = np.random.default_rng(1).normal(size=(n, 6))
+    x = wp.array(v, dtype=vec6d, device=cpu_device)
+    z = wp.zeros_like(x)
+    op.matvec(x, z, z, 1.0, 0.0)
+    size = 1.0 + np.linalg.norm(U0 * (w if norm == "scaled" else 1.0))
+    got = np.linalg.norm(seen[0] * (w if norm == "scaled" else 1.0))
+    assert got == pytest.approx(eps * size, rel=1e-6)
+    with pytest.raises(ValueError, match="jfnk_norm"):
+        PTCSettings(jfnk_norm="other")
 
 
 @pytest.mark.parametrize("pc", ["ilu0", "ilu0_iterative", "block_jacobi_direct"])

@@ -27,7 +27,7 @@ implemented in :func:`rans_warp.linalg.krylov.fgmres` from Warp primitives:
 
 * Each cycle of :math:`m` (``restart``) iterations builds an Arnoldi basis
   :math:`v_1,\dots,v_m` with modified Gram-Schmidt. The dot products use
-  :func:`warp.utils.array_inner` and the updates use
+  :func:`rans_warp.linalg.reductions.inner_product` and the updates use
   :func:`warp.fem.linalg.array_axpy`; all vectors stay on the device.
 * The preconditioned directions :math:`z_j = M_j^{-1} v_j` are stored, so the
   preconditioner may change between iterations (*flexible*). The update is
