@@ -10,11 +10,11 @@
 # Solver settings: those of cases/DPW8-W1, without shock capturing (M 0.2). They have not been tuned here.
 # Memory: 19.6 million Jacobian blocks, 5.6 GB per matrix; three matrices (Jacobian, dual-CFL, ILU) and the
 # Krylov vectors take about 39 GB in total, so the grid does not fit on one 24 GB GPU: 4 partitions below.
-# Status (2026-12-23): steps 123-137 of a user run at alpha 10 (100 Krylov vectors, JFNK on): forces steady,
-# CL 1.1873, CD 0.15563, CM -0.1014, but the residual cycles between 4e-4 and 2.5e-3. GMRES always stops at
-# 100 vectors; the linear residual grows from 1e-3 at CFL 3e3 to 0.2 at 2.5e4, where steps are rejected and the
-# CFL number falls back. 10 of the 15 JFNK solves were wasted (retried or rejected). Hence, not tested yet:
-# 200 vectors, cfl_max = 1e4, no JFNK.
+# Status (2026-12-23, user, 4x A10G, alpha 10): forces steady from step 120 on, CL 1.1873, CD 0.15563, CM -0.1014,
+# but the residual stalls near 2e-3 (it cycled between 4e-4 and 2.5e-3 with 100 vectors and JFNK). With the settings
+# below every linear solve meets linear_tol; steps are rejected in the line search because the residual jumps to
+# about 1.57e-2 along the update, whatever the CFL number (77 to 1e4) and the relaxation (0.25, 0.5). Cause open:
+#   python scripts/residual_check.py cases/HLPW6-TC1/case.toml --restart cases/HLPW6-TC1/output/tc1_4a_a10_restart.h5
 # Run:  rans-warp run cases/HLPW6-TC1/case.toml
 
 [mesh]
@@ -66,7 +66,7 @@ viscous_strong_residual = false
 controller = "ahrabi"
 cfl_initial = 1.0
 cfl_beta = 1.5
-cfl_max = 1e4                          # above it the linear solves are too poor (see Status)
+cfl_max = 1e4                          # at 2.5e4 the linear solves are poor (0.2 after 100 vectors)
 omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
