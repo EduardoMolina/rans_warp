@@ -3,7 +3,7 @@ Input and output files
 
 .. admonition:: Status
 
-   Mesh input (CGNS, SU2, VTK), mesh conversion and PyVista output of meshes
+   Mesh input (CGNS, SU2, UGRID, VTK), mesh conversion and PyVista output of meshes
    and nodal fields are implemented (M1). Solutions are written as VTK files and
    restart files as HDF5 (:mod:`rans_warp.io.restart`; see
    :doc:`running`, "Restarting a run").
@@ -15,13 +15,13 @@ Reading a mesh
 
    from rans_warp.io import read_mesh, inspect_mesh
 
-   mesh = read_mesh("crm_wb.cgns")        # or "grid.su2", "grid.vtu"
+   mesh = read_mesh("crm_wb.cgns")        # or "grid.su2", "grid.lb8.ugrid", "grid.vtu"
    print(mesh.summary())
    print(inspect_mesh(mesh).text())       # orientation and boundary checks
 
 :func:`~rans_warp.io.mesh_io.read_mesh` chooses the reader from the
-extension (``.su2`` for SU2, ``.vtu``/``.vtk`` for VTK) and otherwise reads
-CGNS. By default it then:
+extension (``.su2`` for SU2, ``.ugrid`` for UGRID, ``.vtu``/``.vtk`` for VTK) and
+otherwise reads CGNS. By default it then:
 
 * reverses the node order of cells with negative volume (generators that use
   the opposite orientation convention), and
@@ -103,6 +103,31 @@ The SU2 native ASCII format (``.su2``) is read and written:
 SU2 markers carry no boundary-condition type; it is given in the case file.
 SU2 uses the VTK node ordering, which equals the CGNS ordering for these
 cells, so no reordering is needed.
+
+UGRID meshes
+------------
+
+AFLR3/UGRID volume meshes (``.ugrid``) are read and written. The part of the
+name before the extension gives the storage: ``grid.ugrid`` is ASCII,
+``grid.b8.ugrid`` big-endian C binary with 64-bit reals, ``grid.lb8.ugrid`` the
+little-endian form; ``b4``/``lb4`` (32-bit reals), ``b8l``/``lb8l`` (64-bit
+integers) and the Fortran forms ``r8``, ``lr8``, ``r4``, ``lr4`` (up to 2 GiB) are
+supported too. A binary file whose size does not fit its name is rejected.
+
+Marker names come from the FUN3D ``.mapbc`` file next to the grid
+(``grid.mapbc`` or ``grid.lb8.mapbc``)::
+
+   3
+   1  6662  symmetry
+   2  5000  farfield
+   3  4000  wing
+
+Surfaces with the same family name and number form one marker. The numbers 3000
+(tangency), 4000 (no-slip), 5000 and 5050 (far field) and 6661-6663 (symmetry)
+set the marker's boundary-condition type; markers with other numbers must be
+listed in the case file. Without a ``.mapbc`` file the markers are named after
+the surface IDs, and ``[boundaries]`` uses these numbers as keys (``3 =
+"no_slip_adiabatic"``).
 
 VTK meshes
 ----------

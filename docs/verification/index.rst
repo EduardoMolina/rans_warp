@@ -36,8 +36,8 @@ Tests in ``tests/mesh`` and ``tests/io``:
   to the right block; assembling through the map gives the expected matrix.
 * **I/O**: CGNS round trips (separate, ``MIXED`` with and without offsets,
   face-center and vertex BCs), multi-zone merging, BC types from families,
-  SU2 round trips and variants, identical meshes from CGNS and SU2, error
-  handling for unsupported content, ADF conversion path.
+  SU2 round trips and variants, identical meshes from CGNS and SU2, UGRID
+  round trips in every storage and the UGRID pyramid ordering, error handling for unsupported content, ADF conversion path.
 
 Results: scalar SUPG prototype (M2)
 -----------------------------------
