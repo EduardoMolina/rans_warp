@@ -383,7 +383,10 @@ Sections
           default), ``"ilub"`` (``ilub_sweeps`` damped Richardson
           iterations, default 20, with relaxation ``ilub_relaxation``, 0.4, on
           the ILU(0) of the dual-CFL matrix: the ILUB preconditioner of Ahrabi
-          and Mavriplis with a single block), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
+          and Mavriplis with a single block), ``"iluk"`` (block ILU(k) with
+          ``ilu_fill`` levels of fill, default 1: fewer iterations at high CFL
+          for about twice the memory of the factors on hexahedra),
+          ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
       * - ``schwarz_overlap``

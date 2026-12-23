@@ -132,6 +132,16 @@ with no overlap; one level of overlap brought the iteration count back to the
 serial one on the Euler test systems. The effect on stiff RANS systems
 (where ILU(0) across a boundary layer matters most) is to be measured.
 
+Transposed systems
+------------------
+
+With two or more cell layers the transposed matrix needs no communication. The rows of the
+nodes of level 1 are complete, so partition :math:`p` holds the blocks
+:math:`J_{ji}^T` of every row :math:`i` it owns, and transposing its local matrix gives
+its rows of :math:`J^T`. The same holds for the Schwarz subdomains
+(:math:`k \le L - 1`). :class:`~rans_warp.solver.linearized.LinearizedSolver` rejects
+transposed solves on partitions with a single layer.
+
 Partitioned PTC
 ---------------
 

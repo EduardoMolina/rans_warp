@@ -157,3 +157,12 @@ linear residuals. Use it when JFNK linear solves fail:
 .. code-block:: bash
 
    python scripts/jfnk_step_check.py case.toml --restart results/case_restart.h5 --cfl 985
+
+``scripts/linear_solve_check.py`` solves :math:`J x = b` and :math:`J^T y = c` without the time
+term about a converged run (exit gate of M11), for the response to the angle of attack
+and for the pressure lift. Both solves give the lift slope; the script prints iterations, times
+and the difference of the two slopes, and returns 1 if a solve missed the tolerance:
+
+.. code-block:: bash
+
+   python scripts/linear_solve_check.py case.toml --restart results/case_restart.h5 --fill 0,1,2
