@@ -157,6 +157,7 @@ _COMPRESSION = wp.constant(wp.float64(LARSSON_COMPRESSION))
 _W_VORT = wp.constant(wp.float64(LARSSON_DENOMINATOR[0]))
 _W_SOUND = wp.constant(wp.float64(LARSSON_DENOMINATOR[1]))
 _SMOOTHING = wp.constant(wp.float64(LARSSON_SMOOTHING))
+_mat83d = wp.types.matrix(shape=(8, 3), dtype=wp.float64)
 _HALF_PI = wp.constant(wp.float64(0.5 * math.pi))
 
 
@@ -336,21 +337,41 @@ def _wave_sums(u: wp.vec3d, c: wp.float64, jinv_t: wp.mat33d, dNc: wp.array3d(dt
 
 
 @wp.func
-def _max_gradient(jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64)) -> wp.float64:
-    """:math:`\\max_k |\\nabla\\phi_k|` at the cell center (only compared with, never differentiated)."""
-    s = wp.float64(0.0)
+def _node_gradients(jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64)) -> _mat83d:
+    """:math:`\\nabla\\phi_k` at the cell center, one row per node (zero rows beyond the nodes of the cell)."""
+    A = _mat83d()
     for k in range(dNc.shape[1]):
-        s = wp.max(s, wp.length(_grad_n(jinv_t, dNc, 0, k)))
+        g = _grad_n(jinv_t, dNc, 0, k)
+        for j in range(3):
+            A[k, j] = g[j]
+    return A
+
+
+@wp.func
+def _max_gradient(gn: _mat83d) -> wp.float64:
+    """:math:`\\max_k |\\nabla\\phi_k|` (only compared with, never differentiated)."""
+    s = wp.float64(0.0)
+    for k in range(8):
+        s = wp.max(s, wp.length(wp.vec3d(gn[k, 0], gn[k, 1], gn[k, 2])))
     return s
 
 
 @wp.func
-def _directional_sum(d: wp.vec3d, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64)) -> wp.float64:
-    """:math:`\\sum_k |\\mathbf d\\cdot\\nabla\\phi_k|` at the cell center."""
+def _directional_sum(d: wp.vec3d, gn: _mat83d) -> wp.float64:
+    """:math:`\\sum_k |\\mathbf d\\cdot\\nabla\\phi_k|`."""
     s = wp.float64(0.0)
-    for k in range(dNc.shape[1]):
-        s += wp.abs(wp.dot(d, _grad_n(jinv_t, dNc, 0, k)))
+    for k in range(8):
+        s += wp.abs(wp.dot(d, wp.vec3d(gn[k, 0], gn[k, 1], gn[k, 2])))
     return s
+
+
+@wp.func
+def _temperature(U: vec6d) -> wp.float64:
+    """:math:`T = \\gamma p/\\rho`."""
+    rho = U[0]
+    u = wp.vec3d(U[1], U[2], U[3]) / rho
+    p = GAMMA1 * (U[4] - wp.float64(0.5) * rho * wp.dot(u, u))
+    return (GAMMA1 + wp.float64(1.0)) * p / rho
 
 
 @wp.func
@@ -501,6 +522,131 @@ def _enthalpy_matrix(U: vec6d) -> mat66d:
     return T
 
 
+@wp.func
+def _gradient_matrix(gx: vec6d, gy: vec6d, gz: vec6d) -> mat36d:
+    """Rows :math:`\\partial_x U, \\partial_y U, \\partial_z U`."""
+    G = mat36d()
+    for m in range(6):
+        G[0, m] = gx[m]
+        G[1, m] = gy[m]
+        G[2, m] = gz[m]
+    return G
+
+
+@wp.func
+def _center_diffusivities(U: vec6d, vp: ViscousParams) -> wp.vec2d:
+    """Diffusivities in tau and in the time-step scale: viscous and heat-conducting part, SA equation.
+
+    :math:`c_\\mu\\max(4/3\\,\\mu_e, \\gamma(\\mu/Pr + \\mu_t/Pr_t))/\\rho` (zero for inviscid
+    flow) and :math:`c_\\mu(\\mu + \\rho\\tilde\\nu f_n)/(\\sigma\\rho)`.
+    """
+    if vp.c_mu <= wp.float64(0.0):
+        return wp.vec2d()
+    rho = U[0]
+    gam = GAMMA1 + wp.float64(1.0)
+    mu = viscosity(_temperature(U), vp.law, vp.S)
+    mut = wp.float64(0.0)
+    if vp.turb != 0:
+        mut = sa_eddy_viscosity(U[5], mu)
+    kq = gam * GAMMA1 * (vp.c_q * mu + vp.c_qt * mut) / vp.c_mu
+    nu_v = vp.c_mu * wp.max(wp.float64(4.0) / wp.float64(3.0) * (mu + mut), kq) / rho
+    nu_sa = nu_v
+    if vp.turb != 0:
+        nu_sa = wp.max(vp.c_mu / SIGMA * (mu + U[5] * sa_fn(U[5] / mu)) / rho, wp.float64(0.0))
+    return wp.vec2d(nu_v, nu_sa)
+
+
+@wp.func
+def _sa_stiffness(U: vec6d, G: mat36d, d: wp.float64, vp: ViscousParams) -> wp.float64:
+    """SA source stiffness :math:`|\\partial S/\\partial(\\rho\\tilde\\nu)|` in tau at wall distance ``d``.
+
+    With RC, :math:`f_{r1}` without the :math:`\\tilde r` term (no recovered strain-rate gradient here).
+    """
+    e5 = vec6d()
+    e5[5] = wp.float64(1.0)
+    return wp.abs(sa_source_tangent(U, G, wp.max(d, wp.float64(1.0e-30)), viscosity(_temperature(U), vp.law, vp.S), e5,
+                                    mat36d(), wp.float64(0.0), vp.c_mu, vp.ft2, vp.rc, wp.mat33d(), wp.mat33d(),
+                                    wp.mat33d())[1])
+
+
+@wp.struct
+class ShockParams:
+    """Shock-capturing settings passed to kernels.
+
+    Attributes
+    ----------
+    coef : float64
+        Multiplier :math:`C` (0: no shock capturing).
+    beta : int32
+        YZ\\ :math:`\\beta` exponent (0: average of 1 and 2).
+    kappa : float64
+        Regularization of the :math:`\\beta = 1` term.
+    method : int32
+        Id in :data:`SC_METHODS`.
+    ramp : vec3d
+        Pressure switch: :math:`\\kappa_s p_\\infty, x_s, x_e`.
+    Yinv : vec6d
+        Reciprocal reference values of the YZ\\ :math:`\\beta` norms.
+    """
+
+    coef: wp.float64
+    beta: wp.int32
+    kappa: wp.float64
+    method: wp.int32
+    ramp: wp.vec3d
+    Yinv: vec6d
+
+
+@wp.func
+def _shock_viscosity(U: vec6d, gx: vec6d, gy: vec6d, gz: vec6d, S: vec6d, gn: _mat83d, s_v: wp.float64, hs: wp.float64,
+                     sc: ShockParams) -> wp.float64:
+    """Shock-capturing viscosity :math:`\\nu_e` from the state and its gradient at the cell center.
+
+    ``gn``: :func:`_node_gradients` (no array arguments: Warp 1.19 cannot
+    apply ``wp.grad`` to functions that have them).
+    """
+    if sc.coef <= wp.float64(0.0):
+        return wp.float64(0.0)
+    rho = U[0]
+    u = wp.vec3d(U[1], U[2], U[3]) / rho
+    p = GAMMA1 * (U[4] - wp.float64(0.5) * rho * wp.dot(u, u))
+    c = wp.sqrt((GAMMA1 + wp.float64(1.0)) * p / rho)
+    if sc.method == 1:
+        return sc.coef * (wp.length(u) + c) * hs * _larsson_switch(U, gx, gy, gz, c, hs)
+    if sc.method == 2:
+        # pressure switch of Ahrabi and Mavriplis: compression along the streamline across the cell
+        un = wp.length(u)
+        he = wp.float64(1.0) / wp.sqrt(s_v)
+        if un > wp.float64(0.0):
+            dpu = _dp_du(U)
+            gp = wp.vec3d(wp.dot(dpu, gx), wp.dot(dpu, gy), wp.dot(dpu, gz))
+            dps = he * wp.dot(u, gp) / un
+            if dps > wp.float64(0.0):
+                eps_s = dps / (dps + sc.ramp[0])
+                return sc.coef * _ramp(eps_s, sc.ramp[1], sc.ramp[2]) * (un + c) * he
+        return wp.float64(0.0)
+    grho = wp.vec3d(gx[0], gy[0], gz[0])
+    lg = wp.length(grho)
+    # direction of the density gradient, unless it changes the density by less than 1e-8 across the cell
+    # (round-off of a uniform density, e.g. an impulsive start: a random direction would give a huge h)
+    if not lg > wp.float64(1.0e-8) * rho * _max_gradient(gn):
+        return wp.float64(0.0)
+    h2 = wp.float64(1.0) / _directional_sum(grho / lg, gn)  # h / 2
+    g2 = _flow_norm2(sc.Yinv, gx) + _flow_norm2(sc.Yinv, gy) + _flow_norm2(sc.Yinv, gz)
+    # off when the scaled state varies by less than 1e-10 across the cell (round-off)
+    d = h2 * wp.sqrt(g2)  # scaled variation of the state across the cell
+    if not d > wp.float64(1.0e-10):
+        return wp.float64(0.0)
+    zn = wp.sqrt(_flow_norm2(sc.Yinv, _strong_residual(U, gx, gy, gz, S)))
+    nu2 = zn * h2 * h2
+    nu1 = nu2 / wp.sqrt(d * d + sc.kappa * sc.kappa)  # regularized zn * h2 / |grad U|
+    if sc.beta == 1:
+        return sc.coef * nu1
+    if sc.beta == 2:
+        return sc.coef * nu2
+    return sc.coef * wp.float64(0.5) * (nu1 + nu2)
+
+
 # ----------------------------------------------------------------------------
 # Kernels
 # ----------------------------------------------------------------------------
@@ -513,14 +659,9 @@ def _coefficients_kernel(
     U: wp.array(dtype=vec6d),
     vs: int,
     Sc: wp.array(dtype=vec6d),
-    Yinv: vec6d,
     eps: wp.float64,
     supg: int,
-    sc_coef: wp.float64,
-    sc_beta: int,
-    sc_kappa: wp.float64,
-    sc_method: int,
-    sc_par: wp.vec3d,
+    sc: ShockParams,
     hs: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     wd: wp.array(dtype=wp.float64),
@@ -543,36 +684,12 @@ def _coefficients_kernel(
     p = GAMMA1 * (Uc[4] - wp.float64(0.5) * rho * wp.dot(u, u))
     c = wp.sqrt((GAMMA1 + wp.float64(1.0)) * p / rho)
 
-    # viscous diffusivity c_mu max(4/3 mu_e, gamma (mu/Pr + mu_t/Pr_t)) / rho (zero for inviscid flow), SA
-    # diffusivity c_mu (mu + rho nut f_n) / (sigma rho) and SA source stiffness |dS/d(rho nut)|
-    nu_v = wp.float64(0.0)
-    nu_sa = wp.float64(0.0)
-    src = wp.float64(0.0)
-    if vp.c_mu > wp.float64(0.0):
-        gam = GAMMA1 + wp.float64(1.0)
-        T = gam * p / rho
-        mu = viscosity(T, vp.law, vp.S)
-        mut = wp.float64(0.0)
-        if vp.turb != 0:
-            mut = sa_eddy_viscosity(Uc[5], mu)
-        kq = gam * GAMMA1 * (vp.c_q * mu + vp.c_qt * mut) / vp.c_mu
-        nu_v = vp.c_mu * wp.max(wp.float64(4.0) / wp.float64(3.0) * (mu + mut), kq) / rho
-        nu_sa = nu_v
-        if vp.turb != 0:
-            nu_sa = wp.max(vp.c_mu / SIGMA * (mu + Uc[5] * sa_fn(Uc[5] / mu)) / rho, wp.float64(0.0))
-            dc = _interp_scalar(wd, conn, e, Nc, 0)
-            G = mat36d()
-            for m in range(6):
-                G[0, m] = gx[m]
-                G[1, m] = gy[m]
-                G[2, m] = gz[m]
-            e5 = vec6d()
-            e5[5] = wp.float64(1.0)
-            # RC: f_r1 without the r~ term (no recovered strain-rate gradient here)
-            src = wp.abs(sa_source_tangent(Uc, G, wp.max(dc, wp.float64(1.0e-30)), mu, e5, mat36d(), wp.float64(0.0),
-                                           vp.c_mu, vp.ft2, vp.rc, wp.mat33d(), wp.mat33d(), wp.mat33d())[1])
+    diffusivity = _center_diffusivities(Uc, vp)
+    nu_v = diffusivity[0]
+    nu_sa = diffusivity[1]
     # The sums over the nodes are used nonlinearly below, so they are formed in functions: reverse mode does not
-    # restore values accumulated in a loop of the kernel itself (developer guide, Warp usage).
+    # restore values accumulated in a loop of the kernel itself (developer guide, Warp usage). The state-dependent
+    # terms are functions because rans_warp.discretization.linearization differentiates them for the exact Jacobian.
     sums = _wave_sums(u, c, jinv_t, dNc)
     s_v = sums[1]
     s_dt = sums[0] + wp.max(nu_v, nu_sa) * s_v
@@ -581,48 +698,16 @@ def _coefficients_kernel(
         for m in range(5):
             tinv[m, m] += nu_v * s_v
         tinv[5, 5] += nu_sa * s_v
-        tinv[5, 5] += src
+        if vp.turb != 0:
+            tinv[5, 5] += _sa_stiffness(Uc, _gradient_matrix(gx, gy, gz), _interp_scalar(wd, conn, e, Nc, 0), vp)
         tau[e] = _inverse6(tinv)
     else:
         tau[e] = mat66d()
     dt[e] = wp.float64(1.0) / s_dt
-
-    nu[e] = wp.float64(0.0)
-    if sc_coef > wp.float64(0.0) and sc_method == 1:
-        nu[e] = sc_coef * (wp.length(u) + c) * hs[e] * _larsson_switch(Uc, gx, gy, gz, c, hs[e])
-    elif sc_coef > wp.float64(0.0) and sc_method == 2:
-        # pressure switch of Ahrabi and Mavriplis: compression along the streamline across the cell
-        un = wp.length(u)
-        he = wp.float64(1.0) / wp.sqrt(s_v)
-        if un > wp.float64(0.0):
-            dpu = _dp_du(Uc)
-            gp = wp.vec3d(wp.dot(dpu, gx), wp.dot(dpu, gy), wp.dot(dpu, gz))
-            dps = he * wp.dot(u, gp) / un
-            if dps > wp.float64(0.0):
-                eps_s = dps / (dps + sc_par[0])
-                nu[e] = sc_coef * _ramp(eps_s, sc_par[1], sc_par[2]) * (un + c) * he
-    elif sc_coef > wp.float64(0.0):
-        grho = wp.vec3d(gx[0], gy[0], gz[0])
-        lg = wp.length(grho)
-        g2 = _flow_norm2(Yinv, gx) + _flow_norm2(Yinv, gy) + _flow_norm2(Yinv, gz)
-        h2 = wp.float64(0.0)  # h / 2
-        # direction of the density gradient, unless it changes the density by less than 1e-8 across the cell
-        # (round-off of a uniform density, e.g. an impulsive start: a random direction would give a huge h)
-        if lg > wp.float64(1.0e-8) * rho * _max_gradient(jinv_t, dNc):
-            h2 = wp.float64(1.0) / _directional_sum(grho / lg, jinv_t, dNc)
-        # off when the scaled state varies by less than 1e-10 across the cell (round-off)
-        d = h2 * wp.sqrt(g2)  # scaled variation of the state across the cell
-        if d > wp.float64(1.0e-10):
-            Z = _strong_residual(Uc, gx, gy, gz, Sc[e])
-            zn = wp.sqrt(_flow_norm2(Yinv, Z))
-            nu2 = zn * h2 * h2
-            nu1 = nu2 / wp.sqrt(d * d + sc_kappa * sc_kappa)  # regularized zn * h2 / |grad U|
-            if sc_beta == 1:
-                nu[e] = sc_coef * nu1
-            elif sc_beta == 2:
-                nu[e] = sc_coef * nu2
-            else:
-                nu[e] = sc_coef * wp.float64(0.5) * (nu1 + nu2)
+    h = wp.float64(0.0)
+    if sc.method == 1:
+        h = hs[e]
+    nu[e] = _shock_viscosity(Uc, gx, gy, gz, Sc[e], _node_gradients(jinv_t, dNc), s_v, h, sc)
 
 
 @wp.kernel
@@ -911,6 +996,18 @@ class EulerDiscretization:
         """
         return None
 
+    def _shock_params(self) -> ShockParams:
+        """Shock-capturing settings as a kernel struct."""
+        st = self.settings
+        sc = ShockParams()
+        sc.coef = st.sc_coefficient if st.shock_capturing else 0.0
+        sc.beta = 0 if st.sc_beta is None else st.sc_beta
+        sc.kappa = st.sc_smoothing
+        sc.method = SC_METHODS[st.sc_method]
+        sc.ramp = wp.vec3d(st.sc_pressure_kappa * self.freestream.pressure, *st.sc_pressure_ramp)
+        sc.Yinv = self._Yinv
+        return sc
+
     def _shock_width(self, ct: CellType) -> wp.array:
         """Cell length scale :math:`h_s = V_e/S_e` of the Larsson shock capturing (a dummy array otherwise)."""
         if not hasattr(self, "_hs"):
@@ -1062,8 +1159,6 @@ class EulerDiscretization:
             The frozen per-cell coefficients.
         """
         st = self.settings
-        sc = st.sc_coefficient if st.shock_capturing else 0.0
-        beta = 0 if st.sc_beta is None else st.sc_beta
         rg = self._record_gradients
         tau, nu, dt = {}, {}, {}
         extra = self._strong_source_terms(U)
@@ -1080,12 +1175,9 @@ class EulerDiscretization:
                           device=self.device)
             wp.launch(
                 _coefficients_kernel, dim=ne,
-                inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._vs, Sc, self._Yinv,
-                        wp.float64(st.entropy_fix), int(st.stabilization == "supg"), wp.float64(sc), beta,
-                        wp.float64(st.sc_smoothing), SC_METHODS[st.sc_method],
-                        wp.vec3d(st.sc_pressure_kappa * self.freestream.pressure, *st.sc_pressure_ramp),
-                        self._shock_width(ct),
-                        *self._viscous_coefficient_args()],
+                inputs=[self.dmesh.coords, conn, ref.N_center, ref.dN_center, U, self._vs, Sc,
+                        wp.float64(st.entropy_fix), int(st.stabilization == "supg"), self._shock_params(),
+                        self._shock_width(ct), *self._viscous_coefficient_args()],
                 outputs=[tau[ct], nu[ct], dt[ct]], device=self.device,
             )
         return CellCoefficients(tau, nu, dt, None if extra is None else extra[1])

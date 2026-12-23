@@ -419,7 +419,26 @@ message**. The rules for code that a tape records:
   is differentiated wrongly with the default options.
 * **Searches need an empty adjoint**: the reverse of the ``while`` loop in
   :func:`~rans_warp.mesh.connectivity.find_block` did not terminate.
+* **``wp.grad`` needs reverse code for nested functions.** In a kernel with
+  ``enable_backward=False`` (the setting that Warp recommends with
+  ``wp.grad``), Warp 1.19 generates none for the functions that the
+  differentiated function calls, unless another kernel with a backward pass
+  uses them, and the derivative through them is zero, without a message. Give
+  the module a kernel with ``enable_backward=True`` that calls the
+  differentiated functions (``_reverse_code_kernel`` in
+  :mod:`~rans_warp.discretization.linearization`; it is never launched).
+  Warp 1.20 does not need it.
+* Warp 1.19 cannot apply ``wp.grad`` to a function with array arguments; pass
+  values (``_node_gradients`` in :mod:`~rans_warp.discretization.euler`).
 * Gradients flow only through arrays created with ``requires_grad=True``. Work
   arrays of the discretizations get it while a ``ResidualTape`` records, and
   not otherwise. Arrays computed on the host (wall distance, face tables, cell
   widths) are constants to the tape.
+
+**Decision**: the assembled exact Jacobian
+(:func:`~rans_warp.discretization.linearization.exact_jacobian`) uses
+``wp.grad`` inside a kernel for the scalar coefficients, whose second
+derivatives (SA source stiffness in :math:`\tau_e`) would be error-prone by
+hand. Element-by-element reverse sweeps with a tape would need one sweep per row
+of the element matrix (24 for tetrahedra, 48 for hexahedra) and no new kernel,
+but about four times the cost (estimated from the cost of one sweep on a CPU).

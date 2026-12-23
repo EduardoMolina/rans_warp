@@ -377,6 +377,23 @@ for :math:`Z = B A^{-1}` with symmetric :math:`A`,
 :math:`\bar B = \bar Z A^{-1}` and :math:`\bar A = -Z^T\bar B`. Strong rows are
 part of the residual, so :math:`J^T` includes them.
 
+:func:`rans_warp.discretization.linearization.exact_jacobian` assembles
+:math:`J`. Without the reconstructed viscous flux and without SA-RC the
+coefficients of a cell depend on its own nodes only, and the second term adds to
+the blocks that the frozen Jacobian already has. For row :math:`a`, node
+:math:`b` and :math:`T = \tau_e^{-1}`,
+
+.. math::
+
+   \int_{\Omega_e} \Big[ -A_{\nabla\phi_a}\tau_e\Big(\frac{\partial T}{\partial U_b}\,\tau_e Z
+   + \mathbf e_6\frac{\partial S_{SA}}{\partial U_b}\Big)
+   + (\nabla\phi_a\cdot\nabla U_h)\,\frac{\partial\nu_e}{\partial U_b}\Big]\, d\Omega ,
+
+where :math:`S_{SA}` is the SA source in the strong residual. It costs about 1.5
+times the frozen matrix to assemble. With the reconstructed viscous flux or
+SA-RC the exact Jacobian couples nodes two or more cells apart; only products
+are available then.
+
 With primitive unknowns the Jacobian is taken with respect to :math:`Q`.
 A nodal change :math:`\delta Q_b` changes the state and gradient at a
 quadrature point by

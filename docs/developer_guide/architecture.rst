@@ -39,7 +39,7 @@ yet; the milestone that adds them is given in brackets.
                            shock capturing, weak boundary conditions
      discretization/navier_stokes.py  viscous terms, reconstructed viscous strong
                            residual, strong no-slip/Dirichlet rows, wall forces
-     discretization/linearization.py  transposed products of the exact Jacobian (reverse mode)
+     discretization/linearization.py  exact Jacobian: transposed products (reverse mode), assembled matrix
      linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
      linalg/reductions.py  inner product on the arrays' device
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)

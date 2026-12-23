@@ -87,8 +87,8 @@ repository root; this page tracks status.
      - Transposed products with every coefficient differentiated, exact
        assembled Jacobian, force derivatives, transposed preconditioners and
        halo exchange; linear solves without the time term
-     - In progress: transposed products done
-       (:mod:`rans_warp.discretization.linearization`, one device)
+     - In progress: transposed products (one device) and assembled Jacobian
+       done (:mod:`rans_warp.discretization.linearization`)
    * - M12
      - Steady adjoint
      - Euler and RANS-SA adjoint for lift, drag and moment
