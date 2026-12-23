@@ -72,7 +72,8 @@ repository root; this page tracks status.
    * - M8
      - URANS
      - BDF2 with PTC sub-iterations
-     - Planned
+     - Postponed; a minimal version (rigid mesh motion) comes with M15 as its
+       verification reference
    * - M9
      - Post-processing
      - Forces, :math:`C_p`/:math:`C_f`, sections, restart
@@ -80,10 +81,47 @@ repository root; this page tracks status.
    * - M10
      - Applications
      - DPW-8 (CRM wing-body) and HLPW-6 (CRM-HL)
+     - Planned (buffet cases wait for M8)
+   * - M11
+     - Exact linearization
+     - Transposed products with every coefficient differentiated, exact
+       assembled Jacobian, force derivatives, transposed preconditioners and
+       halo exchange; linear solves without the time term
+     - In progress: transposed products done
+       (:mod:`rans_warp.discretization.linearization`, one device)
+   * - M12
+     - Steady adjoint
+     - Euler and RANS-SA adjoint for lift, drag and moment
      - Planned
+   * - M13
+     - Mesh derivatives and motion
+     - Residual derivatives with respect to the node positions, mesh motion
+       and its transpose (shared by M14 and M15)
+     - Planned
+   * - M14
+     - Shape design
+     - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
+     - Planned
+   * - M15
+     - Linearized frequency domain
+     - Consistent SUPG mass matrix, ALE terms, complex GMRES
+     - Planned
+   * - M16
+     - Aeroelasticity
+     - Modal mapping, generalized aerodynamic forces, p-k flutter
+     - Planned
+
+M11 to M16 were added on 2026-12-23, when the adjoint and the linearized
+frequency domain took priority over production URANS. ``ROADMAP.md`` lists
+their contents and exit gates.
 
 Known risks
 -----------
+
+* **Linear solves without the time term** (M11): the adjoint and the LFD
+  systems have no pseudo-time term and need a tight tolerance. On W1 Level 2,
+  Jacobian-free solves already reach the 100-vector limit unconverged above
+  CFL 2000. ILU(k) or Krylov recycling may be needed before M12.
 
 * **Memory on the largest grids**: a 6x6 double block is 288 bytes and rows
   hold about 15 (tetrahedra) to 27 (hexahedra) blocks, so the Jacobian and

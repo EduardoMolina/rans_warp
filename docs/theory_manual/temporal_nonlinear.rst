@@ -4,7 +4,8 @@ Time integration and nonlinear solver
 .. admonition:: Status
 
    The steady PTC Newton-Krylov solver is implemented (M3,
-   :mod:`rans_warp.solver.ptc`). BDF2 for unsteady flow follows in M8.
+   :mod:`rans_warp.solver.ptc`). BDF2 for unsteady flow (M8) is
+   postponed, see :doc:`../developer_guide/roadmap`.
 
 Semi-discrete system
 --------------------
