@@ -13,7 +13,9 @@
 # Status (2026-12-23, user, 4x A10G, alpha 10): forces steady from step 120 on, CL 1.1873, CD 0.15563, CM -0.1014,
 # but the residual stalls near 2e-3 (it cycled between 4e-4 and 2.5e-3 with 100 vectors and JFNK). With the settings
 # below every linear solve meets linear_tol; steps are rejected in the line search because the residual jumps to
-# about 1.57e-2 along the update, whatever the CFL number (77 to 1e4) and the relaxation (0.25, 0.5). Cause open:
+# about 1.57e-2 along the update, whatever the CFL number (77 to 1e4). residual_check.py on the restart: evaluations
+# repeat to 1.5e-9, the change is linear up to w = 0.5 (2.3e-4) and 1.56e-2 at w = 1, but 1.07e-4 there with tau and
+# the SUPG source frozen: the jump is in those coefficients. Cells and reason open:
 #   python scripts/residual_check.py cases/HLPW6-TC1/case.toml --restart cases/HLPW6-TC1/output/tc1_4a_a10_restart.h5
 # Run:  rans-warp run cases/HLPW6-TC1/case.toml
 

@@ -3,7 +3,9 @@
 import importlib.util
 from pathlib import Path
 
+import numpy as np
 import pytest
+import warp as wp
 
 from rans_warp.config.case import load_case
 from rans_warp.discretization.euler import EulerDiscretization
@@ -56,7 +58,8 @@ def test_smooth_residual_and_planted_jump(script, tmp_path, capsys, monkeypatch)
     (tmp_path / "case.toml").write_text(CASE)
     restart = run_case(load_case(tmp_path / "case.toml"), verbose=False).files["restart"]
     before = restart.read_bytes()
-    argv = [str(tmp_path / "case.toml"), "--restart", str(restart), "--repeats", "2"]
+    argv = [str(tmp_path / "case.toml"), "--restart", str(restart), "--repeats", "2",
+            "--save", str(tmp_path / "jump.npz")]
     capsys.readouterr()
     for extra in ([], ["--partitions", "2"]):
         assert script.main([*argv, *extra]) == 0
@@ -64,23 +67,38 @@ def test_smooth_residual_and_planted_jump(script, tmp_path, capsys, monkeypatch)
         s = _sweep(out)
         assert s[1e-3][0] == pytest.approx(10 * s[1e-4][0], rel=0.05)  # smooth: proportional to w
         assert max(float(v) for v in out.split("change of the residual: ")[1].splitlines()[0].split()) < 1e-12
+        assert "3. No jump" in out and not (tmp_path / "jump.npz").exists()
 
-    # a jump of 1 in one row as soon as the state moves
-    original, first = EulerDiscretization.residual, {}
+    # tau of one cell drops to zero once the first node of that cell passes w = 0.175 (0.7 of 0.25)
+    original, seen = EulerDiscretization.coefficients, []
 
-    def jump(self, U, coeffs=None, out=None):
-        R = original(self, U, coeffs, out)
-        u = U.numpy()
-        if (first.setdefault("U", u.copy()) != u).any():
-            r = R.numpy()
-            r[17, 0] += 1.0
-            R.assign(r)
-        return R
+    def switch(self, U):
+        c = original(self, U)
+        ct = next(iter(c.tau))
+        x, cn = self.mesh.coords, self.mesh.cells[ct]
+        node = np.flatnonzero(np.all(np.isclose(x, seen[0]), axis=1)) if seen else cn[20, :1]
+        if not seen:
+            seen.extend([x[node[0]].copy(), U.numpy()[node[0]].copy(), None])
+        moved = np.abs(U.numpy()[node[0]] - seen[1]).max()
+        if seen[2] is None and moved > 0:
+            seen[2] = moved  # the first point of the line search, w = 0.25
+        if seen[2] is not None and moved > 0.7 * seen[2]:
+            t = c.tau[ct].numpy()
+            t[np.flatnonzero((cn == node[0]).any(axis=1))] = 0.0
+            c.tau[ct] = wp.array(t, dtype=c.tau[ct].dtype, device="cpu")
+        return c
 
-    monkeypatch.setattr(EulerDiscretization, "residual", jump)
-    script.main(argv)
+    monkeypatch.setattr(EulerDiscretization, "coefficients", switch)
+    assert script.main([*argv, "--nodes", "40"]) == 0
     out = capsys.readouterr().out
-    s = _sweep(out)
-    assert s[1e-8][0] == pytest.approx(1.0, rel=1e-3)
-    assert "| 17 |" in out.split("3a.")[1].splitlines()[5] and "w = 1e-08" in out
+    line = next(ln for ln in out.splitlines() if ln.startswith("3. Fastest change"))
+    size = float(line.split("change: ")[1].split()[0])
+    assert float(line.split("w = ")[1].split()[0]) == pytest.approx(0.175, abs=1e-5)
+    parts = next(ln for ln in out.splitlines() if "recomputed on cpu" in ln)
+    value = {k: float(parts.split(k + " ")[1].split(",")[0]) for k in ("all", "tau only", "state only")}
+    inside = float(out.split("nodes in the run: ")[1].split()[0])
+    assert inside <= size * 1.001 and value["all"] == pytest.approx(inside, rel=1e-2)
+    assert value["tau only"] == pytest.approx(inside, rel=1e-2) and value["state only"] < 1e-3 * inside
+    with np.load(tmp_path / "jump.npz") as f:
+        assert len(f["coords"]) == len(f["U_after"]) and len(f["nodes"]) == 12
     assert restart.read_bytes() == before

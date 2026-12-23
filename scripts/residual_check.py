@@ -9,8 +9,12 @@ studies the steady residual at that state and along the update. The files are on
    ``w``. It is proportional to ``w`` where the residual is smooth; a value that stays
    the same as ``w`` shrinks is a jump. The second column keeps the SUPG and time-scale
    coefficients of ``U``: a jump that disappears there comes from the coefficients.
-3. The nodes behind the residual, and behind its change at the smallest ``w`` that still
-   shows the jump (or at the smallest ``w``).
+3. The jump: the interval of ``w`` where the residual changes fastest is bisected, and the nodes
+   behind the change are listed. The cells around the first of them are then computed alone, on
+   the CPU and on the device of the case (does the jump come back, and in which part of the
+   coefficients?), and written to ``--save``, a small file that is enough to study the jump
+   elsewhere.
+4. The nodes behind the residual itself.
 
 Norms are the solver's: the turbulence residual is divided by ``turbulence_scale``.
 
@@ -32,6 +36,7 @@ import numpy as np
 from rans_warp.config.case import CaseError, load_case
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.restart import RestartError
+from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
 from rans_warp.runtime import initialize
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
@@ -94,6 +99,79 @@ def worst_nodes(disc, U, D, n) -> None:
               + " ".join(f"{v:.5g}" for v in U[i]) + " |")
 
 
+def locate_jump(rows, change, bisections):
+    """Bisect the interval of the sweep with the fastest change; ``None`` if no rate stands out.
+
+    ``rows`` are ``(w, R(w) - R(0))``, ``change`` evaluates the second item. Returns the two ends.
+    """
+    ends = [*sorted(rows, key=lambda r: r[0])]
+    ends = [r for r in ends if r[0] >= 1e-3]  # below, round-off
+    rate = [np.linalg.norm(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(ends, ends[1:])]
+    k = int(np.argmax(rate))
+    if rate[k] < 3.0 * np.median(rate):
+        return None
+    lo, hi = ends[k], ends[k + 1]
+    for _ in range(bisections):
+        w = 0.5 * (lo[0] + hi[0])
+        mid = (w, change(w))
+        if np.linalg.norm(mid[1] - lo[1]) > np.linalg.norm(hi[1] - mid[1]):
+            hi = mid
+        else:
+            lo = mid
+    return lo, hi
+
+
+def study_patch(case, disc, nodes, Ua, Ub, D, weight, save) -> None:
+    """Recompute the jump on the cells around ``nodes`` only, and write them to ``save``."""
+    import warp as wp
+
+    from rans_warp.types import vec6d
+
+    pick = np.zeros(disc.mesh.n_nodes, dtype=bool)
+    pick[nodes] = True
+    cells = {ct: cn[pick[cn].any(axis=1)] for ct, cn in disc.mesh.cells.items()}
+    cells = {ct: cn for ct, cn in cells.items() if len(cn)}
+    ids = np.unique(np.concatenate([cn.ravel() for cn in cells.values()]))
+    local = {ct: np.searchsorted(ids, cn) for ct, cn in cells.items()}
+    wd = getattr(disc, "wall_distance", None)
+    wd = None if wd is None else np.asarray(wd)[ids]
+    here = np.searchsorted(ids, nodes)
+    np.savez_compressed(save, coords=disc.mesh.coords[ids], wall_distance=np.nan if wd is None else wd, nodes=here,
+                        U_before=Ua[ids], U_after=Ub[ids], jump=D[ids],
+                        **{f"cells_{ct.name}": cn for ct, cn in local.items()})
+    print(f"   cells around the first {len(nodes)} nodes written to {save}")
+    mesh = UnstructuredMesh(disc.mesh.coords[ids], local)
+    kw = {} if wd is None else {"wall_distance": wd}
+    # the patch has no walls: leave out the rows that a wall condition replaces (only round-off in the run)
+    free = np.abs(D[nodes]) > 1e-6 * np.abs(D[nodes]).max()
+    print(f"   change over these nodes in the run: {np.linalg.norm(D[nodes]):.3e}")
+    for device in dict.fromkeys(["cpu", str(wp.get_device(case.device))]):
+        small = build_discretization(replace(case, boundaries={}, device=device), mesh, device, **kw)
+        a, b = (wp.array(U[ids], dtype=vec6d, device=device) for U in (Ua, Ub))
+        ca, cb = small.coefficients(a), small.coefficients(b)
+
+        def change(U, coeffs):
+            d = (small.residual(U, coeffs).numpy() - small.residual(a, ca).numpy()) * weight
+            return np.linalg.norm(d[here] * free)
+
+        parts = {"all": change(b, cb), "tau only": change(a, replace(ca, tau=cb.tau)), "state only": change(b, ca)}
+        if ca.strong_source is not None:
+            parts["source in the SUPG term only"] = change(a, replace(ca, strong_source=cb.strong_source))
+        print(f"   recomputed on {device}: " + ", ".join(f"{k} {v:.3e}" for k, v in parts.items()))
+    rows = []
+    for ct, cn in local.items():
+        ta, tb = ca.tau[ct].numpy(), cb.tau[ct].numpy()
+        for e in range(len(cn)):
+            size = max(np.abs(ta[e]).max(), 1e-300)
+            rows.append((np.abs(tb[e] - ta[e]).max() / size, ct.name, cn[e], ta[e, 5, 5], tb[e, 5, 5]))
+    print("| cell | centre | tau change (relative) | tau SA before | after | nu_t at its nodes, before | after |")
+    print("|" + " --- |" * 7)
+    for r, name, cn, ta, tb in sorted(rows, key=lambda r: -r[0])[:5]:
+        x = mesh.coords[cn].mean(axis=0)
+        before, after = (" ".join(f"{v:.5g}" for v in U[ids][cn, 5]) for U in (Ua, Ub))
+        print(f"| {name} | {x[0]:.5g} {x[1]:.5g} {x[2]:.5g} | {r:.2e} | {ta:.4e} | {tb:.4e} | {before} | {after} |")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("case", type=Path)
@@ -101,6 +179,8 @@ def main(argv=None) -> int:
     ap.add_argument("--cfl", type=float, default=None, help="CFL number of the step (default: the saved one)")
     ap.add_argument("--repeats", type=int, default=10, help="evaluations of the repeatability test (default 10)")
     ap.add_argument("--nodes", type=int, default=12, help="nodes listed (default 12)")
+    ap.add_argument("--bisections", type=int, default=20, help="halvings of the interval of the jump (default 20)")
+    ap.add_argument("--save", type=Path, default=Path("residual_jump.npz"), help="file for the cells of the jump")
     ap.add_argument("--partitions", type=int, default=None, help="default: the case's")
     ap.add_argument("--device", default=None)
     args = ap.parse_args(argv)
@@ -152,12 +232,18 @@ def main(argv=None) -> int:
             f = float(np.linalg.norm(residual(U + w * dU, frozen) - R0))
             rows.append((w, c, D))
             print(f"| {w:g} | {c:.3e} | {c / w:.3e} | {f:.3e} |", flush=True)
-        # the smallest w whose change is still a good part of the one at 0.25
-        reference = next(c for w, c, _ in rows if w == 0.25)
-        w, _, D = next(((w, c, D) for w, c, D in reversed(rows) if c > 0.3 * reference), rows[-1])
-        print(f"\n3a. Nodes behind the change at w = {w:g}")
-        worst_nodes(disc, U, D, args.nodes)
-    print("\n3b. Nodes behind the residual itself")
+        ends = locate_jump([(w, D) for w, _, D in rows], lambda w: residual(U + w * dU) - R0, args.bisections)
+        if ends is None:
+            print("\n3. No jump: the residual changes at an even rate along the update")
+        else:
+            (wa, Da), (wb, Db) = ends
+            D = Db - Da
+            print(f"\n3. Fastest change: {np.linalg.norm(D):.3e} between w = {wa:.8g} and {wb:.8g} "
+                  f"(width {wb - wa:.1e})")
+            worst_nodes(disc, U + wa * dU, D, args.nodes)
+            first = np.argsort(np.linalg.norm(D, axis=1))[::-1][:min(args.nodes, 12)]
+            study_patch(case, disc, first, U + wa * dU, U + wb * dU, D, weight, args.save)
+    print("\n4. Nodes behind the residual itself")
     worst_nodes(disc, U, R0, args.nodes)
     return 0
 
