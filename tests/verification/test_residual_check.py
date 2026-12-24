@@ -102,3 +102,19 @@ def test_smooth_residual_and_planted_jump(script, tmp_path, capsys, monkeypatch)
     with np.load(tmp_path / "jump.npz") as f:
         assert len(f["coords"]) == len(f["U_after"]) and len(f["nodes"]) == 12
     assert restart.read_bytes() == before
+
+
+@pytest.mark.parametrize("at", [1e-7, 0.03, 0.6])
+def test_locate_jump(script, at):
+    """A jump next to the state, inside the sweep and near its end; none in a smooth or noisy change."""
+    smooth, step = np.array([1e-4, 0.0]), np.array([0.0, 1.0])
+
+    def change(w):
+        return smooth * w + step * (w > at)
+
+    (a, _), (b, _) = script.locate_jump([(w, change(w)) for w in script.FRACTIONS], change, 30, 1e-6)
+    assert a <= at <= b and b - a < 1e-8
+    assert script.locate_jump([(w, smooth * w) for w in script.FRACTIONS], lambda w: smooth * w, 30, 1e-6) is None
+    rng = np.random.default_rng(0)
+    noise = [(w, 1e-6 * rng.normal(size=2)) for w in script.FRACTIONS]
+    assert script.locate_jump(noise, change, 30, 1e-6) is None

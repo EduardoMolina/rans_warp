@@ -99,16 +99,20 @@ def worst_nodes(disc, U, D, n) -> None:
               + " ".join(f"{v:.5g}" for v in U[i]) + " |")
 
 
-def locate_jump(rows, change, bisections):
+def locate_jump(rows, change, bisections, noise=0.0):
     """Bisect the interval of the sweep with the fastest change; ``None`` if no rate stands out.
+
+    The state itself (``w = 0``) is the first end: a stalled run can sit right at the jump. Changes
+    below 10 times ``noise`` (the repeatability) are not a jump.
 
     ``rows`` are ``(w, R(w) - R(0))``, ``change`` evaluates the second item. Returns the two ends.
     """
-    ends = [*sorted(rows, key=lambda r: r[0])]
-    ends = [r for r in ends if r[0] >= 1e-3]  # below, round-off
+    ends = [r for r in sorted(rows, key=lambda r: r[0]) if r[0] >= 1e-3]  # below, round-off
+    ends.insert(0, (0.0, np.zeros_like(ends[0][1])))
+    size = [np.linalg.norm(b[1] - a[1]) for a, b in zip(ends, ends[1:])]
     rate = [np.linalg.norm(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(ends, ends[1:])]
     k = int(np.argmax(rate))
-    if rate[k] < 3.0 * np.median(rate):
+    if size[k] <= 10.0 * noise or rate[k] < 3.0 * np.median(rate):
         return None
     lo, hi = ends[k], ends[k + 1]
     for _ in range(bisections):
@@ -232,7 +236,8 @@ def main(argv=None) -> int:
             f = float(np.linalg.norm(residual(U + w * dU, frozen) - R0))
             rows.append((w, c, D))
             print(f"| {w:g} | {c:.3e} | {c / w:.3e} | {f:.3e} |", flush=True)
-        ends = locate_jump([(w, D) for w, _, D in rows], lambda w: residual(U + w * dU) - R0, args.bisections)
+        ends = locate_jump([(w, D) for w, _, D in rows], lambda w: residual(U + w * dU) - R0, args.bisections,
+                           max(diffs))
         if ends is None:
             print("\n3. No jump: the residual changes at an even rate along the update")
         else:

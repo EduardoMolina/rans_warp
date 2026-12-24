@@ -10,12 +10,11 @@
 # Solver settings: those of cases/DPW8-W1, without shock capturing (M 0.2). They have not been tuned here.
 # Memory: 19.6 million Jacobian blocks, 5.6 GB per matrix; three matrices (Jacobian, dual-CFL, ILU) and the
 # Krylov vectors take about 39 GB in total, so the grid does not fit on one 24 GB GPU: 4 partitions below.
-# Status (2026-12-23, user, 4x A10G, alpha 10): forces steady from step 120 on, CL 1.1873, CD 0.15563, CM -0.1014,
-# but the residual stalls near 2e-3 (it cycled between 4e-4 and 2.5e-3 with 100 vectors and JFNK). With the settings
-# below every linear solve meets linear_tol; steps are rejected in the line search because the residual jumps to
-# about 1.57e-2 along the update, whatever the CFL number (77 to 1e4). residual_check.py on the restart: evaluations
-# repeat to 1.5e-9, the change is linear up to w = 0.5 (2.3e-4) and 1.56e-2 at w = 1, but 1.07e-4 there with tau and
-# the SUPG source frozen: the jump is in those coefficients. Cells and reason open:
+# Status (2026-12-24, user, 4x A10G, alpha 10, 4.3 h): with cfl_max 1e4, 100 vectors and JFNK the residual fell from
+# 1.3e-1 (step 113) to 5.54e-7 (step 341): CL 1.18715, CD 0.15568, CM -0.10154. rel_tol was not met: the line search
+# then rejects every step down to cfl_min, because the steady residual jumps by 8.1e-7 for any step, however small.
+# Earlier runs met such a jump (1.56e-2) near 5e-4 to 2e-3; there it vanished with tau and the SUPG source frozen, and
+# evaluations repeated to 1.5e-9. Cells and reason open:
 #   python scripts/residual_check.py cases/HLPW6-TC1/case.toml --restart cases/HLPW6-TC1/output/tc1_4a_a10_restart.h5
 # Run:  rans-warp run cases/HLPW6-TC1/case.toml
 
@@ -72,11 +71,11 @@ cfl_max = 1e4                          # at 2.5e4 the linear solves are poor (0.
 omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
-linear_restart = 200                   # no restarts
-linear_maxiter = 200
+linear_restart = 100                   # no restarts
+linear_maxiter = 100
 preconditioner = "ilu0"
 cfl_cap = 1000.0
-jfnk = false                           # see Status; the jfnk_* keys apply when it is true
+jfnk = true
 jfnk_below = 1e-3                      # assembled Jacobian first, its exact action below this residual drop
 jfnk_epsilon = 1.5e-6
 jfnk_norm = "scaled"                   # the step that worked on the finer W1 grid (Level 2)
