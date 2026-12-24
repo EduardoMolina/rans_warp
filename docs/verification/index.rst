@@ -2025,3 +2025,29 @@ Drag falls by 88 %. The strong shock on the upper side is gone, and the lift has
 nothing constrains it here. Part of the remaining 27 counts is discretization error of this grid.
 Produced by ``rans-warp design cases/naca0012/case.toml`` and
 ``python scripts/plot_airfoil_design.py cases/naca0012/output naca0012``.
+
+**ONERA M6, turbulent**, :math:`M = 0.8395` (46,417 nodes; 48 control points, 3 twist angles and the angle of attack). Gradients at a
+random deformed wing (up to 5 % of the limits of the variables: 0.05 % of the chord and 0.15 degrees), along a
+random direction in all 52 variables, flows converged to 1e-10:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Adjoint
+     - Converged flows, :math:`h = 10^{-4}`
+     - Relative difference, :math:`2h` / :math:`h`
+     - Ratio of the remainders
+   * - :math:`C_D`
+     - 0.0175559303
+     - 0.0175559302
+     - 1.2e-08 / 4.4e-09
+     - 4.00
+   * - :math:`C_L`
+     - 0.206791051
+     - 0.206791052
+     - 1.7e-08 / 4.5e-09
+     - 4.02
+
+A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core. The optimization of
+``cases/onera_m6/turb_hexa.toml`` is left for a GPU.

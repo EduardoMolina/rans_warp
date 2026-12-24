@@ -108,7 +108,9 @@ repository root; this page tracks status.
    * - M14
      - Shape design
      - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
-     - Planned
+     - Done on the CPU: ``rans-warp design`` (:doc:`../theory_manual/design`), own SQP optimizer or IPOPT;
+       gradients checked on NACA 0012 and ONERA M6, lift-constrained drag minimization of airfoils
+       (:ref:`sec-results-design`). Optimization of ONERA M6 on a GPU to do
    * - M15
      - Linearized frequency domain
      - Consistent SUPG mass matrix, ALE terms, complex GMRES
