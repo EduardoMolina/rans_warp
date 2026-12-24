@@ -60,7 +60,8 @@ linear_tol = 1e-8
 [design]
 objective = "CD"
 alpha = [1.31, 3.31]
-max_iterations = 15
+max_iterations = 50
+trust_radius = 0.04                    # larger steps move the shock too far for Newton's method
 
 [design.ffd]
 points = [10, 1, 2]

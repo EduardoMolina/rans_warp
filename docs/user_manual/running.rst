@@ -517,7 +517,7 @@ in the case's restart file (``--state FILE`` for another one). The section ``[de
    markers = ["AIRFOIL"]                # walls that change (default: those of the forces); other walls stay
    optimizer = "sqp"                    # or "ipopt" (conda install -c conda-forge cyipopt)
    max_iterations = 30
-   trust_radius = 0.2                   # largest change per design, relative to the limits of the variables
+   trust_radius = 0.2                   # largest change per design, relative to the limits of the variables; transonic RANS: 0.04
    flow_tol = 1e-8                      # residual of every flow, relative to the first of the starting run
 
    [design.ffd]
