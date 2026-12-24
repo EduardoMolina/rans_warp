@@ -16,6 +16,7 @@ yet; the milestone that adds them is given in brackets.
      cli.py                rans-warp command (run, mesh-info, convert, devices)
      io/cgns/              CGNS/HDF5 reader and writer, ADF detection/conversion
      io/su2.py             SU2 native mesh reader/writer
+     io/ugrid.py           AFLR3/UGRID mesh and FUN3D .mapbc reader/writer
      io/pyvista_io.py      PyVista/VTK output (.vtu, .vtp, .pvd)
      io/mesh_io.py         read_mesh / write_mesh / inspect_mesh
      mesh/elements.py      cell/face types, node ordering, local faces

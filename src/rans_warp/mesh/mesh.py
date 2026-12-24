@@ -9,7 +9,7 @@ An :class:`UnstructuredMesh` holds, in NumPy arrays on the host:
   index into :attr:`UnstructuredMesh.markers`.
 
 Markers are the named boundary groups of the input file (CGNS families or BC
-names, SU2 ``MARKER_TAG`` names). Boundary conditions in the case file are
+names, SU2 ``MARKER_TAG`` names, UGRID ``.mapbc`` families or surface IDs). Boundary conditions in the case file are
 attached to marker names.
 
 Indices are stored as ``int32``, which limits a mesh to :math:`2^{31}-1`

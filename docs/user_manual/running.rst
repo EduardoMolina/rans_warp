@@ -54,6 +54,23 @@ limiter bound with the node and variable that set it, the line-search samples
 The command exits with status 0 if the residual reached the tolerance and 1
 otherwise.
 
+HLPW-6 test case 1
+------------------
+
+``cases/HLPW6-TC1/case.toml`` is the CRM-HLS wing of the 6th High Lift Prediction
+Workshop (:math:`M_\infty = 0.2`, :math:`Re = 3.55\times10^6` on the mean
+aerodynamic chord, SA-neg) on the coarsest HeldenMesh grid of the adapted family
+R.1.TC1.02 (UGRID, 1.1 million nodes):
+
+.. code-block:: bash
+
+   python scripts/download_hlpw6_tc1.py         # level a -> cases/HLPW6-TC1/
+   rans-warp mesh-info cases/HLPW6-TC1/h6c1_rans_4a_1.b8.ugrid
+   rans-warp run cases/HLPW6-TC1/case.toml      # 4 partitions, on all GPUs
+
+The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
+25, 30 and 35 degrees (change ``alpha`` and ``[output] name``).
+
 Output files
 ------------
 
@@ -98,7 +115,7 @@ optional.
 .. code-block:: toml
 
    [mesh]
-   file = "mesh_ONERAM6_inv_ffd.su2"   # CGNS (.cgns), SU2 (.su2) or VTK
+   file = "mesh_ONERAM6_inv_ffd.su2"   # CGNS (.cgns), SU2 (.su2), UGRID (.ugrid) or VTK
    fix = true                          # repair cell orientation, orient boundary faces
    reorder = "rcm"                     # optional node renumbering ("none" by default)
 
@@ -245,8 +262,9 @@ Sections
    listed take their condition from the CGNS ``BCType_t``
    (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`; in viscous runs
    :data:`~rans_warp.discretization.navier_stokes.NS_CGNS_BC_KINDS`, where the
-   ``BCWall*`` types are no-slip walls). SU2 markers have no type, so they must
-   all be listed. ``rans-warp mesh-info`` lists the markers of a grid.
+   ``BCWall*`` types are no-slip walls). UGRID markers take
+   it from the FUN3D number in the ``.mapbc`` file. SU2 markers have no type, so
+   they must all be listed. ``rans-warp mesh-info`` lists the markers of a grid.
 ``[walls.<marker>]``
    Optional values of a no-slip marker (viscous runs): ``temperature``
    (:math:`T_w/T_\infty`, used by isothermal walls, default 1) and
@@ -522,7 +540,7 @@ Other commands
 .. code-block:: bash
 
    rans-warp mesh-info grid.cgns        # sizes, markers, orientation and boundary checks
-   rans-warp convert grid.su2 grid.cgns # convert between CGNS, SU2 and VTK
+   rans-warp convert grid.su2 grid.cgns # convert between CGNS, SU2, UGRID and VTK
    rans-warp devices                    # list Warp devices
 
 See :doc:`input_output` for the mesh formats.
