@@ -120,6 +120,17 @@ the source in the SUPG strong residual is frozen with :math:`\tau_e`, as is
 the reconstructed viscous flux. No clipping or limiting of :math:`\tilde\nu`
 is applied: the negative branch handles undershoots.
 
+.. _sec-sa-slope-jump:
+
+*Slope at* :math:`\tilde\nu = 0`. The production slopes of the two branches are :math:`c_{b1}(1-f_{t2})\omega` and
+:math:`c_{b1}(1-c_{t3})\omega`. They are equal with the :math:`f_{t2}` term, as :math:`f_{t2}(0)=c_{t3}`. Without it
+(``ft2 = false``, to compare with SU2) the slope jumps from :math:`-0.2\,c_{b1}\omega` to :math:`c_{b1}\omega`, and with RC wherever
+:math:`f_{r1}\neq 1`. The source itself stays continuous, but :math:`\tau_e` contains the slope, so the residual has a small step
+where :math:`\tilde\nu` changes sign at a cell center. A solution can then fall into the step: the
+residual stalls at its height, and Newton's method alternates between the two sides. On ONERA M6 without
+:math:`f_{t2}` this happened in one cell at 4e-6 of the initial residual, for one of the shapes in
+:ref:`sec-results-adjoint`. Use the default ``ft2 = true`` for gradients and design.
+
 Rotation/curvature correction (SA-RC)
 -------------------------------------
 
