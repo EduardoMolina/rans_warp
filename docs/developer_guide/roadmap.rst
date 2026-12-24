@@ -115,7 +115,7 @@ repository root; this page tracks status.
      - Linearized frequency domain
      - Consistent SUPG mass matrix, ALE terms, complex GMRES
      - Done on the CPU: ``rans-warp lfd`` (:doc:`../theory_manual/lfd`), pitch and plunge or any mode shape;
-       gate against BDF2 passed on small cases and a transonic NACA 0012 (:ref:`sec-results-lfd`). GPU runs to do
+       gate against BDF2 passed on small cases, a transonic NACA 0012 and ONERA M6 (:ref:`sec-results-lfd`). GPU runs to do
    * - M16
      - Aeroelasticity
      - Modal mapping, generalized aerodynamic forces, p-k flutter

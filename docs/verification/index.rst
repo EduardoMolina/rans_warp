@@ -2131,6 +2131,10 @@ Results: linearized frequency domain (M15)
      - 5.9e-07
      - 4.9e-07
      - 1.1e-06
+   * - ONERA M6, turbulent
+     - 4.6e-09
+     - 1.9e-08
+     - 5.4e-09
 
 The small tests against BDF2 over three periods (10 steps each, :math:`k = 0.3`, pitch and plunge, amplitude 1e-4) agree in amplitude and
 phase to 1e-7 or better.
@@ -2190,6 +2194,52 @@ motion, per radian of pitch about the quarter chord and per chord of plunge:
 * The LFD columns differ by up to 9 %: the temporal error of BDF2 with 12 steps per period.
 * The nine periods took 11 minutes, one LFD solution 25 seconds on the same CPU core.
 * At zero frequency the lift slope is 15.9, twice the magnitude at :math:`k = 0.1`: transonic loads depend strongly on the frequency.
+
+**ONERA M6, turbulent**, :math:`M = 0.8395`, :math:`\alpha = 3.06^\circ`, :math:`k = 0.1` (46,417 nodes, one partition). Pitch about the moment center, three BDF2 steps
+of a twelfth of a period from the predicted states, amplitude 1e-5. No integration from the steady flow was made here, because full periods
+take hours on a CPU:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Coefficient
+     - LFD
+     - LFD with the factor of BDF2
+     - Largest difference in 3 BDF2 steps
+   * - pitch
+     - :math:`C_L`
+     - 5.10813, −1.916
+     - 5.05819, −1.928
+     - 3.4e-05
+   * - pitch
+     - :math:`C_D`
+     - 0.471412, 7.012
+     - 0.476371, 6.983
+     - 9.3e-05
+   * - pitch
+     - :math:`C_M`
+     - 1.89454, −172.581
+     - 1.89869, −172.202
+     - 5.2e-05
+   * - plunge
+     - :math:`C_L`
+     - 1.01855, −100.694
+     - 1.08443, −103.174
+     - 7.0e-07
+   * - plunge
+     - :math:`C_D`
+     - 0.0400699, −85.771
+     - 0.0438976, −88.433
+     - 9.3e-06
+   * - plunge
+     - :math:`C_M`
+     - 0.373607, 84.818
+     - 0.400973, 82.493
+     - 2.5e-06
+
+The complex solves at :math:`i\omega` take 394 (pitch) and 352 (plunge) Krylov vectors, 7.5 and 9 minutes on one CPU core; the real one at zero
+frequency 448 vectors and 7 minutes.
 
 **Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
 :cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
