@@ -118,6 +118,7 @@ def test_steady_derivatives(flow, request):
     w = {m.name: np.where(np.isin(np.arange(disc.mesh.n_nodes), nodes)[:, None], m.displacement, 0.0) for m in modes}
     linear = HarmonicFlow(disc, X, w, ref, solver_settings(case)).response(modes[2], 0.0).coefficients
     eps, values = 1e-4, []
+    case = replace(case, output=replace(case.output, name="moved"))  # other tests read the files of the fixture
     for sign in (1.0, -1.0):
         moved = run_case(case, mesh=displace_mesh(disc.mesh, sign * eps * modes[2].displacement), verbose=False)
         assert moved.solution.converged
