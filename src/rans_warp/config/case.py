@@ -101,6 +101,14 @@ A run on several devices splits the mesh into partitions (milestone M7;
     [solver]
     schwarz_overlap = 1                  # node levels of additive-Schwarz overlap
 
+``rans-warp adjoint CASE.toml`` computes gradients of force coefficients about the converged state of
+the case (:mod:`rans_warp.solver.adjoint`)::
+
+    [adjoint]
+    coefficients = ["CL", "CD", "CM"]
+    parameters = ["alpha", "mach"]       # free-stream parameters: alpha, beta, mach, reynolds
+    linear_tol = 1e-8
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -113,11 +121,12 @@ from pathlib import Path
 from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.sa_neg import SAModel, parse_model_name
-from rans_warp.post.forces import ReferenceValues
+from rans_warp.linalg.precond import KINDS
+from rans_warp.post.forces import COEFFICIENTS, ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
 __all__ = [
-    "CaseConfig", "CaseError", "EQUATIONS", "FlowConfig", "MeshConfig", "OutputConfig", "PARTITION_METHODS",
+    "AdjointConfig", "CaseConfig", "CaseError", "EQUATIONS", "FLOW_PARAMETERS", "FlowConfig", "MeshConfig", "OutputConfig", "PARTITION_METHODS",
     "ParallelConfig", "RestartConfig",
     "TURBULENCE_MODELS", "WallConfig", "load_case", "parse_case",
 ]
@@ -337,6 +346,61 @@ class RestartConfig:
             raise ValueError("restart_cfl must be positive")
 
 
+#: Free-stream parameters a gradient can be taken with respect to (keys of ``[flow]``).
+FLOW_PARAMETERS = ("alpha", "beta", "mach", "reynolds")
+
+
+@dataclass(frozen=True)
+class AdjointConfig:
+    """Adjoint solves (``[adjoint]``, used by ``rans-warp adjoint``).
+
+    Attributes
+    ----------
+    coefficients : tuple of str
+        Force coefficients (:data:`rans_warp.post.forces.COEFFICIENTS`), one linear solve each.
+    parameters : tuple of str
+        Free-stream parameters of the gradients, from :data:`FLOW_PARAMETERS`.
+    linear_tol : float
+        Relative tolerance of the linear solves.
+    linear_restart, linear_maxiter : int
+        Krylov subspace size and maximum iterations.
+    preconditioner : str
+        Kind of preconditioner (:data:`rans_warp.linalg.precond.KINDS`).
+    ilu_fill : int
+        Level of fill of ``"iluk"``.
+
+    Notes
+    -----
+    ``turbulence_scale`` and ``schwarz_overlap`` are those of ``[solver]``.
+    """
+
+    coefficients: tuple[str, ...] = ("CL", "CD", "CM")
+    parameters: tuple[str, ...] = ("alpha", "mach")
+    linear_tol: float = 1e-8
+    linear_restart: int = 200
+    linear_maxiter: int = 2000
+    preconditioner: str = "iluk"
+    ilu_fill: int = 1
+
+    def __post_init__(self):
+        for name, allowed in (("coefficients", COEFFICIENTS), ("parameters", FLOW_PARAMETERS)):
+            values = getattr(self, name)
+            if isinstance(values, str) or not all(isinstance(v, str) for v in values):
+                raise ValueError(f"{name} must be a list of names")
+            unknown = [v for v in values if v not in allowed]
+            if unknown:
+                raise ValueError(f"unknown {name} {unknown}; choose from {list(allowed)}")
+            object.__setattr__(self, name, tuple(dict.fromkeys(values)))
+        if not self.coefficients:
+            raise ValueError("coefficients must not be empty")
+        if self.preconditioner not in KINDS:
+            raise ValueError(f"unknown preconditioner {self.preconditioner!r}; choose from {sorted(KINDS)}")
+        if not 0.0 < self.linear_tol < 1.0:
+            raise ValueError("linear_tol must be between 0 and 1")
+        if self.linear_restart < 1 or self.linear_maxiter < 1 or self.ilu_fill < 0:
+            raise ValueError("linear_restart and linear_maxiter must be positive, ilu_fill non-negative")
+
+
 @dataclass(frozen=True)
 class CaseConfig:
     """A complete run description.
@@ -368,6 +432,8 @@ class CaseConfig:
         Continue from a restart file (``None``: start from the free stream).
     parallel : ParallelConfig
         Mesh partitioning (default: one partition).
+    adjoint : AdjointConfig
+        Adjoint solves.
     """
 
     mesh: MeshConfig
@@ -382,10 +448,11 @@ class CaseConfig:
     reference: ReferenceValues = field(default_factory=ReferenceValues)
     restart: RestartConfig | None = None
     parallel: ParallelConfig = field(default_factory=ParallelConfig)
+    adjoint: AdjointConfig = field(default_factory=AdjointConfig)
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
-             "reference", "parallel"}
+             "reference", "parallel", "adjoint"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -508,8 +575,11 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     parallel = _build(ParallelConfig, data.get("parallel", {}), "parallel")
     if parallel.partitions > 1 and solver.irs_coefficient > 0.0:
         raise CaseError("[solver] irs_coefficient is not available with [parallel] partitions > 1")
+    adjoint = _build(AdjointConfig, data.get("adjoint", {}), "adjoint")
+    if "reynolds" in adjoint.parameters and not flow.viscous:
+        raise CaseError("[adjoint] parameter 'reynolds' needs viscous equations")
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
-                      reference, restart, parallel)
+                      reference, restart, parallel, adjoint)
 
 
 def load_case(path: str | Path) -> CaseConfig:

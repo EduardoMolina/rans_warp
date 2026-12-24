@@ -95,7 +95,9 @@ repository root; this page tracks status.
    * - M12
      - Steady adjoint
      - Euler and RANS-SA adjoint for lift, drag and moment
-     - Planned
+     - In progress: ``rans-warp adjoint`` (:mod:`rans_warp.solver.adjoint`),
+       gradients in :math:`\alpha`, :math:`\beta`, Mach and Reynolds number
+       checked on small cases
    * - M13
      - Mesh derivatives and motion
      - Residual derivatives with respect to the node positions, mesh motion

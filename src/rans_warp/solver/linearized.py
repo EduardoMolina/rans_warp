@@ -145,8 +145,19 @@ class LinearizedSolver:
         self._At = None
         self._M: dict[bool, object] = {}
 
+    def release_forward(self) -> None:
+        """Free the matrix and the factorization of :math:`J x = b`, for adjoint solves only.
+
+        The transposed matrix is built first if needed. :meth:`solve` raises afterwards.
+        """
+        self._matrix(True)
+        self._A = None
+        self._M.pop(False, None)
+
     def _matrix(self, transposed: bool):
         if not transposed:
+            if self._A is None:
+                raise ValueError("the forward matrix was released")
             return self._A
         if self._At is None:
             if self._bk.distributed:

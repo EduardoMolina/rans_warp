@@ -39,7 +39,7 @@ from rans_warp.physics.gas import GAMMA
 from rans_warp.types import vec6d
 
 __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coefficients", "force_derivatives",
-           "pressure_nodal_forces"]
+           "force_markers", "pressure_nodal_forces", "reaction_weights"]
 
 #: Names of the scalar coefficients.
 COEFFICIENTS = ("CL", "CD", "CY", "CM", "CL_pressure", "CL_viscous", "CD_pressure", "CD_viscous")
@@ -159,8 +159,24 @@ def pressure_nodal_forces(mesh, p: np.ndarray, p_ref: float, markers: Sequence[s
     return P
 
 
-def _force_markers(disc, ref: ReferenceValues, markers: Sequence[str] | None) -> list[str]:
-    """Markers the forces are integrated over (:func:`force_coefficients`)."""
+def force_markers(disc, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None) -> list[str]:
+    """Markers the forces are integrated over.
+
+    Parameters
+    ----------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization.
+    reference : ReferenceValues, optional
+        Reference values; their markers are the default.
+    markers : sequence of str, optional
+        Explicit choice.
+
+    Returns
+    -------
+    list of str
+        See :func:`force_coefficients`.
+    """
+    ref = reference or ReferenceValues()
     counts = disc.mesh.marker_face_counts()
     if markers is None:
         markers = ref.markers
@@ -216,7 +232,7 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     ref = reference or ReferenceValues()
     mesh = disc.mesh
     fs = disc.freestream
-    markers = _force_markers(disc, ref, markers)
+    markers = force_markers(disc, ref, markers)
     Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
     p = (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
     Fp = pressure_nodal_forces(mesh, p, fs.pressure, markers, disc.settings.degree)
@@ -238,6 +254,44 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
         CD_pressure=float(fp @ e_d / qs), CD_viscous=float(fv @ e_d / qs), CL_pressure=float(fp @ e_l / qs),
         CL_viscous=float(fv @ e_l / qs), force=F, moment=M,
     )
+
+
+def _nodal_weights(disc, ref: ReferenceValues, coefficients: Sequence[str]) -> dict[str, np.ndarray]:
+    """Weights :math:`\\boldsymbol\\ell_i` ``(n_nodes, 3)`` of the nodal forces in each coefficient."""
+    e_l, e_d, e_y = _axes(disc.freestream)
+    n = disc.mesh.n_nodes
+    r = disc.mesh.coords - np.asarray(ref.moment_center)
+    nodal = {"CL": np.tile(e_l, (n, 1)), "CD": np.tile(e_d, (n, 1)), "CY": np.tile(e_y, (n, 1)),
+             "CM": np.stack([r[:, 2], np.zeros(n), -r[:, 0]], axis=1) / ref.length}
+    return {k: nodal[k.split("_")[0]] / _force_scale(disc.freestream, ref) for k in coefficients}
+
+
+def reaction_weights(disc, coefficient: str, reference: ReferenceValues | None = None,
+                     markers: Sequence[str] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Weights of the wall reactions :math:`-\\mathbf R_i` in a coefficient.
+
+    Parameters
+    ----------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization.
+    coefficient : str
+        Name from :data:`COEFFICIENTS`.
+    reference, markers : optional
+        As in :func:`force_coefficients`.
+
+    Returns
+    -------
+    nodes : numpy.ndarray
+        No-slip nodes of the markers, sorted (empty for inviscid walls and
+        the pressure part of a coefficient).
+    weights : numpy.ndarray
+        :math:`\\boldsymbol\\ell_i`, ``(len(nodes), 3)``.
+    """
+    ref = reference or ReferenceValues()
+    if coefficient.endswith("_pressure") or not disc.viscous or not len(disc.wall_nodes):
+        return np.zeros(0, dtype=np.int64), np.zeros((0, 3))
+    nodes = np.intersect1d(disc.wall_nodes, disc.mesh.boundary_nodes(force_markers(disc, ref, markers)))
+    return nodes, _nodal_weights(disc, ref, [coefficient])[coefficient][nodes]
 
 
 def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None,
@@ -281,14 +335,9 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
     unknown = [n for n in coefficients if n not in COEFFICIENTS]
     if unknown:
         raise ValueError(f"unknown coefficients {unknown}; choose from {list(COEFFICIENTS)}")
-    mesh, fs = disc.mesh, disc.freestream
-    markers = _force_markers(disc, ref, markers)
-    e_l, e_d, e_y = _axes(fs)
-    n = mesh.n_nodes
-    r = mesh.coords - np.asarray(ref.moment_center)
-    nodal = {"CL": np.tile(e_l, (n, 1)), "CD": np.tile(e_d, (n, 1)), "CY": np.tile(e_y, (n, 1)),
-             "CM": np.stack([r[:, 2], np.zeros(n), -r[:, 0]], axis=1) / ref.length}
-    weights = {k: nodal[k.split("_")[0]] / _force_scale(fs, ref) for k in coefficients}
+    mesh, n = disc.mesh, disc.mesh.n_nodes
+    markers = force_markers(disc, ref, markers)
+    weights = _nodal_weights(disc, ref, coefficients)
 
     # pressure part: derivative with respect to the nodal pressures, then to the unknowns
     X = U.numpy()

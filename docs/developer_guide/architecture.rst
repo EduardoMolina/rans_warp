@@ -56,6 +56,7 @@ yet; the milestone that adds them is given in brackets.
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)
      solver/backend.py     PTC vector work on one device or over partitions
      solver/linearized.py  J x = b and J^T y = c without the time term (adjoint, LFD)
+     solver/adjoint.py     adjoint of force coefficients, gradients in free-stream parameters
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      solver/               BDF2                                         (planned, M8)
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)

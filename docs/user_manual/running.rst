@@ -4,7 +4,8 @@ Running a case
 .. admonition:: Status
 
    Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
-   (M6) cases run with ``rans-warp run``. Unsteady inputs and the SA
+   (M6) cases run with ``rans-warp run``, and their adjoint gradients with
+   ``rans-warp adjoint`` (M12). Unsteady inputs and the SA
    options (QCR2000, rotation and compressibility corrections) come in later
    milestones; unknown keys in a case file are reported as errors, so a case
    written for a later version fails clearly instead of being half-understood.
@@ -452,6 +453,44 @@ stalled run with other controller settings. A restart between
 ``variables = "conservative"`` and ``"primitive"`` converts the state; with
 the same variables (and settings, on the same device) the restarted run
 repeats the steps of an uninterrupted one exactly.
+
+Gradients of the force coefficients
+-----------------------------------
+
+.. code-block:: bash
+
+   rans-warp adjoint cases/onera_m6/turb_hexa.toml
+
+solves the discrete adjoint of every coefficient in ``[adjoint]`` about the state in the case's restart
+file (``--state FILE`` for another one) and prints the gradients with respect to free-stream parameters
+(:doc:`../theory_manual/adjoint`):
+
+.. code-block:: toml
+
+   [adjoint]
+   coefficients = ["CL", "CD", "CM"]    # also CY, and CL_pressure, CL_viscous, CD_pressure, CD_viscous
+   parameters = ["alpha", "mach"]       # also beta, reynolds
+   linear_tol = 1e-8
+   linear_restart = 200                 # Krylov vectors kept (two nodal arrays each)
+   linear_maxiter = 2000
+   preconditioner = "iluk"
+   ilu_fill = 1
+
+``--coefficients CD,CL`` and ``--parameters alpha`` override the lists. Each coefficient takes one linear
+solve; parameters cost two residual evaluations each. ``turbulence_scale``, ``schwarz_overlap`` and
+``[parallel]`` apply as in the flow solver. The exit status is 0 if all linear solves
+converged, 1 if not and 2 for an invalid case or state. Output:
+
+``<name>_adjoint.vtu``, ``<name>_adjoint_walls.vtp``
+   The adjoint fields ``adjoint_<C>_mass``, ``_momentum``, ``_energy`` and ``_sa`` (RANS): the change of
+   coefficient ``C`` per unit source in that equation.
+``<name>_adjoint.json``
+   Coefficients, gradients (angles per degree, the Reynolds number in the unit of ``[flow] reynolds``), the
+   estimated change up to convergence and the linear iterations.
+
+Converge the flow deeply first. The column "to convergence" estimates how much each
+coefficient would still change. If a linear solve does not converge, try ``ilu_fill = 2``, a larger
+``linear_restart`` or, on partitions, ``schwarz_overlap = 2``.
 
 Running from Python
 -------------------

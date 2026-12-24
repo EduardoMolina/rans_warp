@@ -21,4 +21,5 @@ The formulation follows the stabilized finite-element approach of
    scalar_supg
    temporal_nonlinear
    linear_algebra
+   adjoint
    parallelization

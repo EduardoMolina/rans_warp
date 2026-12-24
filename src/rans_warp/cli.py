@@ -13,6 +13,10 @@ Commands
     the case's device; ``--restart FILE`` continues from a restart file (and
     ``--restart-cfl X`` sets the first CFL number), overriding ``[solver]
     restart`` and ``restart_cfl``.
+``adjoint CASE.toml``
+    Adjoint solves about the converged state of a case and gradients of its
+    force coefficients (:mod:`rans_warp.solver.adjoint`, section ``[adjoint]``);
+    ``--state FILE`` names another restart file than the one the case writes.
 ``devices``
     List the Warp devices.
 """
@@ -75,6 +79,30 @@ def _cmd_run(args) -> int:
     return 0 if result.solution.converged else 1
 
 
+def _cmd_adjoint(args) -> int:
+    from dataclasses import replace
+
+    from rans_warp.config.case import CaseError, load_case
+    from rans_warp.io.restart import RestartError
+    from rans_warp.solver.adjoint import run_adjoint
+
+    try:
+        case = load_case(args.case)
+        if args.device is not None:
+            case = replace(case, device=args.device)
+        changes = {k: tuple(v.split(",")) for k, v in (("coefficients", args.coefficients), ("parameters", args.parameters))
+                   if v is not None}
+        try:
+            case = replace(case, adjoint=replace(case.adjoint, **changes))
+        except ValueError as exc:
+            raise CaseError(str(exc)) from exc
+        result = run_adjoint(case, args.state, verbose=not args.quiet)
+    except (CaseError, RestartError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0 if result.converged else 1
+
+
 def _cmd_devices(args) -> int:
     from rans_warp.runtime import runtime_info
 
@@ -116,6 +144,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--restart-cfl", metavar="CFL", type=float,
                    help="CFL number of the first step of a restart (default: the saved one)")
     p.set_defaults(func=_cmd_run)
+
+    p = sub.add_parser("adjoint", help="adjoint solves and gradients of the force coefficients of a finished run")
+    p.add_argument("case")
+    p.add_argument("--state", metavar="FILE", help="restart file of the converged run (default: the one the case writes)")
+    p.add_argument("--coefficients", metavar="C1,C2", help="overrides [adjoint] coefficients")
+    p.add_argument("--parameters", metavar="P1,P2", help="overrides [adjoint] parameters")
+    p.add_argument("--quiet", action="store_true", help="no progress output")
+    p.set_defaults(func=_cmd_adjoint)
 
     p = sub.add_parser("devices", help="list Warp devices")
     p.set_defaults(func=_cmd_devices)

@@ -1634,3 +1634,136 @@ relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver
   round-off.
 
 DPW-8 W1 and GPUs are still to be measured.
+
+.. _sec-results-adjoint:
+
+Results: steady adjoint (M12)
+-----------------------------
+
+Gradients of ``rans-warp adjoint`` against central differences of converged runs at :math:`D \pm h`
+(``scripts/adjoint_check.py``). The Taylor remainder :math:`|C(D + h) - C(D) - h\,dC/dD|` must fall by 4 when the
+step is halved.
+
+* **Small cases** (``tests/solver/test_adjoint.py``: an Euler bump with conservative unknowns, a laminar
+  and a turbulent plate with primitive unknowns, the last with the pressure switch, states converged to
+  1e-12 of the initial residual). Steps: :math:`\alpha` 0.1 degrees (turbulent: 0.02), Mach number
+  0.002 (0.0004), Reynolds number 4:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Case
+       - Derivative
+       - Adjoint
+       - Relative difference, :math:`h` / :math:`h/2`
+       - Ratio of the remainders
+     * - Euler, bump
+       - :math:`C_L` / :math:`\alpha`
+       - 0.0330074848
+       - 2.8e-06 / 7.0e-07
+       - 3.98
+     * -
+       - :math:`C_D` / :math:`\alpha`
+       - 0.00117146823
+       - 1.5e-05 / 3.7e-06
+       - 4.00
+     * -
+       - :math:`C_M` / :math:`\alpha`
+       - 0.00711371791
+       - 5.3e-06 / 1.3e-06
+       - 3.99
+     * -
+       - :math:`C_L` / :math:`M_\infty`
+       - −0.0678633665
+       - 2.5e-05 / 6.3e-06
+       - 3.99
+     * -
+       - :math:`C_D` / :math:`M_\infty`
+       - −0.00140936562
+       - 3.0e-05 / 7.6e-06
+       - 3.99
+     * -
+       - :math:`C_M` / :math:`M_\infty`
+       - −0.00479328166
+       - 1.7e-06 / 3.5e-07
+       - 4.00
+     * - laminar plate
+       - :math:`C_L` / :math:`\alpha`
+       - 0.0186458061
+       - 1.7e-06 / 4.2e-07
+       - 4.01
+     * -
+       - :math:`C_D` / :math:`\alpha`
+       - 0.0014729537
+       - 7.7e-06 / 1.9e-06
+       - 4.00
+     * -
+       - :math:`C_M` / :math:`\alpha`
+       - −0.00905457106
+       - 4.1e-07 / 1.0e-07
+       - 4.01
+     * -
+       - :math:`C_L` / :math:`M_\infty`
+       - −0.150141996
+       - 3.5e-05 / 8.8e-06
+       - 3.98
+     * -
+       - :math:`C_D` / :math:`M_\infty`
+       - −0.0240677845
+       - 2.8e-05 / 7.0e-06
+       - 3.99
+     * -
+       - :math:`C_M` / :math:`M_\infty`
+       - 0.0740619219
+       - 3.5e-05 / 8.6e-06
+       - 3.98
+     * -
+       - :math:`C_L` / :math:`Re`
+       - −2.52171191e-05
+       - 2.0e-05 / 5.0e-06
+       - 3.98
+     * -
+       - :math:`C_D` / :math:`Re`
+       - −3.42512056e-05
+       - 4.5e-05 / 1.1e-05
+       - 3.99
+     * -
+       - :math:`C_M` / :math:`Re`
+       - 1.87310434e-05
+       - 2.3e-05 / 5.6e-06
+       - 3.99
+     * - turbulent plate
+       - :math:`C_L` / :math:`\alpha`
+       - 0.0720779877
+       - 4.3e-08 / 1.1e-08
+       - 4.02
+     * -
+       - :math:`C_D` / :math:`\alpha`
+       - 0.00245396539
+       - 1.7e-06 / 4.3e-07
+       - 4.00
+     * -
+       - :math:`C_M` / :math:`\alpha`
+       - −0.0671871993
+       - 1.2e-07 / 3.1e-08
+       - 4.05
+     * -
+       - :math:`C_L` / :math:`M_\infty`
+       - −0.217058326
+       - 1.7e-06 / 4.1e-07
+       - 4.01
+     * -
+       - :math:`C_D` / :math:`M_\infty`
+       - −0.00423388028
+       - 1.7e-06 / 4.6e-07
+       - 4.01
+     * -
+       - :math:`C_M` / :math:`M_\infty`
+       - 0.224377883
+       - 1.6e-06 / 4.0e-07
+       - 4.00
+
+  The difference also falls by 4, as it is the error of the finite differences. The same file checks the
+  sideslip angle, three partitions against one device, the adjoint with the reconstructed viscous flux, the
+  estimate :math:`-\lambda^T R` against the actual change of the coefficients (0.5 %), and the
+  wall values of the fields.

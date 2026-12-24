@@ -230,7 +230,8 @@ def partition_overlap(case: CaseConfig) -> int:
     return max(required_overlap(case.flow.viscous, strong), case.solver.schwarz_overlap + 1)
 
 
-def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -> DistributedDiscretization:
+def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, wall_distance: np.ndarray | None = None
+                                     ) -> DistributedDiscretization:
     """The discretization of a case on ``[parallel] partitions`` partitions.
 
     Parameters
@@ -239,6 +240,8 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -
         The configuration.
     mesh : UnstructuredMesh
         The global mesh.
+    wall_distance : numpy.ndarray, optional
+        Precomputed global nodal wall distance (RANS; default: computed from the mesh).
 
     Returns
     -------
@@ -249,8 +252,8 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -
     devices = select_devices(par.devices)
     enable_peer_access(devices)
     pmesh = partition_mesh(mesh, par.partitions, overlap=partition_overlap(case), method=par.method)
-    wd = None
-    if case.flow.equations == "rans":
+    wd = wall_distance
+    if wd is None and case.flow.equations == "rans":
         wd = global_wall_distance(mesh, case.boundaries, devices[0])
     return DistributedDiscretization(
         pmesh, lambda part, dev: build_discretization(case, part.mesh, dev,
