@@ -34,15 +34,16 @@ from dataclasses import dataclass
 import warp as wp
 
 from rans_warp.discretization.linearization import ResidualTape, exact_jacobian
+from rans_warp.discretization.unsteady import mass_matrix
 from rans_warp.linalg.bsr_tools import BlockTranspose
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS
 from rans_warp.solver.backend import make_backend
 from rans_warp.solver.ptc import _cw_scale_kernel, _Scaling
-from rans_warp.types import vec6d
+from rans_warp.types import mat66d, vec6d
 
-__all__ = ["LinearizedSettings", "LinearizedSolver"]
+__all__ = ["LinearizedSettings", "LinearizedSolver", "add_scaled_matrix"]
 
 
 @wp.kernel
@@ -50,6 +51,27 @@ def _scaled_axpby_kernel(x: wp.array(dtype=vec6d), s: vec6d, y: wp.array(dtype=v
                          beta: wp.float64, out: wp.array(dtype=vec6d)):
     i = wp.tid()
     out[i] = alpha * wp.cw_mul(s, x[i]) + (beta * y[i] if beta != wp.float64(0.0) else vec6d())
+
+
+@wp.kernel
+def _add_scaled_kernel(a: wp.array(dtype=mat66d), s: wp.float64, b: wp.array(dtype=mat66d)):
+    p = wp.tid()
+    b[p] = b[p] + s * a[p]
+
+
+def add_scaled_matrix(backend, A, B, scale: float) -> None:
+    """:math:`A \\leftarrow A + s B` for two matrices on the pattern of the Jacobian.
+
+    Parameters
+    ----------
+    backend : SerialBackend or DistributedBackend
+        Backend of the discretization (:func:`rans_warp.solver.backend.make_backend`).
+    A, B : warp.sparse.BsrMatrix or DistributedMatrix
+        The matrices.
+    scale : float
+        The factor :math:`s`.
+    """
+    backend.launch(_add_scaled_kernel, [backend.values(B), wp.float64(scale)], [backend.values(A)], dim=backend.n_blocks(A))
 
 
 @dataclass(frozen=True)
@@ -112,6 +134,9 @@ class LinearizedSolver:
         State the residual is linearized about (normally converged).
     settings : LinearizedSettings, optional
         Solver controls.
+    shift : float, optional
+        Solve with :math:`J + \\sigma M` instead, :math:`M` the unsteady mass matrix
+        (:func:`rans_warp.discretization.unsteady.mass_matrix`): implicit time steps. Needs the exact matrix.
 
     Attributes
     ----------
@@ -126,7 +151,7 @@ class LinearizedSolver:
     two factorizations.
     """
 
-    def __init__(self, disc, U, settings: LinearizedSettings | None = None):
+    def __init__(self, disc, U, settings: LinearizedSettings | None = None, shift: float = 0.0):
         self.disc = disc
         self.settings = st = settings or LinearizedSettings()
         self._bk = make_backend(disc, U)
@@ -136,11 +161,13 @@ class LinearizedSolver:
             self._A = exact_jacobian(disc, U)
             self.exact_matrix = True
         except ValueError:  # wider stencil than the pattern
-            if self._bk.distributed:
+            if self._bk.distributed or shift != 0.0:
                 raise
             self.exact_matrix = False
             self._tape = ResidualTape(disc, U)
             self._A = disc.jacobian(U)
+        if shift != 0.0:
+            add_scaled_matrix(self._bk, self._A, mass_matrix(disc, U), shift)
         self._scaling.matrix(self._A)
         self._At = None
         self._M: dict[bool, object] = {}

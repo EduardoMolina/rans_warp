@@ -109,6 +109,16 @@ the case (:mod:`rans_warp.solver.adjoint`)::
     parameters = ["alpha", "mach"]       # free-stream parameters: alpha, beta, mach, reynolds
     linear_tol = 1e-8
 
+``rans-warp lfd CASE.toml`` computes the response to small harmonic oscillations about the converged state
+(:mod:`rans_warp.solver.lfd`)::
+
+    [lfd]
+    modes = ["pitch", "plunge"]
+    reduced_frequencies = [0.0, 0.1, 0.2]    # k = omega c / (2 U), c = [reference] length
+    coefficients = ["CL", "CD", "CM"]
+    pitch_center = [0.25, 0.0, 0.0]      # default: [reference] moment_center
+    mesh_motion = "rigid"                # or "deforming": walls move, far field at rest
+
 ``rans-warp design CASE.toml`` optimizes the shape of the walls; its section ``[design]`` is described in
 :mod:`rans_warp.config.design`.
 
@@ -130,7 +140,8 @@ from rans_warp.post.forces import COEFFICIENTS, ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
 __all__ = [
-    "AdjointConfig", "CaseConfig", "CaseError", "EQUATIONS", "FLOW_PARAMETERS", "FlowConfig", "MeshConfig", "OutputConfig", "PARTITION_METHODS",
+    "AdjointConfig", "CaseConfig", "CaseError", "EQUATIONS", "FLOW_PARAMETERS", "FlowConfig", "LFDConfig", "MeshConfig", "OutputConfig",
+    "PARTITION_METHODS",
     "ParallelConfig", "RestartConfig",
     "TURBULENCE_MODELS", "WallConfig", "load_case", "parse_case",
 ]
@@ -411,6 +422,64 @@ class AdjointConfig:
 
 
 @dataclass(frozen=True)
+class LFDConfig:
+    """Linearized frequency domain (``[lfd]``, used by ``rans-warp lfd``).
+
+    Attributes
+    ----------
+    modes : tuple of str
+        Motions, ``"pitch"`` and ``"plunge"`` (:func:`rans_warp.solver.lfd.rigid_mode`).
+    reduced_frequencies : tuple of float
+        :math:`k = \\omega c/(2U_\\infty)`; zero gives the derivatives of the steady coefficients.
+    coefficients : tuple of str
+        Force coefficients (:data:`rans_warp.post.forces.COEFFICIENTS`). They take no further linear solves.
+    pitch_center : tuple of float or None
+        A point of the pitch axis (``None``: the moment center).
+    mesh_motion : str
+        ``"rigid"``: the whole mesh moves; ``"deforming"``: the walls move and the far field stays at rest.
+    linear_tol, linear_restart, linear_maxiter, preconditioner, ilu_fill
+        Linear solver, as in :class:`AdjointConfig`.
+    shift : float
+        :math:`\\theta` in the matrix :math:`J + \\theta\\omega M` that the preconditioner factorizes.
+    """
+
+    modes: tuple[str, ...] = ("pitch",)
+    reduced_frequencies: tuple[float, ...] = (0.0, 0.1)
+    coefficients: tuple[str, ...] = ("CL", "CD", "CM")
+    pitch_center: tuple[float, float, float] | None = None
+    mesh_motion: str = "rigid"
+    linear_tol: float = 1e-8
+    linear_restart: int = 200
+    linear_maxiter: int = 2000
+    preconditioner: str = "iluk"
+    ilu_fill: int = 1
+    shift: float = 1.0
+
+    def __post_init__(self):
+        for name, allowed in (("modes", ("pitch", "plunge")), ("coefficients", COEFFICIENTS)):
+            values = getattr(self, name)
+            if isinstance(values, str) or not values or any(v not in allowed for v in values):
+                raise ValueError(f"{name} must be a list of names from {list(allowed)}, got {values!r}")
+            object.__setattr__(self, name, tuple(dict.fromkeys(values)))
+        k = self.reduced_frequencies
+        if isinstance(k, (str, bytes)) or not k or any(isinstance(v, (bool, str)) or not 0.0 <= v < float("inf") for v in k):
+            raise ValueError("reduced_frequencies must be a list of non-negative numbers")
+        object.__setattr__(self, "reduced_frequencies", tuple(float(v) for v in k))
+        if self.pitch_center is not None:
+            if len(self.pitch_center) != 3:
+                raise ValueError("pitch_center needs three coordinates")
+            object.__setattr__(self, "pitch_center", tuple(float(v) for v in self.pitch_center))
+        if self.mesh_motion not in ("rigid", "deforming"):
+            raise ValueError(f"mesh_motion must be 'rigid' or 'deforming', got {self.mesh_motion!r}")
+        if self.preconditioner not in KINDS:
+            raise ValueError(f"unknown preconditioner {self.preconditioner!r}; choose from {sorted(KINDS)}")
+        if not 0.0 < self.linear_tol < 1.0:
+            raise ValueError("linear_tol must be between 0 and 1")
+        if self.linear_restart < 1 or self.linear_maxiter < 1 or self.ilu_fill < 0 or self.shift < 0.0:
+            raise ValueError("linear_restart and linear_maxiter must be positive, ilu_fill and shift non-negative")
+
+
+@dataclass(frozen=True)
 class CaseConfig:
     """A complete run description.
 
@@ -445,6 +514,8 @@ class CaseConfig:
         Adjoint solves.
     design : DesignConfig or None
         Shape design (``None``: no ``[design]`` section).
+    lfd : LFDConfig
+        Linearized frequency domain.
     """
 
     mesh: MeshConfig
@@ -461,10 +532,11 @@ class CaseConfig:
     parallel: ParallelConfig = field(default_factory=ParallelConfig)
     adjoint: AdjointConfig = field(default_factory=AdjointConfig)
     design: DesignConfig | None = None
+    lfd: LFDConfig = field(default_factory=LFDConfig)
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
-             "reference", "parallel", "adjoint", "design"}
+             "reference", "parallel", "adjoint", "design", "lfd"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -594,7 +666,7 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     if design is not None and boundaries and design.markers is not None and set(design.markers) - set(boundaries):
         raise CaseError(f"[design] markers {sorted(set(design.markers) - set(boundaries))} have no entry in [boundaries]")
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
-                      reference, restart, parallel, adjoint, design)
+                      reference, restart, parallel, adjoint, design, _build(LFDConfig, data.get("lfd", {}), "lfd"))
 
 
 def load_case(path: str | Path) -> CaseConfig:

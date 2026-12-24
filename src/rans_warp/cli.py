@@ -18,6 +18,9 @@ Commands
     Adjoint solves about the converged state of a case and gradients of its
     force coefficients (:mod:`rans_warp.solver.adjoint`, section ``[adjoint]``);
     ``--state FILE`` names another restart file than the one the case writes.
+``lfd CASE.toml``
+    Response of the force coefficients to small pitch and plunge oscillations about the converged state
+    (:mod:`rans_warp.solver.lfd`, section ``[lfd]``); ``--state FILE`` as above.
 ``design CASE.toml``
     Optimize the shape of the walls of a finished run (:mod:`rans_warp.design`, section ``[design]``);
     ``--state FILE`` as above, ``--start FILE`` continues from the ``<name>_design.json`` of an earlier design run.
@@ -109,6 +112,33 @@ def _cmd_adjoint(args) -> int:
     return 0 if result.converged else 1
 
 
+def _cmd_lfd(args) -> int:
+    from dataclasses import replace
+
+    from rans_warp.config.case import CaseError, load_case
+    from rans_warp.io.restart import RestartError
+    from rans_warp.solver.lfd import run_lfd
+
+    try:
+        case = load_case(args.case)
+        if args.device is not None:
+            case = replace(case, device=args.device)
+        changes = {}
+        try:
+            if args.frequencies is not None:
+                changes["reduced_frequencies"] = tuple(float(v) for v in args.frequencies.split(","))
+            if args.modes is not None:
+                changes["modes"] = tuple(args.modes.split(","))
+            case = replace(case, lfd=replace(case.lfd, **changes))
+        except ValueError as exc:
+            raise CaseError(str(exc)) from exc
+        result = run_lfd(case, args.state, verbose=not args.quiet)
+    except (CaseError, RestartError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0 if result.converged else 1
+
+
 def _cmd_design(args) -> int:
     from dataclasses import replace
 
@@ -178,6 +208,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--shape", action="store_true", help="gradients with respect to the wall shape too ([adjoint] shape)")
     p.add_argument("--quiet", action="store_true", help="no progress output")
     p.set_defaults(func=_cmd_adjoint)
+
+    p = sub.add_parser("lfd", help="response to small harmonic oscillations about the state of a finished run")
+    p.add_argument("case")
+    p.add_argument("--state", metavar="FILE", help="restart file of the converged run (default: the one the case writes)")
+    p.add_argument("--frequencies", metavar="K1,K2", help="overrides [lfd] reduced_frequencies")
+    p.add_argument("--modes", metavar="M1,M2", help="overrides [lfd] modes")
+    p.add_argument("--quiet", action="store_true", help="no progress output")
+    p.set_defaults(func=_cmd_lfd)
 
     p = sub.add_parser("design", help="optimize the wall shape of a finished run")
     p.add_argument("case")

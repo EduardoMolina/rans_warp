@@ -4,7 +4,7 @@ Time integration and nonlinear solver
 .. admonition:: Status
 
    The steady PTC Newton-Krylov solver is implemented (M3,
-   :mod:`rans_warp.solver.ptc`). BDF2 for unsteady flow (M8) is
+   :mod:`rans_warp.solver.ptc`). The production solver for unsteady flow (M8) is
    postponed, see :doc:`../developer_guide/roadmap`.
 
 Semi-discrete system
@@ -287,17 +287,8 @@ On the supersonic wedge, the hybrid solver converges to :math:`10^{-12}` in
 46 steps, where the assembled Jacobian alone stalls in a limit cycle near
 :math:`3\times10^{-9}` (:doc:`../verification/index`).
 
-BDF2 for unsteady flow (M8)
----------------------------
+Unsteady flow
+-------------
 
-The physical time derivative will be discretized with the second-order
-backward difference formula, with constant step :math:`\Delta t`:
-
-.. math::
-
-   R^{*}(U^{n+1}) \equiv
-   M\,\frac{3U^{n+1} - 4U^{n} + U^{n-1}}{2\Delta t} + R(U^{n+1}) = 0.
-
-The first step uses BDF1 (backward Euler). Each time step solves
-:math:`R^*(U^{n+1}) = 0` with the same PTC Newton-Krylov iteration (dual
-time stepping).
+The unsteady residual on moving meshes, its linearization in the frequency domain and a BDF2 integration that serves as
+its reference are described in :doc:`lfd`. A production unsteady solver (M8) is postponed.

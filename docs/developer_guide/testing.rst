@@ -186,3 +186,10 @@ from the undeformed one, with central differences of converged flows, for single
    python scripts/design_check.py CASE --design results/case_design.json --random 2
 
 ``tests/design/test_sqp.py`` compares both optimizers on a standard problem if ``cyipopt`` is installed.
+
+``scripts/lfd_check.py`` is the exit gate of M15. It compares pitch at zero frequency with the derivative in the angle of attack, and amplitude and
+phase of the loads with a BDF2 integration of the same small motion (:ref:`sec-bdf2-reference`):
+
+.. code-block:: bash
+
+   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --periods 3 --steps 24

@@ -937,7 +937,7 @@ Verification (is the code solving the equations right?)
   tetrahedral, pyramid, prism, hexahedral and mixed meshes for scalar
   advection-diffusion (M2), Euler (M3), Navier-Stokes (M5) and SA-neg (M6).
 * Compressible Couette flow, an exact solution with walls (M5).
-* Second-order temporal convergence of BDF2 (M8).
+* Uniform flow on moving meshes, change of observer and the linearized frequency domain against BDF2 (M15).
 * Jacobians against finite differences (every milestone).
 * Partitioned against serial results (M7).
 

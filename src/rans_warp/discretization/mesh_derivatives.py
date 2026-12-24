@@ -136,7 +136,7 @@ def edge_strain(mesh: UnstructuredMesh, dx: np.ndarray) -> float:
     return best
 
 
-def residual_mesh_product(disc, U, dx: np.ndarray, strong: bool = True, strain: float = 2e-3) -> np.ndarray:
+def residual_mesh_product(disc, U, dx: np.ndarray, strong: bool = True, strain: float = 1e-4) -> np.ndarray:
     """Product :math:`(dR/d\\mathbf x)\\,\\hat{\\mathbf x}` with one displacement field at a fixed state.
 
     Parameters

@@ -5,7 +5,8 @@ Running a case
 
    Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
    (M6) cases run with ``rans-warp run``, their adjoint gradients with
-   ``rans-warp adjoint`` (M12) and shape optimization with ``rans-warp design`` (M14). Unsteady inputs and the SA
+   ``rans-warp adjoint`` (M12), shape optimization with ``rans-warp design`` (M14) and the response to small oscillations with
+   ``rans-warp lfd`` (M15). Inputs for time-accurate runs and the SA
    options (QCR2000, rotation and compressibility corrections) come in later
    milestones; unknown keys in a case file are reported as errors, so a case
    written for a later version fails clearly instead of being half-understood.
@@ -496,6 +497,44 @@ converged, 1 if not and 2 for an invalid case or state. Output:
 Converge the flow deeply first. The column "to convergence" estimates how much each
 coefficient would still change. If a linear solve does not converge, try ``ilu_fill = 2``, a larger
 ``linear_restart`` or, on partitions, ``schwarz_overlap = 2``.
+
+Response to small oscillations
+------------------------------
+
+.. code-block:: bash
+
+   rans-warp lfd cases/onera_m6/turb_hexa.toml --modes pitch --frequencies 0,0.05,0.1
+
+computes the unsteady loads in small harmonic motion about the converged state in the case's restart file (``--state FILE`` for another one)
+from complex linear solves (:doc:`../theory_manual/lfd`). The section ``[lfd]``:
+
+.. code-block:: toml
+
+   [lfd]
+   modes = ["pitch", "plunge"]
+   reduced_frequencies = [0.0, 0.1, 0.2]    # k = omega c / (2 U), c = [reference] length; 0: steady derivatives
+   coefficients = ["CL", "CD", "CM"]        # as in [adjoint]
+   pitch_center = [0.25, 0.0, 0.0]          # default: [reference] moment_center
+   mesh_motion = "rigid"                    # the whole mesh moves; "deforming": the far field stays at rest
+   shift = 1.0                              # the preconditioner factorizes J + shift omega M
+   linear_tol = 1e-8                        # linear_restart, linear_maxiter, preconditioner, ilu_fill as in [adjoint]
+
+``pitch`` turns the body about the :math:`y` axis, nose up, and gives loads per radian. ``plunge`` moves it along :math:`+z`, per
+reference length. A coefficient :math:`\hat C` means :math:`C(t)=C_0+\operatorname{Re}(\hat C\,a\,e^{i\omega t})` for the motion
+:math:`\operatorname{Re}(a\,e^{i\omega t})`: the real part is in phase with the displacement, and a positive imaginary part is ahead of it. The moment center moves with
+the body.
+
+The case needs the exact assembled Jacobian (``viscous_strong_residual = false``) and no rotation correction. Converge the flow deeply first. One
+linear solve per mode and frequency keeps ``linear_restart`` complex vectors; list the frequencies in order, because each solve starts from the
+previous one. The exit status is 0 if all linear solves converged, 1 if not and 2 for an invalid case or state. Output:
+
+``<name>_lfd.json``
+   Steady coefficients, the complex responses as ``[real, imaginary]`` and the linear iterations.
+``<name>_lfd_walls.vtp``
+   The complex pressure coefficient at the walls, ``cp_<mode>_<number of the frequency>_re`` and ``_im``, per unit amplitude and at the moving nodes.
+
+For other motions, such as structural modes, use :class:`~rans_warp.solver.lfd.HarmonicFlow` with a
+:class:`~rans_warp.solver.lfd.Mode` from any displacement of the nodes.
 
 Optimizing a shape
 ------------------

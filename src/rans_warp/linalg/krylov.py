@@ -13,7 +13,8 @@ Warp's own GMRES (:func:`warp.optim.linear.gmres`) remains available with
 are slow on the CPU device; on GPUs both solvers are usable. The Arnoldi loop
 (:func:`fgmres_core`) only uses the operations of a :class:`VectorSpace`, so the
 distributed solver of :mod:`rans_warp.linalg.distributed` runs the same code on
-vectors split over partitions (milestone M7).
+vectors split over partitions (milestone M7), and :class:`ComplexSpace` makes it
+solve complex systems with real arrays (milestone M15).
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from warp.optim.linear import LinearOperator, aslinearoperator, gmres, precondit
 
 from rans_warp.linalg.reductions import inner_product
 
-__all__ = ["LOCAL_SPACE", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core", "solve_gmres"]
+__all__ = ["LOCAL_SPACE", "ComplexSpace", "ComplexVector", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core", "solve_gmres"]
 
 
 @dataclass
@@ -108,6 +109,9 @@ class VectorSpace:
     vectors split over partitions.
     """
 
+    #: Type of the inner products: ``float`` or ``complex``.
+    scalar = float
+
     def zeros_like(self, v):
         """A zero vector shaped like ``v``."""
         return wp.zeros_like(v)
@@ -137,6 +141,62 @@ class VectorSpace:
 LOCAL_SPACE = VectorSpace()
 
 
+@dataclass
+class ComplexVector:
+    """A complex vector as two real ones.
+
+    Attributes
+    ----------
+    re, im : warp.array or DistributedVector
+        Real and imaginary part.
+    """
+
+    re: object
+    im: object
+
+
+class ComplexSpace(VectorSpace):
+    """Complex vectors over a real vector space.
+
+    Parameters
+    ----------
+    real : VectorSpace or DistributedLayout
+        Operations on the real and imaginary parts.
+    """
+
+    scalar = complex
+
+    def __init__(self, real=LOCAL_SPACE):
+        self.real = real
+
+    def zeros_like(self, v: ComplexVector) -> ComplexVector:
+        return ComplexVector(self.real.zeros_like(v.re), self.real.zeros_like(v.im))
+
+    def empty_like(self, v: ComplexVector) -> ComplexVector:
+        return ComplexVector(self.real.empty_like(v.re), self.real.empty_like(v.im))
+
+    def copy(self, dst: ComplexVector, src: ComplexVector) -> None:
+        self.real.copy(dst.re, src.re)
+        self.real.copy(dst.im, src.im)
+
+    def inner(self, a: ComplexVector, b: ComplexVector) -> complex:
+        """Inner product :math:`\\sum_i a_i\\bar b_i`."""
+        r = self.real
+        return complex(r.inner(a.re, b.re) + r.inner(a.im, b.im), r.inner(a.im, b.re) - r.inner(a.re, b.im))
+
+    def norm(self, v: ComplexVector) -> float:
+        return math.sqrt(max(self.real.inner(v.re, v.re) + self.real.inner(v.im, v.im), 0.0))
+
+    def axpy(self, x: ComplexVector, y: ComplexVector, alpha: complex, beta: float) -> None:
+        """``y = alpha x + beta y`` with real ``beta``; ``x`` may be ``y`` for real ``alpha``."""
+        alpha = complex(alpha)
+        self.real.axpy(x.re, y.re, alpha.real, beta)
+        self.real.axpy(x.im, y.im, alpha.real, beta)
+        if alpha.imag != 0.0:
+            self.real.axpy(x.im, y.re, -alpha.imag, 1.0)
+            self.real.axpy(x.re, y.im, alpha.imag, 1.0)
+
+
 def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int, space: VectorSpace) -> KrylovResult:
     """Restarted flexible GMRES on any vector space (see :func:`fgmres`).
 
@@ -161,6 +221,7 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
         Iterations and the true final residual.
     """
     m = max(1, int(restart))
+    scalar = getattr(space, "scalar", float)
     r = space.empty_like(b)
     # zeroed, not empty: operators are called with beta = 0 on these buffers,
     # and an operator that computes beta * y would turn garbage nan into nan
@@ -172,10 +233,10 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
     beta = space.norm(r)
     its = 0
     while beta > target and its < maxiter:
-        H = np.zeros((m + 1, m))
-        cs = np.zeros(m)
-        sn = np.zeros(m)
-        g = np.zeros(m + 1)
+        H = np.zeros((m + 1, m), dtype=scalar)
+        cs = np.zeros(m, dtype=scalar)
+        sn = np.zeros(m, dtype=scalar)
+        g = np.zeros(m + 1, dtype=scalar)
         g[0] = beta
         space.copy(V[0], r)
         space.axpy(r, V[0], 0.0, 1.0 / beta)
@@ -189,25 +250,25 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
                 H[i, j] = space.inner(w, V[i])
                 space.axpy(V[i], w, -H[i, j], 1.0)
             H[j + 1, j] = space.norm(w)
-            if H[j + 1, j] > 0.0:
-                space.axpy(w, w, 0.0, 1.0 / H[j + 1, j])
+            if abs(H[j + 1, j]) > 0.0:
+                space.axpy(w, w, 0.0, 1.0 / abs(H[j + 1, j]))
             # apply the previous rotations to the new column, then a new rotation
             for i in range(j):
-                t = cs[i] * H[i, j] + sn[i] * H[i + 1, j]
+                t = np.conj(cs[i]) * H[i, j] + np.conj(sn[i]) * H[i + 1, j]
                 H[i + 1, j] = -sn[i] * H[i, j] + cs[i] * H[i + 1, j]
                 H[i, j] = t
-            d = math.hypot(H[j, j], H[j + 1, j])
+            d = math.hypot(abs(H[j, j]), abs(H[j + 1, j]))
             cs[j], sn[j] = (1.0, 0.0) if d == 0.0 else (H[j, j] / d, H[j + 1, j] / d)
             H[j, j] = d
             H[j + 1, j] = 0.0
             g[j + 1] = -sn[j] * g[j]
-            g[j] = cs[j] * g[j]
+            g[j] = np.conj(cs[j]) * g[j]
             its += 1
             k = j + 1
             if abs(g[j + 1]) <= target or its >= maxiter or d == 0.0:
                 break
         # x += Z y with the triangular system H[:k, :k] y = g[:k]
-        y = np.zeros(k)
+        y = np.zeros(k, dtype=scalar)
         for i in range(k - 1, -1, -1):
             y[i] = (g[i] - H[i, i + 1:k] @ y[i + 1:]) / H[i, i] if H[i, i] != 0.0 else 0.0
         for i in range(k):

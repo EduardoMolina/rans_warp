@@ -28,7 +28,7 @@ one transposed product with the Jacobian of the weak-form residual.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import warp as wp
@@ -41,8 +41,8 @@ from rans_warp.physics.gas import GAMMA
 from rans_warp.types import vec6d
 
 __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coefficients", "force_derivatives",
-           "force_markers", "force_mesh_derivatives", "integral_mesh_derivatives", "pressure_nodal_forces",
-           "reaction_weights"]
+           "force_markers", "force_mesh_derivatives", "integral_mesh_derivatives", "moving_force_coefficients",
+           "pressure_nodal_forces", "reaction_weights"]
 
 #: Names of the scalar coefficients.
 COEFFICIENTS = ("CL", "CD", "CY", "CM", "CL_pressure", "CL_viscous", "CD_pressure", "CD_viscous")
@@ -250,23 +250,61 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
         The coefficients.
     """
     ref = reference or ReferenceValues()
-    mesh = disc.mesh
-    fs = disc.freestream
     markers = force_markers(disc, ref, markers)
     Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
-    Fp = pressure_nodal_forces(mesh, _pressure(Un), fs.pressure, markers, disc.settings.degree)
-    Fv = _viscous_nodal_forces(disc, U, markers)
+    Fp = pressure_nodal_forces(disc.mesh, _pressure(Un), disc.freestream.pressure, markers, disc.settings.degree)
+    return _from_nodal_forces(disc.freestream, ref, disc.mesh.coords, Fp, _viscous_nodal_forces(disc, U, markers))
+
+
+def _from_nodal_forces(fs, ref: ReferenceValues, coords: np.ndarray, Fp: np.ndarray, Fv: np.ndarray) -> ForceCoefficients:
+    """Coefficients of nodal pressure and viscous forces."""
     e_l, e_d, e_y = _axes(fs)
     qs = _force_scale(fs, ref)
     fp, fv = Fp.sum(axis=0), Fv.sum(axis=0)
     F = fp + fv
-    r = mesh.coords - np.asarray(ref.moment_center)
-    M = np.cross(r, Fp + Fv).sum(axis=0)
+    M = np.cross(coords - np.asarray(ref.moment_center), Fp + Fv).sum(axis=0)
     return ForceCoefficients(
         CL=float(F @ e_l / qs), CD=float(F @ e_d / qs), CY=float(F @ e_y / qs), CM=float(M[1] / (qs * ref.length)),
         CD_pressure=float(fp @ e_d / qs), CD_viscous=float(fv @ e_d / qs), CL_pressure=float(fp @ e_l / qs),
         CL_viscous=float(fv @ e_l / qs), force=F, moment=M,
     )
+
+
+def moving_force_coefficients(disc, U, reaction: np.ndarray, coords: np.ndarray, reference: ReferenceValues | None = None,
+                              markers: Sequence[str] | None = None) -> ForceCoefficients:
+    """Force and moment coefficients at one instant of an unsteady flow on a moving mesh.
+
+    Parameters
+    ----------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization, on the mesh at rest.
+    U : warp.array or DistributedVector
+        Nodal unknowns.
+    reaction : numpy.ndarray
+        Weak-form residual ``(n_nodes, 6)`` at this instant
+        (:func:`rans_warp.discretization.unsteady.unsteady_residual` with ``strong=False``).
+    coords : numpy.ndarray
+        Node positions ``(n_nodes, 3)``.
+    reference : ReferenceValues, optional
+        Reference values. Lift and drag are normal and parallel to the free stream; the moment center is that of this
+        instant.
+    markers : sequence of str, optional
+        As in :func:`force_coefficients`.
+
+    Returns
+    -------
+    ForceCoefficients
+        The coefficients.
+    """
+    ref = reference or ReferenceValues()
+    markers = force_markers(disc, ref, markers)
+    mesh = replace(disc.mesh, coords=np.asarray(coords, dtype=np.float64))
+    Fp = pressure_nodal_forces(mesh, _pressure(disc.conservative(U)), disc.freestream.pressure, markers, disc.settings.degree)
+    Fv = np.zeros_like(Fp)
+    if disc.viscous and len(disc.wall_nodes):
+        nodes = np.intersect1d(disc.wall_nodes, mesh.boundary_nodes(markers))
+        Fv[nodes] = -reaction[nodes, 1:4]
+    return _from_nodal_forces(disc.freestream, ref, mesh.coords, Fp, Fv)
 
 
 def _nodal_weights(disc, ref: ReferenceValues, coefficients: Sequence[str]) -> dict[str, np.ndarray]:
