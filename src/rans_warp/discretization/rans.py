@@ -483,8 +483,20 @@ class RANSDiscretization(NavierStokesDiscretization):
         self.wall_distance = np.asarray(wall_distance, dtype=np.float64)
         if self.wall_distance.shape != (mesh.n_nodes,):
             raise ValueError("wall_distance needs one value per node")
-        self._wd_dev = wp.array(np.minimum(self.wall_distance, 1.0e300), dtype=wp.float64, device=self.device)
+        self._set_wall_distance(self.wall_distance)
         self._no_hessian = wp.zeros(1, dtype=mat36d, device=self.device)
+
+    def _set_wall_distance(self, d: np.ndarray) -> None:
+        self._wd_dev = wp.array(np.minimum(d, 1.0e300), dtype=wp.float64, device=self.device,
+                                requires_grad=self._record_gradients)
+
+    def _geometry_state(self) -> dict:
+        return {**super()._geometry_state(), "_wd_dev": self._wd_dev}
+
+    def _update_geometry(self, wall_distance: np.ndarray | None) -> wp.array | None:
+        super()._update_geometry(wall_distance)
+        self._set_wall_distance(self.wall_distance if wall_distance is None else np.asarray(wall_distance, np.float64))
+        return self._wd_dev
 
     def velocity_hessian(self, U: wp.array) -> wp.array:
         """Recovered nodal velocity Hessian (quadratic least-squares fit, see the module description).

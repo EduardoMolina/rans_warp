@@ -168,10 +168,11 @@ missed the tolerance:
 
    python scripts/linear_solve_check.py case.toml --restart results/case_restart.h5 --fill 0,1,2
 
-``scripts/adjoint_check.py`` is the exit gate of M12. It compares adjoint gradients with converged runs at
-nearby conditions (Newton steps without the time term from the finished run) and prints the Taylor
+``scripts/adjoint_check.py`` is the exit gate of M12 and of the shape gradients of M13. It compares adjoint gradients with converged runs at
+nearby conditions or shapes (``twist`` in degrees, ``bump`` in reference lengths) (Newton steps without the time term from the finished run) and prints the Taylor
 remainder, which must fall with the square of the step:
 
 .. code-block:: bash
 
    python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=1e-5,5e-6

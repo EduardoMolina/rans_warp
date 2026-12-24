@@ -41,6 +41,8 @@ therefore covered by a derivative test in
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import warp as wp
 import warp.sparse as wps
 
@@ -78,6 +80,8 @@ class ResidualTape:
         Replace the rows of strong conditions (default). ``False`` keeps the
         weak-form rows, which hold the wall reactions (viscous
         discretizations only; :func:`rans_warp.post.forces.force_derivatives`).
+    geometry : bool, optional
+        Record the dependence on the node positions and the wall distance too, for :meth:`mesh_vjp`.
 
     Attributes
     ----------
@@ -99,7 +103,8 @@ class ResidualTape:
     at zero) get a one-sided or subgradient value.
     """
 
-    def __init__(self, disc: EulerDiscretization, U: wp.array, frozen: bool = False, strong: bool = True):
+    def __init__(self, disc: EulerDiscretization, U: wp.array, frozen: bool = False, strong: bool = True,
+                 geometry: bool = False):
         if not isinstance(disc, EulerDiscretization):
             raise TypeError(f"ResidualTape needs a single-device flow discretization, got {type(disc).__name__}")
         self.disc = disc
@@ -109,7 +114,8 @@ class ResidualTape:
         self._tape = wp.Tape()
         disc._record_gradients = True
         try:
-            with self._tape:
+            # the tables that depend on the coordinates are recomputed inside the tape
+            with self._tape, disc.geometry() if geometry else nullcontext() as self._leaves:
                 self.residual = disc.residual(self._U, coeffs, **kw)
         finally:
             disc._record_gradients = False
@@ -136,6 +142,35 @@ class ResidualTape:
             out = wp.empty(self._U.shape[0], dtype=vec6d, device=self.disc.device)
         wp.copy(out, self._U.grad)
         return out
+
+    def mesh_vjp(self, w: wp.array) -> tuple[wp.array, wp.array | None]:
+        """Transposed products with the derivatives in the node positions and in the wall distance.
+
+        The total derivative adds the dependence of the wall distance on the positions, which couples
+        the whole mesh to the walls (:func:`rans_warp.discretization.mesh_derivatives.residual_mesh_transpose`).
+
+        Parameters
+        ----------
+        w : warp.array
+            One ``vec6d`` per node.
+
+        Returns
+        -------
+        coords : warp.array
+            :math:`(\\partial R/\\partial\\mathbf x)^T w` at fixed wall distance, ``vec3d`` per node.
+        wall_distance : warp.array or None
+            :math:`(\\partial R/\\partial d)^T w`, ``float64`` per node (RANS only).
+
+        Raises
+        ------
+        ValueError
+            If the tape was recorded without ``geometry=True``.
+        """
+        if self._leaves is None:
+            raise ValueError("record the tape with geometry=True for derivatives in the node positions")
+        self.vjp(w)
+        x, d = self._leaves["coords"], self._leaves["wall_distance"]
+        return wp.clone(x.grad), None if d is None else wp.clone(d.grad)
 
 
 # ----------------------------------------------------------------------------

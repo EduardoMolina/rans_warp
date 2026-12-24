@@ -71,4 +71,5 @@ Limits
   smooth. The adjoint gives the slope at the state; finite differences over a larger step can
   differ from it (:ref:`sec-results-adjoint`).
 * Reconstructed viscous flux and SA-RC: one device only, with matrix-free products by reverse mode.
-* Derivatives with respect to the node positions (shape design) are milestone M13.
+* Nodes equally far from two walls: the wall distance has a kink there, and the shape gradient takes the side of the
+  wall found by the search.

@@ -73,7 +73,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from enum import IntEnum
 
 import numpy as np
@@ -84,7 +85,7 @@ from warp.fem.linalg import inverse_qr
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity, find_block
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.geometry import (
-    cell_jacobian, cell_volume_to_surface, device_face_reference, device_reference, face_area_vector, nodal_volumes,
+    cell_jacobian, cell_widths, device_face_reference, device_reference, face_area_vector, nodal_volumes,
     quadrature_points,
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
@@ -996,6 +997,54 @@ class EulerDiscretization:
         """
         return None
 
+    @contextmanager
+    def geometry(self, coords: np.ndarray | None = None, wall_distance: np.ndarray | None = None):
+        """Evaluate the residual with other node positions, within a ``with`` block.
+
+        Every quantity that depends on the coordinates is recomputed on
+        entry, and the previous ones are restored on exit. :attr:`mesh` (used for forces and output), the nodal
+        volumes of the pseudo-time term and assembled matrices are not touched.
+
+        Parameters
+        ----------
+        coords : numpy.ndarray, optional
+            Node coordinates ``(n_nodes, 3)`` (default: unchanged).
+        wall_distance : numpy.ndarray, optional
+            Nodal wall distance (RANS; default: unchanged).
+
+        Yields
+        ------
+        dict of str to warp.array
+            The arrays in use, ``coords`` and ``wall_distance``. They carry
+            gradients while a :class:`~rans_warp.discretization.linearization.ResidualTape` records.
+
+        Raises
+        ------
+        ValueError
+            If a volume source is set: it was evaluated at the original positions.
+        """
+        if self._has_source:
+            raise ValueError("the geometry cannot change with a volume source set")
+        saved = self._geometry_state()
+        rg = self._record_gradients
+        x = self.dmesh.coords.numpy() if coords is None else np.asarray(coords, dtype=np.float64)
+        self.dmesh = replace(self.dmesh, coords=wp.array(x, dtype=wp.vec3d, device=self.device, requires_grad=rg))
+        self._hs = {}
+        try:
+            wd = self._update_geometry(wall_distance)
+            yield {"coords": self.dmesh.coords, "wall_distance": wd}
+        finally:
+            for k, v in saved.items():
+                setattr(self, k, v)
+
+    def _geometry_state(self) -> dict:
+        """Attributes that depend on the node positions."""
+        return {"dmesh": self.dmesh, "_hs": getattr(self, "_hs", {})}
+
+    def _update_geometry(self, wall_distance: np.ndarray | None) -> wp.array | None:
+        """Recompute the tables that depend on :attr:`dmesh`; returns the wall distance in use (none here)."""
+        return None
+
     def _shock_params(self) -> ShockParams:
         """Shock-capturing settings as a kernel struct."""
         st = self.settings
@@ -1014,10 +1063,9 @@ class EulerDiscretization:
             self._hs = {}
         if ct not in self._hs:
             if self.settings.sc_method == "larsson":
-                h = cell_volume_to_surface(self.mesh.coords, self.mesh.cells[ct], ct, self.settings.degree)
+                self._hs[ct] = cell_widths(self.dmesh, ct, self.settings.degree, self.dmesh.coords.requires_grad)
             else:
-                h = np.zeros(1)
-            self._hs[ct] = wp.array(h, dtype=wp.float64, device=self.device)
+                self._hs[ct] = wp.zeros(1, dtype=wp.float64, device=self.device)
         return self._hs[ct]
 
     def _strong_source(self, coeffs: CellCoefficients, ct: CellType) -> wp.array:
@@ -1066,6 +1114,7 @@ class EulerDiscretization:
         source : callable or None
             ``S(x) -> (n, 6)`` for points ``(n, 3)``; ``None`` removes it.
         """
+        self._has_source = source is not None
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, self.settings.degree, self.device)
             ne, nq = conn.shape[0], ref.weights.shape[0]

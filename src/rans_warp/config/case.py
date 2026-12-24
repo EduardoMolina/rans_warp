@@ -360,6 +360,8 @@ class AdjointConfig:
         Force coefficients (:data:`rans_warp.post.forces.COEFFICIENTS`), one linear solve each.
     parameters : tuple of str
         Free-stream parameters of the gradients, from :data:`FLOW_PARAMETERS`.
+    shape : bool
+        Also compute the gradients with respect to the wall shape (:mod:`rans_warp.solver.shape`).
     linear_tol : float
         Relative tolerance of the linear solves.
     linear_restart, linear_maxiter : int
@@ -376,6 +378,7 @@ class AdjointConfig:
 
     coefficients: tuple[str, ...] = ("CL", "CD", "CM")
     parameters: tuple[str, ...] = ("alpha", "mach")
+    shape: bool = False
     linear_tol: float = 1e-8
     linear_restart: int = 200
     linear_maxiter: int = 2000
@@ -393,6 +396,8 @@ class AdjointConfig:
             object.__setattr__(self, name, tuple(dict.fromkeys(values)))
         if not self.coefficients:
             raise ValueError("coefficients must not be empty")
+        if not isinstance(self.shape, bool):
+            raise ValueError("shape must be true or false")
         if self.preconditioner not in KINDS:
             raise ValueError(f"unknown preconditioner {self.preconditioner!r}; choose from {sorted(KINDS)}")
         if not 0.0 < self.linear_tol < 1.0:

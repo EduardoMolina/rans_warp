@@ -22,4 +22,5 @@ The formulation follows the stabilized finite-element approach of
    temporal_nonlinear
    linear_algebra
    adjoint
+   mesh_derivatives
    parallelization

@@ -432,8 +432,11 @@ message**. The rules for code that a tape records:
   values (``_node_gradients`` in :mod:`~rans_warp.discretization.euler`).
 * Gradients flow only through arrays created with ``requires_grad=True``. Work
   arrays of the discretizations get it while a ``ResidualTape`` records, and
-  not otherwise. Arrays computed on the host (wall distance, face tables, cell
-  widths) are constants to the tape.
+  not otherwise. Arrays computed on the host are constants to the tape. The tables that depend
+  on the node positions (cell widths, face gradients) are therefore kernels, run again inside the recording by
+  :meth:`~rans_warp.discretization.euler.EulerDiscretization.geometry`; a new table of this kind must be
+  added to ``_geometry_state`` and ``_update_geometry``. The closest-point search of the wall distance is not
+  recorded: :class:`~rans_warp.mesh.wall_distance.WallProjection` differentiates its result.
 
 **Decision**: the assembled exact Jacobian
 (:func:`~rans_warp.discretization.linearization.exact_jacobian`) uses

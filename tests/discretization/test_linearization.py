@@ -9,8 +9,7 @@ Reverse mode through a Warp kernel can be silently wrong (developer guide,
   :math:`J^T w` equals finite differences of the full residual, for every
   stabilization, shock-capturing, viscous and turbulence option;
 * the assembled exact Jacobian equals the reverse-mode products entry by entry,
-  serial and partitioned;
-* the derivative with respect to the node positions, Euler terms.
+  serial and partitioned.
 """
 
 import numpy as np
@@ -66,9 +65,9 @@ def _state(x):
     return primitive_to_conservative(rho, vel, p, nut)
 
 
-def _disc(name, device):
+def _disc(name, device, mesh=None):
     eq, model, st = CASES[name]
-    m = box_mesh("mixed", 2, perturb=0.2, seed=3)
+    m = mesh or box_mesh("mixed", 2, perturb=0.2, seed=3)
     settings = EulerSettings(**st)
     kinds = EULER_BCS if eq == "euler" else WALL_BCS
     if eq == "ns-dirichlet":
@@ -217,36 +216,15 @@ def test_products_are_repeatable_and_linear(cpu_device):
     assert not any(t.requires_grad for t in disc.coefficients(X).tau.values())
 
 
-@pytest.mark.parametrize("name", ["euler", "euler-yzbeta", "euler-pressure-primitive"])
-def test_node_position_derivative(name, cpu_device):
-    """Reverse mode with respect to the coordinates, Euler kernels (volume terms and face normals).
-
-    The viscous kernels are not covered: open-boundary gradients, the wall
-    distance and Larsson's cell widths are precomputed on the host.
-    """
-    disc = _disc(name, cpu_device)
-    X = disc.solver_state(_state(disc.mesh.coords))
-    c = disc.dmesh.coords
-    c0 = c.numpy().copy()
-    rng = np.random.default_rng(1)
-    w, dx = rng.normal(size=(len(c0), 6)), 0.1 * rng.normal(size=c0.shape)
-    c.requires_grad = True
-    tape = ResidualTape(disc, X)
-    tape.vjp(wp.array(w, dtype=vec6d, device=cpu_device))
-    g = c.grad.numpy().copy()
-    c.requires_grad = False
-    h = 1e-5
-    R = []
-    for s in (1, -1):
-        c.assign(c0 + s * h * dx)
-        R.append(disc.residual(X).numpy())
-    c.assign(c0)
-    dR = (R[0] - R[1]) / (2 * h)
-    assert abs(np.sum(g * dx) - np.sum(w * dR)) < 1e-7 * np.linalg.norm(w) * np.linalg.norm(dR)
-
-
 def test_rejects_other_discretizations():
     with pytest.raises(TypeError, match="single-device"):
         ResidualTape(object(), None)
     with pytest.raises(TypeError, match="flow discretization"):
         exact_jacobian(object(), None)
+
+
+def test_mesh_vjp_needs_the_geometry(cpu_device):
+    disc = _disc("euler", cpu_device)
+    X = disc.freestream_state()
+    with pytest.raises(ValueError, match="geometry=True"):
+        ResidualTape(disc, X).mesh_vjp(X)

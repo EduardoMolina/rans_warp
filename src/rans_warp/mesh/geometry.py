@@ -32,6 +32,7 @@ __all__ = [
     "boundary_face_area_vectors",
     "cell_jacobian",
     "cell_volume_to_surface",
+    "cell_widths",
     "cell_volumes",
     "cell_volumes_numpy",
     "device_face_reference",
@@ -325,9 +326,74 @@ def _qp_gradient_kernel(
     grad[e, q] = g
 
 
+@wp.func
+def _signed_volume(coords: wp.array(dtype=wp.vec3d), conn: wp.array2d(dtype=wp.int32), e: int,
+                   weights: wp.array(dtype=wp.float64), dN: wp.array3d(dtype=wp.float64)) -> wp.float64:
+    v = wp.float64(0.0)
+    for q in range(weights.shape[0]):
+        v += weights[q] * wp.determinant(cell_jacobian(coords, conn, e, dN, q))
+    return v
+
+
+@wp.func
+def _surface_area(coords: wp.array(dtype=wp.vec3d), conn: wp.array2d(dtype=wp.int32), e: int,
+                  faces: wp.array2d(dtype=wp.int32)) -> wp.float64:
+    s = wp.float64(0.0)
+    for f in range(faces.shape[0]):
+        d1 = coords[conn[e, faces[f, 1]]] - coords[conn[e, faces[f, 0]]]
+        d2 = coords[conn[e, faces[f, 3]]] - coords[conn[e, faces[f, 2]]]
+        s += wp.float64(0.5) * wp.length(wp.cross(d1, d2))
+    return s
+
+
+@wp.kernel
+def _cell_width_kernel(
+    coords: wp.array(dtype=wp.vec3d),
+    conn: wp.array2d(dtype=wp.int32),
+    weights: wp.array(dtype=wp.float64),
+    dN: wp.array3d(dtype=wp.float64),
+    faces: wp.array2d(dtype=wp.int32),
+    out: wp.array(dtype=wp.float64),
+):
+    # sums from functions: the quotient needs their values in reverse mode (developer guide)
+    e = wp.tid()
+    out[e] = wp.abs(_signed_volume(coords, conn, e, weights, dN)) / _surface_area(coords, conn, e, faces)
+
+
 # ----------------------------------------------------------------------------
 # Python API (device)
 # ----------------------------------------------------------------------------
+def cell_widths(dmesh: DeviceMesh, cell_type: CellType, degree: int = 2, requires_grad: bool = False) -> wp.array:
+    """Ratio of cell volume to surface area, :func:`cell_volume_to_surface`, by a differentiable kernel.
+
+    Parameters
+    ----------
+    dmesh : DeviceMesh
+        Mesh on a device.
+    cell_type : CellType
+        Which cells to evaluate.
+    degree : int, optional
+        Quadrature exactness degree of the volume (default 2).
+    requires_grad : bool, optional
+        Allocate the gradient of the result (for a tape).
+
+    Returns
+    -------
+    warp.array
+        ``float64`` array, one value per cell.
+    """
+    ct = CellType(cell_type)
+    conn = dmesh.cells[ct]
+    ref = device_reference(ct, degree, dmesh.device)
+    # ends of the two vectors whose cross product is twice the face area vector
+    pairs = [(n[0], n[1], n[0], n[2]) if ft == FaceType.TRI else (n[0], n[2], n[1], n[3]) for ft, n in CELL_INFO[ct].faces]
+    faces = wp.array(np.array(pairs, dtype=np.int32), dtype=wp.int32, device=dmesh.device)
+    out = wp.empty(conn.shape[0], dtype=wp.float64, device=dmesh.device, requires_grad=requires_grad)
+    wp.launch(_cell_width_kernel, dim=conn.shape[0], inputs=[dmesh.coords, conn, ref.weights, ref.dN, faces],
+              outputs=[out], device=dmesh.device)
+    return out
+
+
 def cell_volumes(dmesh: DeviceMesh, degree: int = 2) -> dict[CellType, tuple[wp.array, wp.array]]:
     """Signed volume and minimum Jacobian determinant of every cell.
 

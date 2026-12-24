@@ -470,6 +470,7 @@ file (``--state FILE`` for another one) and prints the gradients with respect to
    [adjoint]
    coefficients = ["CL", "CD", "CM"]    # also CY, and CL_pressure, CL_viscous, CD_pressure, CD_viscous
    parameters = ["alpha", "mach"]       # also beta, reynolds
+   shape = false                        # gradients in the wall shape too
    linear_tol = 1e-8
    linear_restart = 200                 # Krylov vectors kept (two nodal arrays each)
    linear_maxiter = 2000
@@ -484,6 +485,10 @@ converged, 1 if not and 2 for an invalid case or state. Output:
 ``<name>_adjoint.vtu``, ``<name>_adjoint_walls.vtp``
    The adjoint fields ``adjoint_<C>_mass``, ``_momentum``, ``_energy`` and ``_sa`` (RANS): the change of
    coefficient ``C`` per unit source in that equation.
+   With ``shape = true`` or ``--shape`` the wall file also holds the gradients in the wall shape
+   (:doc:`../theory_manual/mesh_derivatives`). ``sensitivity_<C>`` is the one to plot: the change of the coefficient per
+   unit of wall area moved into the flow by a unit length. ``shape_<C>`` is the derivative in the
+   displacement vector of each wall node. The free-stream parameters and the reference area and length are held fixed.
 ``<name>_adjoint.json``
    Coefficients, gradients (angles per degree, the Reynolds number in the unit of ``[flow] reynolds``), the
    estimated change up to convergence and the linear iterations.
@@ -491,6 +496,23 @@ converged, 1 if not and 2 for an invalid case or state. Output:
 Converge the flow deeply first. The column "to convergence" estimates how much each
 coefficient would still change. If a linear solve does not converge, try ``ilu_fill = 2``, a larger
 ``linear_restart`` or, on partitions, ``schwarz_overlap = 2``.
+
+Moving the mesh with a wall
+---------------------------
+
+.. code-block:: python
+
+   from rans_warp.mesh.motion import MeshMotion, displace_mesh
+
+   motion = MeshMotion(mesh, moving=["WING"], symmetry=["SYMMETRY"])    # all other markers stay fixed
+   x = mesh.coords[motion.nodes]                                        # the wall nodes
+   u = 0.0 * x
+   u[:, 2] = 0.05 * x[:, 1] ** 2                                        # their displacement: bending
+   new = displace_mesh(mesh, motion.displacement(u))                    # raises ValueError if cells invert
+
+``motion.transpose(g)`` turns a gradient in all nodes into one in the wall nodes. With a discretization,
+:func:`~rans_warp.solver.shape.build_motion` chooses the markers from the boundary conditions, and
+:func:`~rans_warp.solver.shape.shape_gradients` gives the gradients of the coefficients from their adjoints.
 
 Running from Python
 -------------------

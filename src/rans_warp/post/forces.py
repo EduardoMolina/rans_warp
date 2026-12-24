@@ -22,6 +22,7 @@ Every coefficient is a weighted sum of the nodal forces,
 :func:`force_derivatives` gives :math:`\\partial C/\\partial U`, the right-hand
 side of an adjoint: the pressure part is a surface integral, the viscous part
 one transposed product with the Jacobian of the weak-form residual.
+:func:`force_mesh_derivatives` gives :math:`\\partial C/\\partial\\mathbf x` at a fixed state the same way.
 """
 
 from __future__ import annotations
@@ -34,12 +35,14 @@ import warp as wp
 
 from rans_warp.discretization.euler import BCKind
 from rans_warp.discretization.linearization import ResidualTape
+from rans_warp.discretization.mesh_derivatives import residual_mesh_transpose
 from rans_warp.mesh.reference import reference_face
 from rans_warp.physics.gas import GAMMA
 from rans_warp.types import vec6d
 
 __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coefficients", "force_derivatives",
-           "force_markers", "pressure_nodal_forces", "reaction_weights"]
+           "force_markers", "force_mesh_derivatives", "integral_mesh_derivatives", "pressure_nodal_forces",
+           "reaction_weights"]
 
 #: Names of the scalar coefficients.
 COEFFICIENTS = ("CL", "CD", "CY", "CM", "CL_pressure", "CL_viscous", "CD_pressure", "CD_viscous")
@@ -203,6 +206,23 @@ def _force_scale(fs, ref: ReferenceValues) -> float:
     return (fs.dynamic_pressure if fs.dynamic_pressure > 0 else 1.0) * ref.area
 
 
+def _pressure(Un: np.ndarray) -> np.ndarray:
+    """Nodal pressure of a conservative state."""
+    return (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
+
+
+def _viscous_nodal_forces(disc, U, markers: Sequence[str]) -> np.ndarray:
+    """Viscous forces ``(n_nodes, 3)`` at the no-slip nodes of the markers."""
+    F = np.zeros((disc.mesh.n_nodes, 3))
+    if getattr(disc, "viscous", False) and len(getattr(disc, "wall_nodes", [])):
+        _, visc, _ = disc.wall_forces(U)
+        F[disc.wall_nodes] = visc
+        keep = np.zeros(disc.mesh.n_nodes, dtype=bool)
+        keep[disc.mesh.boundary_nodes(markers)] = True
+        F[~keep] = 0.0
+    return F
+
+
 def force_coefficients(disc, U, reference: ReferenceValues | None = None,
                        markers: Sequence[str] | None = None) -> ForceCoefficients:
     """Force and moment coefficients of a solution.
@@ -234,15 +254,8 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     fs = disc.freestream
     markers = force_markers(disc, ref, markers)
     Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
-    p = (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
-    Fp = pressure_nodal_forces(mesh, p, fs.pressure, markers, disc.settings.degree)
-    Fv = np.zeros_like(Fp)
-    if getattr(disc, "viscous", False) and len(getattr(disc, "wall_nodes", [])):
-        _, visc, _ = disc.wall_forces(U)
-        Fv[disc.wall_nodes] = visc
-        keep = np.zeros(mesh.n_nodes, dtype=bool)
-        keep[mesh.boundary_nodes(markers)] = True
-        Fv[~keep] = 0.0
+    Fp = pressure_nodal_forces(mesh, _pressure(Un), fs.pressure, markers, disc.settings.degree)
+    Fv = _viscous_nodal_forces(disc, U, markers)
     e_l, e_d, e_y = _axes(fs)
     qs = _force_scale(fs, ref)
     fp, fv = Fp.sum(axis=0), Fv.sum(axis=0)
@@ -376,4 +389,88 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
             w = np.zeros((len(nodes), 6))
             w[local, 1:4] = -weights[k][own]
             np.add.at(out[k], nodes, tape.vjp(wp.array(w, dtype=vec6d, device=d.device)).numpy())
+    return out
+
+
+def integral_mesh_derivatives(disc, U, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None,
+                              coefficients: Sequence[str] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
+    """Part of :func:`force_mesh_derivatives` from the pressure integral and the moment arms.
+
+    The wall reactions :math:`\\mathbf R_i` are held fixed; their dependence on the node positions takes a sweep
+    through the residual, which an adjoint gradient combines with that of its own (:func:`rans_warp.solver.shape.shape_gradients`).
+
+    Parameters
+    ----------
+    disc, U, reference, markers, coefficients
+        As in :func:`force_derivatives`.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        ``(n_nodes, 3)`` per coefficient.
+    """
+    ref = reference or ReferenceValues()
+    mesh, n = disc.mesh, disc.mesh.n_nodes
+    markers = force_markers(disc, ref, markers)
+    weights = _nodal_weights(disc, ref, coefficients)
+    p = _pressure(disc.conservative(U)) - disc.freestream.pressure
+    ids = [mesh.marker_index(m) for m in markers]
+    out = {k: np.zeros((n, 3)) for k in coefficients}
+    for k in coefficients:
+        if k.endswith("_viscous"):
+            continue
+        for ft, faces in mesh.faces.items():
+            f = faces[np.isin(mesh.face_markers[ft], ids)] if len(faces) else faces
+            if len(f) == 0:
+                continue
+            q = reference_face(ft, disc.settings.degree)
+            ds, dt = (np.einsum("mai,qa->mqi", mesh.coords[f], q.dN[:, :, c]) for c in (0, 1))
+            # C = sum_q L.(ds x dt) with L = w p (sum_a N_a l_a)
+            L = np.einsum("q,qa,ma,qb,mbi->mqi", q.weights, q.N, p[f], q.N, weights[k][f])
+            np.add.at(out[k], f, np.einsum("mqi,qa->mai", np.cross(dt, L), q.dN[:, :, 0])
+                      + np.einsum("mqi,qa->mai", np.cross(L, ds), q.dN[:, :, 1]))
+    if "CM" in coefficients:  # CM = sum_i (r_z F_x - r_x F_z) / (q S c)
+        F = pressure_nodal_forces(mesh, p, 0.0, markers, disc.settings.degree) + _viscous_nodal_forces(disc, U, markers)
+        qs = _force_scale(disc.freestream, ref) * ref.length
+        out["CM"][:, 0] -= F[:, 2] / qs
+        out["CM"][:, 2] += F[:, 0] / qs
+    return out
+
+
+def force_mesh_derivatives(disc, U, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None,
+                           coefficients: Sequence[str] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
+    """Derivatives :math:`\\partial C/\\partial\\mathbf x` of force coefficients with respect to the node positions.
+
+    At a fixed state and free stream; the reference area, length and moment center are constants. For the change of
+    a coefficient with the shape of a body, the flow included, see :func:`rans_warp.solver.shape.shape_gradients`.
+
+    Parameters
+    ----------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization.
+    U : warp.array or DistributedVector
+        Nodal state.
+    reference : ReferenceValues, optional
+        Reference values, as in :func:`force_coefficients`.
+    markers : sequence of str, optional
+        Wall markers, as in :func:`force_coefficients`.
+    coefficients : sequence of str, optional
+        Names from :data:`COEFFICIENTS`.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        ``(n_nodes, 3)`` per coefficient. The viscous forces depend on the nodes of the first cells, and for RANS on
+        every node through the wall distance.
+    """
+    out = integral_mesh_derivatives(disc, U, reference, markers, coefficients)
+    rows = {}
+    for k in coefficients:
+        nodes, weights = reaction_weights(disc, k, reference, markers)
+        if len(nodes):
+            rows[k] = np.zeros((disc.mesh.n_nodes, 6))
+            rows[k][nodes, 1:4] = weights
+    if rows:
+        for k, g in residual_mesh_transpose(disc, U, rows, strong=False).items():
+            out[k] -= g
     return out

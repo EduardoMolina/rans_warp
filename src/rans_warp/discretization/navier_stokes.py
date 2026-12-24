@@ -376,6 +376,27 @@ def _face_gradient(U: wp.array(dtype=vec6d), own: wp.array2d(dtype=wp.int32), fG
     return G
 
 
+@wp.func
+def _owner_jacobian(coords: wp.array(dtype=wp.vec3d), own: wp.array2d(dtype=wp.int32), fD: wp.array3d(dtype=wp.vec3d),
+                    f: int, q: int) -> wp.mat33d:
+    """Jacobian of the owner cell of face ``f`` at the face quadrature point ``q``."""
+    J = wp.mat33d()
+    for a in range(own.shape[1]):
+        if own[f, a] >= 0:
+            J += wp.outer(coords[own[f, a]], fD[f, q, a])
+    return J
+
+
+@wp.kernel
+def _face_gradient_kernel(coords: wp.array(dtype=wp.vec3d), own: wp.array2d(dtype=wp.int32),
+                          fD: wp.array3d(dtype=wp.vec3d), fG: wp.array3d(dtype=wp.vec3d)):
+    """Physical gradients of the owner's shape functions at the face quadrature points."""
+    f, q = wp.tid()
+    jinv_t = wp.transpose(wp.inverse(_owner_jacobian(coords, own, fD, f, q)))
+    for a in range(own.shape[1]):
+        fG[f, q, a] = jinv_t * fD[f, q, a]
+
+
 @wp.kernel
 def _viscous_bc_residual_kernel(
     coords: wp.array(dtype=wp.vec3d),
@@ -506,10 +527,11 @@ def _strong_bc_jacobian_kernel(nodes: wp.array(dtype=wp.int32), rows: wp.array(d
 # Host-side face tables
 # ----------------------------------------------------------------------------
 def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Owner-cell nodes, shape functions and physical gradients at the face quadrature points.
+    """Owner-cell nodes, shape functions and reference gradients at the face quadrature points.
 
     Returns, per boundary face type, ``own (nf, 8)`` (owner node indices,
-    ``-1`` padded), ``fN (nf, nq, 8)`` and ``fG (nf, nq, 8, 3)``.
+    ``-1`` padded), ``fN (nf, nq, 8)`` and ``fD (nf, nq, 8, 3)``. They do not depend on the
+    node positions; :func:`_face_gradient_kernel` turns ``fD`` into physical gradients.
     """
     ext = exterior_faces(mesh)
     out = {}
@@ -524,7 +546,7 @@ def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[n
         nf, nq = len(faces), Nf.shape[0]
         own = np.full((nf, _MAX_NODES), -1, dtype=np.int32)
         fN = np.zeros((nf, nq, _MAX_NODES))
-        fG = np.zeros((nf, nq, _MAX_NODES, 3))
+        fD = np.zeros((nf, nq, _MAX_NODES, 3))
         for ct in np.unique(otype):
             ct = CellType(int(ct))
             sel = np.nonzero(otype == ct)[0]
@@ -537,13 +559,10 @@ def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[n
             pts = xi.reshape(-1, 3)
             Nc = shape_functions(ct, pts).reshape(len(sel), nq, nn)
             dNc = shape_gradients(ct, pts).reshape(len(sel), nq, nn, 3)
-            X = mesh.coords[cells]  # (m, nn, 3)
-            J = np.einsum("mai,mqaj->mqij", X, dNc)  # dx_i / dxi_j
-            grad = np.einsum("mqji,mqaj->mqai", np.linalg.inv(J), dNc)  # J^{-T} dN
             own[sel, :nn] = cells
             fN[sel, :, :nn] = Nc
-            fG[sel, :, :nn] = grad
-        out[ft] = (own, fN, fG)
+            fD[sel, :, :nn] = dNc
+        out[ft] = (own, fN, fD)
     return out
 
 
@@ -636,15 +655,32 @@ class NavierStokesDiscretization(EulerDiscretization):
         open_kinds = (BCKind.FARFIELD, BCKind.SUPERSONIC_INFLOW, BCKind.SUPERSONIC_OUTFLOW, BCKind.DIRICHLET,
                       BCKind.PRESSURE_OUTLET)
         is_open = np.array([self.bc_kinds.get(m.name) in open_kinds for m in mesh.markers] or [False])
-        self._face_tables = {}
-        for ft, (own, fN, fG) in tables.items():
+        self._face_reference = {}
+        for ft, (own, fN, fD) in tables.items():
             active = is_open[mesh.face_markers[ft]].astype(np.int32)
-            self._face_tables[ft] = (
+            self._face_reference[ft] = (
                 wp.array(active, dtype=wp.int32, device=self.device),
                 wp.array(own, dtype=wp.int32, device=self.device),
                 wp.array(fN, dtype=wp.float64, device=self.device),
-                wp.array(fG, dtype=wp.vec3d, device=self.device),
+                wp.array(fD, dtype=wp.vec3d, device=self.device),
             )
+        self._update_face_tables()
+
+    def _update_face_tables(self) -> None:
+        """Owner-cell gradients at the boundary-face quadrature points for the current node positions."""
+        self._face_tables = {}
+        for ft, (active, own, fN, fD) in self._face_reference.items():
+            fG = wp.empty(fD.shape, dtype=wp.vec3d, device=self.device, requires_grad=self.dmesh.coords.requires_grad)
+            wp.launch(_face_gradient_kernel, dim=fD.shape[:2], inputs=[self.dmesh.coords, own, fD], outputs=[fG],
+                      device=self.device)
+            self._face_tables[ft] = (active, own, fN, fG)
+
+    def _geometry_state(self) -> dict:
+        return {**super()._geometry_state(), "_face_tables": self._face_tables}
+
+    def _update_geometry(self, wall_distance: np.ndarray | None) -> wp.array | None:
+        self._update_face_tables()
+        return super()._update_geometry(wall_distance)
 
     def _viscous_coefficient_args(self) -> list:
         return [self.viscous_params, self._wall_distance_dev()]

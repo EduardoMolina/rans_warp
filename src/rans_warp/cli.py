@@ -92,6 +92,8 @@ def _cmd_adjoint(args) -> int:
             case = replace(case, device=args.device)
         changes = {k: tuple(v.split(",")) for k, v in (("coefficients", args.coefficients), ("parameters", args.parameters))
                    if v is not None}
+        if args.shape:
+            changes["shape"] = True
         try:
             case = replace(case, adjoint=replace(case.adjoint, **changes))
         except ValueError as exc:
@@ -150,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--state", metavar="FILE", help="restart file of the converged run (default: the one the case writes)")
     p.add_argument("--coefficients", metavar="C1,C2", help="overrides [adjoint] coefficients")
     p.add_argument("--parameters", metavar="P1,P2", help="overrides [adjoint] parameters")
+    p.add_argument("--shape", action="store_true", help="gradients with respect to the wall shape too ([adjoint] shape)")
     p.add_argument("--quiet", action="store_true", help="no progress output")
     p.set_defaults(func=_cmd_adjoint)
 

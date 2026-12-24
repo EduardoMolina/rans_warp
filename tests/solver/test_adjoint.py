@@ -1,4 +1,4 @@
-"""Steady adjoint: gradients against converged runs, output and command line (milestone M12)."""
+"""Steady adjoint: gradients in the flow conditions and the shape against converged runs, output and command line (M12, M13)."""
 
 import importlib.util
 import json
@@ -16,6 +16,7 @@ from rans_warp.post.forces import force_coefficients
 from rans_warp.solver.adjoint import adjoint_fields, flow_partials, run_adjoint, solve_adjoint
 from rans_warp.solver.driver import build_discretization, run_case
 from rans_warp.solver.linearized import LinearizedSettings
+from rans_warp.solver.shape import surface_sensitivity
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "adjoint_check.py"
 
@@ -147,9 +148,10 @@ def _table(text):
 
 
 @pytest.mark.parametrize("flow, steps, tol", [
-    ("euler", {"alpha": (0.1, 0.05), "mach": (2e-3, 1e-3)}, 1e-4),
-    ("laminar", {"alpha": (0.1, 0.05), "beta": (0.1, 0.05), "mach": (2e-3, 1e-3), "reynolds": (4.0, 2.0)}, 1e-3),
-    ("rans", {"alpha": (0.02, 0.01), "mach": (4e-4, 2e-4)}, 1e-4),
+    ("euler", {"alpha": (0.1, 0.05), "mach": (2e-3, 1e-3), "bump": (2e-3, 1e-3)}, 1e-4),
+    ("laminar", {"alpha": (0.1, 0.05), "beta": (0.1, 0.05), "mach": (2e-3, 1e-3), "reynolds": (4.0, 2.0),
+                 "bump": (2e-3, 1e-3), "twist": (0.02, 0.01)}, 1e-3),
+    ("rans", {"alpha": (0.02, 0.01), "mach": (4e-4, 2e-4), "bump": (1e-5, 5e-6)}, 1e-4),
 ])
 def test_gradients_match_converged_runs(flow, steps, tol, script, request, capsys):
     """The gate: central differences of converged runs, and a remainder that falls with the square of the step."""
@@ -200,6 +202,32 @@ def test_partitioned(rans, n_parts):
     assert serial.converged and part.converged
     for p in case.adjoint.parameters:
         assert part.gradients["CD"][p] == pytest.approx(serial.gradients["CD"][p], rel=1e-6)
+
+
+def test_shape_output(laminar, capsys):
+    """``--shape``: the wall file holds the gradient in the wall nodes and the plotted sensitivity."""
+    toml, case, _ = laminar
+    assert cli(["adjoint", str(toml), "--coefficients", "CD", "--shape"]) == 0
+    assert "gradients in the shape of plate" in capsys.readouterr().out
+    import pyvista as pv
+
+    run = run_adjoint(replace(case, adjoint=replace(case.adjoint, shape=True, coefficients=("CD",))), verbose=False)
+    wall = pv.read(run.files["walls"]).point_data
+    assert run.motion.moving == ["plate"] and run.motion.symmetry == ["side"]
+    assert np.abs(wall["shape_CD"]).max() == pytest.approx(np.abs(run.shape["CD"]).max(), rel=1e-12)
+    total = np.sum(-run.shape["CD"] * run.motion.normals)
+    assert np.sum(surface_sensitivity(run.motion, run.shape["CD"]) * run.motion.areas) == pytest.approx(total, rel=1e-12)
+    assert "sensitivity_CD" in wall
+
+
+@pytest.mark.parametrize("n_parts", [3])
+def test_shape_gradient_partitioned(rans, n_parts):
+    _, case, _ = rans
+    case = replace(case, adjoint=replace(case.adjoint, linear_tol=1e-12, coefficients=("CD", "CM"), shape=True))
+    serial = run_adjoint(case, verbose=False)
+    part = run_adjoint(replace(case, parallel=replace(case.parallel, partitions=n_parts)), verbose=False)
+    for k in ("CD", "CM"):
+        np.testing.assert_allclose(part.shape[k], serial.shape[k], rtol=0, atol=1e-6 * np.abs(serial.shape[k]).max())
 
 
 def test_correction_estimates_the_convergence_error(laminar):
@@ -276,7 +304,7 @@ def test_configuration():
     a = parse_case({**base, "adjoint": {"coefficients": ["CD"], "parameters": ["beta"]}}).adjoint
     assert a.coefficients == ("CD",) and a.parameters == ("beta",) and a.linear_tol == 1e-8
     for bad in ({"coefficients": ["CN"]}, {"coefficients": "CD"}, {"coefficients": []}, {"parameters": ["gamma"]},
-                {"parameters": ["reynolds"]}, {"linear_tol": 0.0}, {"preconditioner": "nope"}, {"ilu_fill": -1},
+                {"parameters": ["reynolds"]}, {"linear_tol": 0.0}, {"shape": 1}, {"preconditioner": "nope"}, {"ilu_fill": -1},
                 {"typo": 1}):
         with pytest.raises(CaseError):
             parse_case({**base, "adjoint": bad})

@@ -39,6 +39,7 @@ from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.pyvista_io import write_boundary, write_volume
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.mesh.motion import MeshMotion
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
 from rans_warp.post.forces import (
     ReferenceValues, force_coefficients, force_derivatives, force_markers, reaction_weights,
@@ -49,7 +50,7 @@ from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
 from rans_warp.types import vec6d
 
 __all__ = ["PARAMETERS", "AdjointRun", "AdjointSolution", "adjoint_fields", "flow_partials", "run_adjoint",
-           "solve_adjoint"]
+           "solve_adjoint", "weak_multipliers"]
 
 #: Design parameters of the free stream (keys of ``[flow]``): gradients are per degree for the angles.
 PARAMETERS = FLOW_PARAMETERS
@@ -102,6 +103,10 @@ class AdjointRun:
         Whether every linear solve met its tolerance.
     files : dict of str to pathlib.Path
         Written files: ``volume`` (.vtu), ``walls`` (.vtp, if any) and ``summary`` (.json).
+    shape : dict of str to numpy.ndarray
+        With ``[adjoint] shape``: gradient in the displacements of the wall nodes, ``(n_wall, 3)`` per coefficient.
+    motion : MeshMotion or None
+        The mesh motion behind :attr:`shape`; ``motion.nodes`` numbers its rows.
     """
 
     mesh: UnstructuredMesh
@@ -110,6 +115,8 @@ class AdjointRun:
     gradients: dict[str, dict[str, float]]
     converged: bool
     files: dict[str, Path] = field(default_factory=dict)
+    shape: dict[str, np.ndarray] = field(default_factory=dict)
+    motion: MeshMotion | None = None
 
 
 def _state(disc, values: np.ndarray):
@@ -215,6 +222,32 @@ def flow_partials(case: CaseConfig, mesh: UnstructuredMesh, U: np.ndarray, param
     return dR, dC
 
 
+def weak_multipliers(disc, solution: AdjointSolution, reference: ReferenceValues | None = None) -> np.ndarray:
+    """Adjoint field conjugate to the rows of the weak form (see :func:`adjoint_fields`).
+
+    Parameters
+    ----------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization.
+    solution : AdjointSolution
+        The adjoint.
+    reference : ReferenceValues, optional
+        Reference values the adjoint was computed with.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(n_nodes, 6)``.
+    """
+    lam = solution.field.copy()
+    mask = getattr(disc, "pseudo_time_mask", None)
+    if mask is not None:
+        lam *= disc.pmesh.gather([m.numpy() for m in mask]) if isinstance(mask, list) else mask.numpy()
+    nodes, weights = reaction_weights(disc, solution.coefficient, reference)
+    lam[nodes, 1:4] += weights
+    return lam
+
+
 def adjoint_fields(disc, solution: AdjointSolution, reference: ReferenceValues | None = None) -> dict[str, np.ndarray]:
     """Adjoint field for plots: the multipliers of the conservation laws.
 
@@ -239,12 +272,7 @@ def adjoint_fields(disc, solution: AdjointSolution, reference: ReferenceValues |
     dict of str to numpy.ndarray
         ``adjoint_<C>_mass``, ``_momentum`` (three components), ``_energy`` and, for RANS, ``_sa``.
     """
-    lam = solution.field.copy()
-    mask = getattr(disc, "pseudo_time_mask", None)
-    if mask is not None:
-        lam *= disc.pmesh.gather([m.numpy() for m in mask]) if isinstance(mask, list) else mask.numpy()
-    nodes, weights = reaction_weights(disc, solution.coefficient, reference)
-    lam[nodes, 1:4] += weights
+    lam = weak_multipliers(disc, solution, reference)
     base = f"adjoint_{solution.coefficient}_"
     out = {base + "mass": lam[:, 0], base + "momentum": lam[:, 1:4], base + "energy": lam[:, 4]}
     if getattr(disc, "turbulent", False):
@@ -271,7 +299,8 @@ def run_adjoint(case: CaseConfig, state: str | Path | None = None, mesh: Unstruc
     -------
     AdjointRun
         Adjoint fields, gradients and the files ``<name>_adjoint.vtu``, ``<name>_adjoint_walls.vtp`` and
-        ``<name>_adjoint.json``.
+        ``<name>_adjoint.json``. With ``[adjoint] shape`` the wall file also has ``shape_<C>``, the gradient in the
+        node displacements, and ``sensitivity_<C>``, the change of the coefficient per wall area and unit outward displacement.
 
     Raises
     ------
@@ -320,12 +349,25 @@ def run_adjoint(case: CaseConfig, state: str | Path | None = None, mesh: Unstruc
     fields = {}
     for a in adjoints.values():
         fields.update(adjoint_fields(disc, a, case.reference))
+    shape, motion, surface = {}, None, {}
+    if adj.shape:
+        from rans_warp.solver.shape import build_motion, shape_gradients, surface_sensitivity  # noqa: PLC0415
+
+        t1 = time.perf_counter()
+        motion = build_motion(disc, reference=case.reference)
+        for k, g in shape_gradients(disc, X, adjoints, case.reference).items():
+            shape[k] = motion.transpose(g)
+            for key, v in ((f"shape_{k}", shape[k]), (f"sensitivity_{k}", surface_sensitivity(motion, shape[k]))):
+                surface[key] = np.zeros((mesh.n_nodes, *v.shape[1:]))
+                surface[key][motion.nodes] = v
+        say(f"gradients in the shape of {', '.join(motion.moving)}: {len(motion.nodes)} nodes, "
+            f"{time.perf_counter() - t1:.1f} s")
     out, name = case.output.directory, case.output.name
     out.mkdir(parents=True, exist_ok=True)
     files = {"volume": write_volume(out / f"{name}_adjoint.vtu", mesh, point_data=fields)}
     walls = force_markers(disc, case.reference)
     if walls:
-        files["walls"] = write_boundary(out / f"{name}_adjoint_walls.vtp", mesh, point_data=fields, markers=walls)
+        files["walls"] = write_boundary(out / f"{name}_adjoint_walls.vtp", mesh, point_data={**fields, **surface}, markers=walls)
     files["summary"] = out / f"{name}_adjoint.json"
     files["summary"].write_text(json.dumps({
         "state": str(path), "iteration": start.iteration, "residual": residual, "relative_residual": drop,
@@ -345,4 +387,4 @@ def run_adjoint(case: CaseConfig, state: str | Path | None = None, mesh: Unstruc
     say("")
     for k, v in files.items():
         say(f"  {k}: {v}")
-    return AdjointRun(mesh, values, adjoints, gradients, converged, files)
+    return AdjointRun(mesh, values, adjoints, gradients, converged, files, shape, motion)

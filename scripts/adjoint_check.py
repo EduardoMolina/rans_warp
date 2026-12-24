@@ -1,4 +1,4 @@
-"""Exit gate of milestone M12: adjoint gradients against converged runs at nearby flow conditions.
+"""Exit gate of milestones M12 and M13: adjoint gradients against converged runs at nearby conditions or shapes.
 
 Starts from a finished run, removes what is left of its residual with Newton steps without the time
 term, and computes the gradients of the coefficients in ``[adjoint]``. Then, for every parameter and step h, it
@@ -8,13 +8,21 @@ converges the flow at ``D + h`` and ``D - h`` the same way and prints
 * the Taylor remainder ``|C(D + h) - C(D) - h dC/dD|``. It falls with ``h**2`` if the gradient is right.
 
 A derivative that is zero by symmetry has no relative difference ("-"): there the change of the coefficient over the
-step must be below 1e-12 in both. The run's files are only read. Newton's method needs the exact Jacobian (no reconstructed viscous flux, no RC) and a
+step must be below 1e-12 in both. Besides the free-stream parameters, two changes of the wall shape can be checked. The mesh follows with
+:class:`rans_warp.mesh.motion.MeshMotion`, and the wall distance is computed again for the moved mesh:
+
+* ``twist``: rotation about the y axis at mid chord, growing linearly along y from zero to the step (degrees);
+* ``bump``: outward displacement of the upper side, a Gaussian of half a reference length in radius around the
+  middle of the wall. The step is its height in reference lengths.
+
+The run's files are only read. Newton's method needs the exact Jacobian (no reconstructed viscous flux, no RC) and a
 state close to the solution, so keep the steps small.
 
 Usage::
 
     python scripts/adjoint_check.py cases/onera_m6/turb_hexa.toml \\
         --state cases/onera_m6/output/onera_m6_turb_hexa_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
+    python scripts/adjoint_check.py CASE --steps twist=0.002,0.001 bump=1e-5,5e-6
 """
 
 from __future__ import annotations
@@ -30,12 +38,16 @@ import numpy as np
 from rans_warp.config.case import CaseError, load_case
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.restart import RestartError
+from rans_warp.mesh.motion import displace_mesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
 from rans_warp.post.forces import force_coefficients
 from rans_warp.runtime import initialize
 from rans_warp.solver.adjoint import PARAMETERS, flow_partials, solve_adjoint
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
 from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
+from rans_warp.solver.shape import build_motion, shape_gradients
+
+SHAPES = ("twist", "bump")
 
 
 def _field(disc, values):
@@ -75,12 +87,31 @@ def newton(disc, U: np.ndarray, settings: LinearizedSettings, target: float, max
     return U, float(np.linalg.norm(R))
 
 
+def shape_mode(name: str, motion, length: float) -> np.ndarray:
+    """Displacement of the wall nodes per unit of a shape parameter."""
+    x = motion.mesh.coords[motion.nodes]
+    lo, hi = x.min(axis=0), x.max(axis=0)
+    u = np.zeros_like(x)
+    if name == "twist":
+        eta = (x[:, 1] - lo[1]) / (hi[1] - lo[1])
+        # mid chord along the span: a line through the middles of the wall at both ends
+        ends = [x[np.abs(eta - e) < 0.1] for e in (0.0, 1.0)]
+        a, b = (0.5 * (e.min(axis=0) + e.max(axis=0)) for e in ends)
+        r = x - (a + eta[:, None] * (b - a))
+        u[:, 0], u[:, 2] = np.radians(eta) * r[:, 2], -np.radians(eta) * r[:, 0]
+        return u
+    mid = 0.5 * (lo + hi)
+    up = np.maximum(-motion.normals[:, 2], 0.0) ** 2  # the normals point out of the fluid
+    size = np.exp(-(((x[:, :2] - mid[:2]) / (0.5 * length)) ** 2).sum(axis=1)) * up
+    return -length * size[:, None] * motion.normals
+
+
 def _steps(items):
     out = {}
     for item in items:
         name, _, values = item.partition("=")
-        if name not in PARAMETERS or not values:
-            raise ValueError(f"--steps {item!r}: expected PARAMETER=h1,h2,... with one of {list(PARAMETERS)}")
+        if name not in (*PARAMETERS, *SHAPES) or not values:
+            raise ValueError(f"--steps {item!r}: expected PARAMETER=h1,h2,... with one of {[*PARAMETERS, *SHAPES]}")
         out[name] = [abs(float(v)) for v in values.split(",")]
     return out
 
@@ -127,21 +158,34 @@ def main(argv=None) -> int:
     X = _field(disc, U)
     names = list(adj.coefficients)
     C0 = force_coefficients(disc, X, case.reference).as_dict()
-    dR, dC = flow_partials(case, mesh, U, list(steps), names, wd)
+    flow = [p for p in steps if p in PARAMETERS]
+    dR, dC = flow_partials(case, mesh, U, flow, names, wd)
     lam = solve_adjoint(disc, X, names, case.reference, replace(st, linear_tol=adj.linear_tol), lambda a: log(
         f"adjoint of {a.coefficient}: {'converged' if a.linear.converged else 'NOT converged'}, "
         f"{a.linear.iterations} vectors, {a.seconds:.0f} s"))
     ok &= all(a.linear.converged for a in lam.values())
-    grad = {k: {p: dC[k][p] - np.sum(a.field * dR[p]) for p in steps} for k, a in lam.items()}
+    grad = {k: {p: dC[k][p] - np.sum(a.field * dR[p]) for p in flow} for k, a in lam.items()}
+    if len(flow) < len(steps):
+        t0 = time.perf_counter()
+        motion = build_motion(disc, reference=case.reference)
+        modes = {p: shape_mode(p, motion, case.reference.length) for p in steps if p in SHAPES}
+        for k, g in shape_gradients(disc, X, lam, case.reference).items():
+            wall = motion.transpose(g)
+            grad[k].update({p: float(np.sum(wall * u)) for p, u in modes.items()})
+        log(f"shape gradients: {len(motion.nodes)} nodes of {', '.join(motion.moving)}, {time.perf_counter() - t0:.0f} s")
     table = []
     for p, hs in steps.items():
         for h in hs:
             C = {}
             for s in (h, -h):
                 log(f"{p} {s:+g}")
-                c = replace(case, flow=replace(case.flow, **{p: getattr(case.flow, p) + s}))
-                d = (build_distributed_discretization(c, mesh, wd) if distributed
-                     else build_discretization(c, mesh, wall_distance=wd))
+                c, m, w = case, mesh, wd
+                if p in SHAPES:
+                    m, w = displace_mesh(mesh, motion.displacement(s * modes[p]), case.device), None
+                else:
+                    c = replace(case, flow=replace(case.flow, **{p: getattr(case.flow, p) + s}))
+                d = (build_distributed_discretization(c, m, w) if distributed
+                     else build_discretization(c, m, wall_distance=w))
                 V, norm = newton(d, U, st, target, log=log)
                 ok &= norm <= target
                 C[s] = force_coefficients(d, _field(d, V), case.reference).as_dict()

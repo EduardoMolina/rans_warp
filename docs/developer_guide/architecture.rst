@@ -40,6 +40,8 @@ yet; the milestone that adds them is given in brackets.
      discretization/navier_stokes.py  viscous terms, reconstructed viscous strong
                            residual, strong no-slip/Dirichlet rows, wall forces
      discretization/linearization.py  exact Jacobian: transposed products (reverse mode), assembled matrix
+     discretization/mesh_derivatives.py  derivatives of the residual in the node positions
+     mesh/motion.py        mesh motion by inverse-distance weighting, and its transpose
      linalg/bsr_tools.py   Dirichlet row replacement, matrix transpose, SciPy conversion
      linalg/reductions.py  inner product on the arrays' device
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
@@ -57,6 +59,7 @@ yet; the milestone that adds them is given in brackets.
      solver/backend.py     PTC vector work on one device or over partitions
      solver/linearized.py  J x = b and J^T y = c without the time term (adjoint, LFD)
      solver/adjoint.py     adjoint of force coefficients, gradients in free-stream parameters
+     solver/shape.py       shape gradients from adjoints, marker groups of the mesh motion
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      solver/               BDF2                                         (planned, M8)
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)

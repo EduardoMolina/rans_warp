@@ -102,7 +102,9 @@ repository root; this page tracks status.
      - Mesh derivatives and motion
      - Residual derivatives with respect to the node positions, mesh motion
        and its transpose (shared by M14 and M15)
-     - Planned
+     - In progress: exact transposed product, forward product by differences, shape gradients
+       (``rans-warp adjoint --shape``) and mesh motion (:doc:`../theory_manual/mesh_derivatives`),
+       checked on small cases
    * - M14
      - Shape design
      - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
