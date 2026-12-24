@@ -1914,3 +1914,111 @@ Results: mesh derivatives, shape gradients and mesh motion (M13)
   One motion takes 0.8 s and its transpose 1.9 s on one CPU core.
 
 DPW-8 W1 and GPUs are still to be measured.
+
+.. _sec-results-design:
+
+Results: shape design (M14)
+---------------------------
+
+* **Optimizer** (``tests/design/test_sqp.py``): the known solutions of Hock-Schittkowski problems 35 and 71, of the
+  Rosenbrock function and of a curved equality constraint (Maratos effect) in 10, 13, 40 and 14 evaluations. Random quadratic
+  problems satisfy the optimality conditions to 2e-13. IPOPT (cyipopt 1.8.0) gives the same solution through the same interface.
+* **Geometry** (``tests/design/test_ffd_geometry.py``): the volume of a lens-shaped body from its walls equals the sum of its cells to 1e-12
+  before and after a deformation, and the embedded thickness points follow the walls.
+* **Total gradients** (``tests/design/test_design.py``): an Euler and a laminar airfoil at a deformed shape against converged flows of nearby
+  designs.
+
+**NACA 0012, inviscid**, :math:`M = 0.8`, :math:`\alpha = 1.25^\circ` (``cases/naca0012``: 10,466 nodes, 16 control points and the angle of attack;
+lift constant, volume not smaller).
+
+Gradients at an optimized design with displacements up to 1.6 % of the chord (``scripts/design_check.py``, scaled variables, flows converged to 1e-10):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Direction
+     - Adjoint
+     - Converged flows, :math:`h = 10^{-5}`
+     - Relative difference
+     - Ratio of the remainders
+   * - :math:`C_D`
+     - angle of attack
+     - 0.0106928001
+     - 0.0106927996
+     - 4.5e-08
+     - 4.00
+   * - :math:`C_L`
+     - angle of attack
+     - 0.89609287
+     - 0.89609289
+     - 2.2e-08
+     - 4.03
+   * - :math:`C_D`
+     - control point 4, upper side
+     - 5.86350101e-4
+     - 5.86351489e-4
+     - 2.4e-06
+     - 4.01
+   * - :math:`C_L`
+     - control point 4, upper side
+     - 0.0584713416
+     - 0.0584714569
+     - 2.0e-06
+     - 4.01
+   * - :math:`C_D`
+     - random, all variables
+     - 1.03308381e-3
+     - 1.03310437e-3
+     - 2.0e-05
+     - 3.99
+   * - :math:`C_L`
+     - random, all variables
+     - 0.324300414
+     - 0.324302792
+     - 7.3e-06
+     - 3.98
+
+With larger steps the central differences disagree, for :math:`h = 2\times10^{-5}` by up to 4e-3 and for :math:`4\times10^{-4}` by up to 7 %, because cells
+switch the branch of the piecewise smooth residual. The largest jump at :math:`h = -10^{-4}` is in a cell below the airfoil at 43 % of the
+chord. For the angle of attack and the control point the side without a switch follows the adjoint slope up to
+:math:`4\times10^{-4}`: the remainder falls by 4 per halved step.
+
+The optimization converges after 24 flow and 40 adjoint solutions, 21 minutes on one CPU core:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - :math:`C_D`
+     - :math:`C_L`
+     - :math:`C_M`
+     - :math:`\alpha`
+     - Volume
+   * - start
+     - 0.022708
+     - 0.328316
+     - −0.03464
+     - 1.250°
+     - 1
+   * - design
+     - 0.002719
+     - 0.328318
+     - −0.10711
+     - −0.232°
+     - 1.0000
+
+.. image:: figures/naca0012_design_light.png
+   :class: only-light
+   :alt: Pressure coefficient and section of the NACA 0012 before and after the optimization; the strong shock at 62 % of the
+         upper side disappears and the lift moves to the rear.
+
+.. image:: figures/naca0012_design_dark.png
+   :class: only-dark
+   :alt: Pressure coefficient and section of the NACA 0012 before and after the optimization; the strong shock at 62 % of the
+         upper side disappears and the lift moves to the rear.
+
+Drag falls by 88 %. The strong shock on the upper side is gone, and the lift has moved to the rear, which triples the pitching moment, as
+nothing constrains it here. Part of the remaining 27 counts is discretization error of this grid.
+Produced by ``rans-warp design cases/naca0012/case.toml`` and
+``python scripts/plot_airfoil_design.py cases/naca0012/output naca0012``.

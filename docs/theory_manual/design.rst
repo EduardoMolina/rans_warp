@@ -97,6 +97,14 @@ save in designs.
 ``optimizer = "ipopt"`` uses IPOPT through the optional package ``cyipopt`` instead. It has no trust region; a failed design
 shortens its step.
 
+Smoothness
+----------
+
+The discrete residual is only piecewise smooth in the design: absolute values in :math:`\boldsymbol\tau` and in the far-field flux and the
+ends of the shock sensor's ramp change branch cell by cell. The adjoint gives the exact slope on the branch of the current design. Across a
+switch the slope of a coefficient jumps slightly, on the transonic airfoil of :ref:`sec-results-design` by 1e-3 to 1e-2 of its value. The
+optimizer tolerates this, but it limits how small the optimality can get, and a comparison with finite differences needs small steps.
+
 What the result means
 ---------------------
 

@@ -6,10 +6,14 @@ compares the gradients of the objective and of every constrained force coefficie
 of them. Steps are in scaled variables (1 is the limit of a variable). The Taylor remainder
 ``|C(d + h v) - C(d) - h dC/dv|`` falls with ``h**2`` if the gradient is right.
 
+The residual is only piecewise smooth (switches in tau, the shock sensor and the far-field flux). If a cell switches within
+``h`` of the design, the central difference averages two slopes and disagrees however well the flows converge. Smaller
+steps, together with a small ``--flow-tol``, tell this from a wrong gradient.
+
 Usage::
 
     python scripts/design_check.py cases/naca0012/case.toml --variables alpha,shape_4_0_1 --random 1
-    python scripts/design_check.py CASE --design output/NAME_design.json --random 2 --steps 1e-3,5e-4
+    python scripts/design_check.py CASE --design output/NAME_design.json --random 2 --steps 1e-5,5e-6
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ def main(argv=None) -> int:
                     help="without --design: random design with scaled variables up to this size (default 0.05)")
     ap.add_argument("--variables", default="", metavar="V1,V2", help="single design variables to check")
     ap.add_argument("--random", type=int, default=2, metavar="N", help="random directions to check (default 2)")
-    ap.add_argument("--steps", default="1e-3,5e-4", metavar="H1,H2")
+    ap.add_argument("--steps", default="2e-5,1e-5", metavar="H1,H2")
     ap.add_argument("--tol", type=float, default=1e-4, help="largest relative difference at the smallest step (default 1e-4)")
     ap.add_argument("--flow-tol", type=float, default=1e-10, help="residual of the flows, relative to the first (default 1e-10)")
     ap.add_argument("--seed", type=int, default=0)

@@ -1,0 +1,80 @@
+# RAE 2822, M = 0.729, alpha = 2.31 deg, Re = 6.5e6, SA-neg, and its shape design: drag at constant lift with
+# limits on the pitching moment, the volume and the thickness.
+# Flow condition and grid of the SU2 tutorial "Constrained shape design of a transonic turbulent airfoil".
+# Grid: python scripts/download_airfoils.py
+# Run:  rans-warp run cases/rae2822/case.toml && rans-warp design cases/rae2822/case.toml
+
+[mesh]
+file = "rae2822.su2"                   # one layer of prisms and hexahedra, span 0.05 chords
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.729
+alpha = 2.31
+reynolds = 6.5e6
+reference_temperature = 288.15
+sutherland_temperature = 110.4
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+ft2 = true                             # smooth source at nu_tilde = 0, which gradients need
+
+[boundaries]
+AIRFOIL = "no_slip_adiabatic"
+FARFIELD = "farfield"
+SIDE = "slip_wall"
+
+[reference]
+area = 0.05                            # chord x span
+length = 1.0
+moment_center = [0.25, 0.0, 0.0]
+
+[discretization]
+variables = "primitive"
+shock_capturing = true
+sc_method = "pressure"
+sc_pressure_kappa = 0.5
+viscous_strong_residual = false        # the exact Jacobian needs it
+
+[solver]
+controller = "ahrabi"
+cfl_initial = 5.0
+cfl_beta = 1.5
+omega_min = 0.1
+max_change = 0.2
+linear_tol = 1e-3
+linear_restart = 100
+linear_maxiter = 100
+preconditioner = "iluk"                # ILU(1); on a GPU try "ilub"
+cfl_cap = 10000.0
+jfnk_below = inf
+max_iterations = 200
+rel_tol = 1e-9
+turbulence_scale = 1000.0
+
+[adjoint]
+linear_tol = 1e-8
+
+[design]
+objective = "CD"
+alpha = [1.31, 3.31]
+max_iterations = 15
+
+[design.ffd]
+points = [10, 1, 2]
+shape_limit = 0.02
+
+[design.constraints]
+CL = "baseline"
+CM = { min = "baseline" }              # not more nose-down than the start
+volume = { min = 1.0 }
+thickness = { min = 0.9, chord = [0.05, 0.2, 0.4, 0.6, 0.8] }
+
+[output]
+directory = "output"
+name = "rae2822"
+
+[runtime]
+device = "cpu"
