@@ -173,6 +173,10 @@ def main(argv=None) -> int:
             wall = motion.transpose(g)
             grad[k].update({p: float(np.sum(wall * u)) for p, u in modes.items()})
         log(f"shape gradients: {len(motion.nodes)} nodes of {', '.join(motion.moving)}, {time.perf_counter() - t0:.0f} s")
+    # printed as they come: a run on a large grid takes hours
+    log("base: " + ", ".join(f"{k} = {C0[k]:.12g}" for k in names))
+    for k in names:
+        log(f"gradient of {k}: " + ", ".join(f"{p} {grad[k][p]:.12g}" for p in steps))
     table = []
     for p, hs in steps.items():
         for h in hs:
@@ -189,6 +193,7 @@ def main(argv=None) -> int:
                 V, norm = newton(d, U, st, target, log=log)
                 ok &= norm <= target
                 C[s] = force_coefficients(d, _field(d, V), case.reference).as_dict()
+                log("    " + ", ".join(f"{k} = {C[s][k]:.12g}" for k in names))
             for k in names:
                 fd, g = (C[h][k] - C[-h][k]) / (2 * h), grad[k][p]
                 zero = max(abs(g), abs(fd)) * h < 1e-12
