@@ -72,8 +72,8 @@ repository root; this page tracks status.
    * - M8
      - URANS
      - BDF2 with PTC sub-iterations
-     - Postponed; a minimal version (rigid mesh motion) comes with M15 as its
-       verification reference
+     - Postponed; a minimal version (prescribed mesh motion, constant time step) exists as the
+       verification reference of M15 (:mod:`rans_warp.solver.bdf2`)
    * - M9
      - Post-processing
      - Forces, :math:`C_p`/:math:`C_f`, sections, restart
@@ -114,7 +114,8 @@ repository root; this page tracks status.
    * - M15
      - Linearized frequency domain
      - Consistent SUPG mass matrix, ALE terms, complex GMRES
-     - Planned
+     - Done on the CPU: ``rans-warp lfd`` (:doc:`../theory_manual/lfd`), pitch and plunge or any mode shape;
+       gate against BDF2 passed on small cases and a transonic NACA 0012 (:ref:`sec-results-lfd`). GPU runs to do
    * - M16
      - Aeroelasticity
      - Modal mapping, generalized aerodynamic forces, p-k flutter

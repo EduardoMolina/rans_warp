@@ -57,6 +57,7 @@ def main(argv=None) -> int:
     ap.add_argument("--periods", type=int, default=4)
     ap.add_argument("--steps", type=int, default=24, help="time steps per period")
     ap.add_argument("--from-lfd", type=int, default=0, metavar="N", help="N steps from the predicted states instead")
+    ap.add_argument("--skip-steady", action="store_true", help="no check at zero frequency")
     ap.add_argument("--amplitude", type=float, default=1e-4, help="radians or reference lengths (default 1e-4)")
     ap.add_argument("--drop", type=float, default=1e-10, help="residual of the steady state, relative to the start")
     ap.add_argument("--tol", type=float, default=1e-3, help="largest relative difference accepted (default 1e-3)")
@@ -101,12 +102,12 @@ def main(argv=None) -> int:
     log(f"linearization: {time.perf_counter() - t0:.0f} s")
     report = {"steady": [], "frequencies": [], "histories": {}}
 
-    def solve(mode, s, label):
-        r = flow.response(mode, s)
+    def solve(mode, s, label, guess=None):
+        r = flow.response(mode, s, guess)
         log(f"  {label}: {'converged' if r.linear.converged else 'NOT converged'}, {r.linear.iterations} vectors, {r.seconds:.0f} s")
         return r
 
-    if "pitch" in modes and cfg.mesh_motion == "rigid":
+    if "pitch" in modes and cfg.mesh_motion == "rigid" and not args.skip_steady:
         log("zero frequency")
         r = solve(modes["pitch"], 0.0, "pitch")
         wd = disc.wall_distance if getattr(disc, "turbulent", False) else None
@@ -127,7 +128,8 @@ def main(argv=None) -> int:
             omega = angular_frequency(k, case.flow.mach, ref.length)
             dt = 2.0 * np.pi / omega / args.steps
             log(f"{m}, k = {k:g}")
-            exact, same = solve(mode, 1j * omega, "i omega"), solve(mode, bdf2_symbol(omega, dt), "BDF2 factor")
+            exact = solve(mode, 1j * omega, "i omega")
+            same = solve(mode, bdf2_symbol(omega, dt), "BDF2 factor", exact.field)
             ok &= exact.linear.converged and same.linear.converged
             fl = args.from_lfd > 0  # the motion has always been there, instead of starting at t = 0
 

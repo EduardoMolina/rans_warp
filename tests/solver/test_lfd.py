@@ -166,13 +166,15 @@ def test_linearity_and_rigid_motion(laminar):
     still = flow.response(plunge, 0.0)
     for k, v in still.coefficients.items():
         assert abs(v) < 1e-8 * abs(b.coefficients[k]) + 1e-12
-    # slow plunging is an angle of attack: h' = -U alpha, h in reference lengths
+    # slow plunging upward at the speed w (in units of the free stream) is the free stream with w subtracted: its angle
+    # changes by -w cos(alpha), which also turns the drag into the lift axis, its speed by -w sin(alpha)
     k = 1e-3
     slow = flow.response(plunge, 1j * angular_frequency(k, case.flow.mach, ref.length)).coefficients["CL"]
-    steady = flow.response(pitch, 0.0).coefficients["CL"]
-    alpha = np.radians(case.flow.alpha)
-    # a vertical velocity also changes the dynamic pressure and turns the drag into the lift; both small here
-    assert slow.imag / (-2 * k * steady.real) == pytest.approx(np.cos(alpha), abs=0.25)
+    C, alpha = res.forces, np.radians(case.flow.alpha)
+    slope = flow.response(pitch, 0.0).coefficients["CL"].real
+    expected = -np.cos(alpha) * (slope + C.CD) - 2 * np.sin(alpha) * C.CL
+    print("slow plunging", slow.imag / (2 * k), "quasi-steady", expected)
+    assert slow.imag / (2 * k) == pytest.approx(expected, rel=5e-3)
     with pytest.raises(ValueError, match="shape"):
         flow.response(Mode("short", np.zeros((3, 3))), s)
     with pytest.raises(ValueError, match="unknown mode"):

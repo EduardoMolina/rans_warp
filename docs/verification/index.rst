@@ -2051,3 +2051,189 @@ random direction in all 52 variables, flows converged to 1e-10:
 
 A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core. The optimization of
 ``cases/onera_m6/turb_hexa.toml`` is left for a GPU.
+
+**RAE 2822, turbulent**, :math:`M = 0.729`, :math:`\alpha = 2.31^\circ`, :math:`Re = 6.5\times10^6` (``cases/rae2822``; 16 control points and the angle of attack;
+lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). The optimization was stopped
+by its time limit *before it had converged*; the best design:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - :math:`C_D`
+     - Pressure part
+     - Viscous part
+     - :math:`C_L`
+     - :math:`C_M`
+     - :math:`\alpha`
+     - Smallest thickness ratio
+   * - start
+     - 0.013571
+     - 0.007900
+     - 0.005670
+     - 0.756230
+     - −0.09933
+     - 2.310°
+     - 1
+   * - best design
+     - 0.010273
+     - 0.004525
+     - 0.005748
+     - 0.756191
+     - −0.09934
+     - 2.262°
+     - 0.985
+.. image:: figures/rae2822_design_light.png
+   :class: only-light
+   :alt: Pressure coefficient and section of the RAE 2822 before and after the optimization; the shock at 53 % of the
+         upper side gives way to a gradual recompression.
+
+.. image:: figures/rae2822_design_dark.png
+   :class: only-dark
+   :alt: Pressure coefficient and section of the RAE 2822 before and after the optimization; the shock at 53 % of the
+         upper side gives way to a gradual recompression.
+
+Drag falls by 24 %, all of it pressure drag: the shock on the upper side gives way to a gradual recompression. A second run from the undeformed flow to
+this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.28, so a further reduction is
+likely. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
+falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core. The gradients of this case were not
+compared with converged flows separately.
+
+.. _sec-results-lfd:
+
+Results: linearized frequency domain (M15)
+------------------------------------------
+
+**The residual on moving meshes** (``tests/discretization/test_unsteady.py``; Euler, Navier-Stokes and RANS, all cell types):
+
+* A uniform flow has zero residual for random node velocities, and stays uniform over BDF2 steps through a mesh that turns and deforms (1e-12).
+* For an observer moving at constant velocity the residual is that of the steady flow, transformed, to round-off.
+* The mass matrix equals finite differences of the residual, and partitioned products equal serial ones.
+* A density wave in a uniform flow, an exact unsteady solution, on a mesh of mixed cells with a non-uniform velocity: the residual falls by 3.7 when
+  the mesh size is halved. Without the terms of the mesh velocity, or without the time derivative, it is about 100 times larger.
+
+**Linear solves** (``tests/solver/test_lfd.py``): equal to a dense solution to 1e-8 for real, imaginary and complex :math:`s`.
+
+**The gate** (``scripts/lfd_check.py``). At zero frequency, pitch of the whole mesh against the slope in the angle of attack, which does not use the mesh derivatives:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Case
+     - :math:`C_L`
+     - :math:`C_D`
+     - :math:`C_M`
+   * - bump, Euler; plates, laminar and turbulent (small tests)
+     - ≤ 6e-11
+     - ≤ 7e-11
+     - ≤ 6e-11
+   * - NACA 0012, Euler, :math:`M = 0.8`
+     - 5.9e-07
+     - 4.9e-07
+     - 1.1e-06
+
+The small tests against BDF2 over three periods (10 steps each, :math:`k = 0.3`, pitch and plunge, amplitude 1e-4) agree in amplitude and
+phase to 1e-7 or better.
+
+**NACA 0012, Euler**, :math:`M = 0.8`, :math:`\alpha = 1.25^\circ`, :math:`k = 0.1` (10,466 nodes, shocks on both sides). Magnitude, and phase in degrees ahead of the
+motion, per radian of pitch about the quarter chord and per chord of plunge:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Coefficient
+     - LFD
+     - LFD with the factor of BDF2, 12 steps per period
+     - Largest difference in 12 BDF2 steps from the predicted states
+     - Difference after 9 periods from the steady flow
+   * - pitch
+     - :math:`C_L`
+     - 7.68402, −33.150
+     - 7.26620, −32.268
+     - 2.6e-04
+     - 1.3e-04
+   * - pitch
+     - :math:`C_D`
+     - 0.686962, −27.432
+     - 0.661087, −26.859
+     - 1.6e-04
+     - 9.3e-05
+   * - pitch
+     - :math:`C_M`
+     - 0.961660, 134.376
+     - 0.879002, 135.657
+     - 8.5e-04
+     - 2.0e-04
+   * - plunge
+     - :math:`C_L`
+     - 1.54367, −128.004
+     - 1.57745, −129.382
+     - 5.8e-05
+     -
+   * - plunge
+     - :math:`C_D`
+     - 0.0848483, −141.053
+     - 0.0860855, −143.407
+     - 5.8e-05
+     -
+   * - plunge
+     - :math:`C_M`
+     - 0.209461, 37.631
+     - 0.209508, 35.930
+     - 1.7e-04
+     -
+
+* Differences are relative to the magnitude; the amplitude was 1e-5. The first check starts the integration from the states that LFD predicts, the
+  second from the steady flow, without any use of the LFD solution. There the harmonic still changed by 2e-4 to 5e-4 over the last period, more than
+  its difference from LFD. After three periods (24 steps each) the transient still left 2e-3 to 1.4e-2.
+* The LFD columns differ by up to 9 %: the temporal error of BDF2 with 12 steps per period.
+* The nine periods took 11 minutes, one LFD solution 25 seconds on the same CPU core.
+* At zero frequency the lift slope is 15.9, twice the magnitude at :math:`k = 0.1`: transonic loads depend strongly on the frequency.
+
+**Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
+:cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`k`
+     - Theory
+     - NACA 0012
+     - 4 % thick
+   * - 0.1
+     - 0.848, −2.6°
+     - 0.809, −6.1°
+     - 0.826, −4.1°
+   * - 0.3
+     - 0.717, 13.7°
+     - 0.655, 8.3°
+     - 0.696, 11.3°
+   * - 0.8
+     - 0.875, 56.2°
+     - 0.755, 51.0°
+     - 0.839, 53.1°
+
+The profile of 4 % is the same mesh with its thickness reduced to a third. It is within 5 % and 3 degrees of the theory, about half
+the difference of the 12 % profile. Compressibility, which the theory leaves out, and the grid are part of the rest; they were not separated.
+
+**Preconditioner.** Krylov vectors to 1e-8 for pitch of the NACA 0012 at :math:`M = 0.8`, ILU(1) of :math:`J+\theta\omega M`:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`k`
+     - :math:`\theta = 0`
+     - 0.25
+     - 0.5
+     - 1
+   * - 0.1
+     - 102
+     - 104
+     - 108
+     - 124
+   * - 0.8
+     - 771
+     - 241
+     - 159
+     - 135

@@ -170,8 +170,14 @@ class FrequencySolver:
         """
         st, sc = self.settings, self._scaling
         b = np.asarray(b, dtype=complex)
+        x = np.zeros_like(b) if x is None else np.asarray(x, dtype=complex)
         rhs = self._vector(b, sc.w)
-        sol = self._vector(np.zeros_like(b) if x is None else np.asarray(x, dtype=complex), sc.w)
+        if s == 0 and not np.any(b.imag):  # a real system at half the cost
+            real = sc.apply(nodal_vector(self.disc, np.ascontiguousarray(x.real)), sc.w, self._bk.empty_like(rhs.re))
+            self._preconditioner(s)
+            res = self._bk.gmres(self._J, rhs.re, real, self._op, st)
+            return sc.apply(real, sc.d, real).numpy().astype(complex), res
+        sol = self._vector(x, sc.w)
         res = fgmres_core(_Operator(self._J, self._M, s), rhs, sol, self._preconditioner(s), st.linear_tol, 0.0,
                           st.linear_restart, st.linear_maxiter, self._space)
         return sc.apply(sol.re, sc.d, sol.re).numpy() + 1j * sc.apply(sol.im, sc.d, sol.im).numpy(), res
