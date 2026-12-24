@@ -21,6 +21,12 @@ Commands
 ``lfd CASE.toml``
     Response of the force coefficients to small pitch and plunge oscillations about the converged state
     (:mod:`rans_warp.solver.lfd`, section ``[lfd]``); ``--state FILE`` as above.
+``gaf CASE.toml``
+    Generalized aerodynamic forces of the motions of a structure over frequency (:mod:`rans_warp.aeroelastic.gaf`, section
+    ``[aeroelastic]``); ``--state FILE`` as above.
+``flutter CASE.toml``
+    Flutter and divergence from those forces with the p-k method (:mod:`rans_warp.aeroelastic.flutter`, section ``[flutter]``);
+    ``--forces FILE`` names another file than the one of ``rans-warp gaf``. Needs no flow solution.
 ``design CASE.toml``
     Optimize the shape of the walls of a finished run (:mod:`rans_warp.design`, section ``[design]``);
     ``--state FILE`` as above, ``--start FILE`` continues from the ``<name>_design.json`` of an earlier design run.
@@ -139,6 +145,26 @@ def _cmd_lfd(args) -> int:
     return 0 if result.converged else 1
 
 
+def _cmd_aeroelastic(args) -> int:
+    from dataclasses import replace
+
+    from rans_warp.aeroelastic.gaf import run_flutter, run_gaf
+    from rans_warp.config.case import CaseError, load_case
+    from rans_warp.io.restart import RestartError
+
+    try:
+        case = load_case(args.case)
+        if args.device is not None:
+            case = replace(case, device=args.device)
+        if args.command == "gaf":
+            return 0 if run_gaf(case, args.state, verbose=not args.quiet)[0].converged else 1
+        run_flutter(case, args.forces, verbose=not args.quiet)
+    except (CaseError, RestartError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _cmd_design(args) -> int:
     from dataclasses import replace
 
@@ -216,6 +242,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--modes", metavar="M1,M2", help="overrides [lfd] modes")
     p.add_argument("--quiet", action="store_true", help="no progress output")
     p.set_defaults(func=_cmd_lfd)
+
+    p = sub.add_parser("gaf", help="generalized aerodynamic forces of the motions of a structure about the state of a finished run")
+    p.add_argument("case")
+    p.add_argument("--state", metavar="FILE", help="restart file of the converged run (default: the one the case writes)")
+    p.add_argument("--quiet", action="store_true", help="no progress output")
+    p.set_defaults(func=_cmd_aeroelastic)
+
+    p = sub.add_parser("flutter", help="flutter and divergence from generalized aerodynamic forces (p-k method)")
+    p.add_argument("case")
+    p.add_argument("--forces", metavar="FILE", help="generalized forces (default: the file rans-warp gaf writes for the case)")
+    p.add_argument("--quiet", action="store_true", help="no output but the files")
+    p.set_defaults(func=_cmd_aeroelastic)
 
     p = sub.add_parser("design", help="optimize the wall shape of a finished run")
     p.add_argument("case")

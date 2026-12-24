@@ -56,8 +56,8 @@ from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.shape import build_motion
 from rans_warp.types import mat66d, vec6d
 
-__all__ = ["HarmonicFlow", "HarmonicResponse", "LFDRun", "Mode", "angular_frequency", "mesh_mode", "pressure_perturbation",
-           "rigid_mode", "run_lfd"]
+__all__ = ["HarmonicFlow", "HarmonicResponse", "LFDRun", "Mode", "angular_frequency", "mesh_mode", "open_state",
+           "pressure_perturbation", "rigid_mode", "run_lfd", "solver_settings"]
 
 
 @dataclass(frozen=True)
@@ -205,8 +205,9 @@ class HarmonicFlow:
         The discretization.
     U : warp.array or DistributedVector
         Converged steady state.
-    coefficients : sequence of str, optional
-        Force coefficients (:data:`rans_warp.post.forces.COEFFICIENTS`).
+    coefficients : sequence of str or mapping of str to numpy.ndarray, optional
+        Force coefficients (:data:`rans_warp.post.forces.COEFFICIENTS`), or generalized forces with their nodal weights
+        (:func:`rans_warp.post.forces.force_derivatives`).
     reference : ReferenceValues, optional
         Reference values and markers of the coefficients.
     settings : LinearizedSettings, optional
@@ -227,14 +228,16 @@ class HarmonicFlow:
         If the exact Jacobian does not fit on the sparsity pattern (reconstructed viscous flux, SA rotation correction).
     """
 
-    def __init__(self, disc, U, coefficients: Sequence[str] = ("CL", "CD", "CM"), reference: ReferenceValues | None = None,
-                 settings: LinearizedSettings | None = None, shift: float = 1.0):
+    def __init__(self, disc, U, coefficients: Sequence[str] | Mapping[str, np.ndarray] = ("CL", "CD", "CM"),
+                 reference: ReferenceValues | None = None, settings: LinearizedSettings | None = None, shift: float = 1.0):
         self.disc, self.U = disc, U
         self.reference = reference or ReferenceValues()
         self.coefficients = tuple(coefficients)
-        self.state_derivatives = force_derivatives(disc, U, self.reference, coefficients=self.coefficients)
-        self._dx = force_mesh_derivatives(disc, U, self.reference, coefficients=self.coefficients)
-        self._reaction = {k: reaction_weights(disc, k, self.reference) for k in self.coefficients}
+        generalized = coefficients if isinstance(coefficients, Mapping) else None
+        self._moment = generalized is None  # the moment center of "CM" moves with the body
+        self.state_derivatives = force_derivatives(disc, U, self.reference, coefficients=generalized or self.coefficients)
+        self._dx = force_mesh_derivatives(disc, U, self.reference, coefficients=generalized or self.coefficients)
+        self._reaction = {k: reaction_weights(disc, k, self.reference, coefficients=generalized) for k in self.coefficients}
         self._dUdot = self._rate_derivatives()
         self._force = force_coefficients(disc, U, self.reference).force
         self.solver = FrequencySolver(disc, U, settings, shift)
@@ -284,7 +287,7 @@ class HarmonicFlow:
         Cx, Cw = {}, {}
         for k in self.coefficients:
             Cx[k] = np.sum(self._dx[k] * x)
-            if k == "CM":
+            if k == "CM" and self._moment:
                 Cx[k] -= (c[2] * F[0] - c[0] * F[2]) / qs
             nodes, w = self._reaction[k]
             Cw[k] = -np.sum(w * Ww[nodes, 1:4]) if len(nodes) else 0.0
@@ -367,6 +370,63 @@ def mesh_mode(name: str, disc, reference: ReferenceValues, center: Sequence[floa
     return Mode(name, motion.displacement(mode.displacement[motion.nodes]), mode.center)
 
 
+def open_state(case: CaseConfig, state: str | Path | None = None, mesh: UnstructuredMesh | None = None,
+               say: Callable[[str], None] = print) -> tuple:
+    """The discretization of a case and its converged state.
+
+    Parameters
+    ----------
+    case, state, mesh
+        As in :func:`run_lfd`.
+    say : callable, optional
+        Receives a line about the state.
+
+    Returns
+    -------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization.
+    U : warp.array or DistributedVector
+        The state.
+    start : rans_warp.solver.ptc.RestartState
+        Its place in the history of the run.
+    drop : float
+        Its residual, relative to the initial one.
+    """
+    initialize()
+    if mesh is None:
+        mesh = read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device)
+        if case.mesh.reorder == "rcm":
+            mesh = renumber_nodes(mesh, rcm_order(mesh))
+    build = build_distributed_discretization if case.parallel.partitions > 1 else build_discretization
+    disc = build(case, mesh)
+    path = Path(state) if state is not None else case.output.restart_file
+    X, start, _ = load_restart(path, disc, case.flow.equations)
+    residual = float(np.linalg.norm(disc.residual(X).numpy()))
+    drop = residual / start.initial_residual if start.initial_residual > 0 else 0.0
+    say(f"state {path}: step {start.iteration}, {mesh.n_nodes} nodes, residual {residual:.3e} ({drop:.1e} of the initial one)")
+    return disc, X, start, drop
+
+
+def solver_settings(case: CaseConfig) -> LinearizedSettings:
+    """Options of the complex linear solver from ``[lfd]`` and ``[solver]``.
+
+    Parameters
+    ----------
+    case : CaseConfig
+        The case.
+
+    Returns
+    -------
+    LinearizedSettings
+        The options.
+    """
+    cfg = case.lfd
+    return LinearizedSettings(
+        linear_tol=cfg.linear_tol, linear_restart=cfg.linear_restart, linear_maxiter=cfg.linear_maxiter,
+        preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, turbulence_scale=case.solver.turbulence_scale,
+        schwarz_overlap=case.solver.schwarz_overlap)
+
+
 def run_lfd(case: CaseConfig, state: str | Path | None = None, mesh: UnstructuredMesh | None = None, verbose: bool = True,
             callback: Callable[[HarmonicResponse], None] | None = None) -> LFDRun:
     """Responses to the modes and frequencies of ``[lfd]`` about the converged state of a case, with output files.
@@ -398,25 +458,12 @@ def run_lfd(case: CaseConfig, state: str | Path | None = None, mesh: Unstructure
         If the discretization has no exact assembled Jacobian.
     """
     t0 = time.perf_counter()
-    initialize()
     say = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
     cfg, ref = case.lfd, case.reference
-    if mesh is None:
-        mesh = read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device)
-        if case.mesh.reorder == "rcm":
-            mesh = renumber_nodes(mesh, rcm_order(mesh))
-    build = build_distributed_discretization if case.parallel.partitions > 1 else build_discretization
-    disc = build(case, mesh)
-    path = Path(state) if state is not None else case.output.restart_file
-    X, start, _ = load_restart(path, disc, case.flow.equations)
-    residual = float(np.linalg.norm(disc.residual(X).numpy()))
-    drop = residual / start.initial_residual if start.initial_residual > 0 else 0.0
-    say(f"state {path}: step {start.iteration}, {mesh.n_nodes} nodes, residual {residual:.3e} ({drop:.1e} of the initial one)")
+    disc, X, start, drop = open_state(case, state, mesh, say)
+    path, mesh = Path(state) if state is not None else case.output.restart_file, disc.mesh
     steady = force_coefficients(disc, X, ref).as_dict()
-    flow = HarmonicFlow(disc, X, cfg.coefficients, ref, LinearizedSettings(
-        linear_tol=cfg.linear_tol, linear_restart=cfg.linear_restart, linear_maxiter=cfg.linear_maxiter,
-        preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, turbulence_scale=case.solver.turbulence_scale,
-        schwarz_overlap=case.solver.schwarz_overlap), cfg.shift)
+    flow = HarmonicFlow(disc, X, cfg.coefficients, ref, solver_settings(case), cfg.shift)
     modes = {name: mesh_mode(name, disc, ref, cfg.pitch_center, cfg.mesh_motion) for name in cfg.modes}
     say(f"linearization: {time.perf_counter() - t0:.1f} s")
     responses: dict[str, list[HarmonicResponse]] = {name: [] for name in modes}

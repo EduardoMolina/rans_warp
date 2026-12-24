@@ -27,7 +27,7 @@ one transposed product with the Jacobian of the weak-form residual.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -41,8 +41,8 @@ from rans_warp.physics.gas import GAMMA
 from rans_warp.types import vec6d
 
 __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coefficients", "force_derivatives",
-           "force_markers", "force_mesh_derivatives", "integral_mesh_derivatives", "moving_force_coefficients",
-           "pressure_nodal_forces", "reaction_weights"]
+           "force_markers", "force_mesh_derivatives", "generalized_forces", "integral_mesh_derivatives",
+           "moving_force_coefficients", "pressure_nodal_forces", "reaction_weights"]
 
 #: Names of the scalar coefficients.
 COEFFICIENTS = ("CL", "CD", "CY", "CM", "CL_pressure", "CL_viscous", "CD_pressure", "CD_viscous")
@@ -307,8 +307,22 @@ def moving_force_coefficients(disc, U, reaction: np.ndarray, coords: np.ndarray,
     return _from_nodal_forces(disc.freestream, ref, mesh.coords, Fp, Fv)
 
 
-def _nodal_weights(disc, ref: ReferenceValues, coefficients: Sequence[str]) -> dict[str, np.ndarray]:
+def _has_part(coefficients, name: str, part: str) -> bool:
+    """Whether ``"pressure"`` or ``"viscous"`` forces enter a coefficient; both do for generalized forces, whatever their name."""
+    other = {"pressure": "_viscous", "viscous": "_pressure"}[part]
+    return isinstance(coefficients, Mapping) or not name.endswith(other)
+
+
+def _nodal_weights(disc, ref: ReferenceValues, coefficients: Sequence[str] | Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
     """Weights :math:`\\boldsymbol\\ell_i` ``(n_nodes, 3)`` of the nodal forces in each coefficient."""
+    if isinstance(coefficients, Mapping):
+        out = {}
+        for k, w in coefficients.items():
+            w = np.asarray(w, dtype=np.float64)
+            if w.shape != (disc.mesh.n_nodes, 3):
+                raise ValueError(f"generalized force {k!r} needs weights of shape {(disc.mesh.n_nodes, 3)}, got {w.shape}")
+            out[k] = w / _force_scale(disc.freestream, ref)
+        return out
     e_l, e_d, e_y = _axes(disc.freestream)
     n = disc.mesh.n_nodes
     r = disc.mesh.coords - np.asarray(ref.moment_center)
@@ -318,7 +332,8 @@ def _nodal_weights(disc, ref: ReferenceValues, coefficients: Sequence[str]) -> d
 
 
 def reaction_weights(disc, coefficient: str, reference: ReferenceValues | None = None,
-                     markers: Sequence[str] | None = None) -> tuple[np.ndarray, np.ndarray]:
+                     markers: Sequence[str] | None = None, coefficients: Mapping[str, np.ndarray] | None = None,
+                     ) -> tuple[np.ndarray, np.ndarray]:
     """Weights of the wall reactions :math:`-\\mathbf R_i` in a coefficient.
 
     Parameters
@@ -329,6 +344,8 @@ def reaction_weights(disc, coefficient: str, reference: ReferenceValues | None =
         Name from :data:`COEFFICIENTS`.
     reference, markers : optional
         As in :func:`force_coefficients`.
+    coefficients : mapping of str to numpy.ndarray, optional
+        Generalized forces (:func:`force_derivatives`); ``coefficient`` is then one of their names.
 
     Returns
     -------
@@ -339,14 +356,38 @@ def reaction_weights(disc, coefficient: str, reference: ReferenceValues | None =
         :math:`\\boldsymbol\\ell_i`, ``(len(nodes), 3)``.
     """
     ref = reference or ReferenceValues()
-    if coefficient.endswith("_pressure") or not disc.viscous or not len(disc.wall_nodes):
+    given = [coefficient] if coefficients is None else {coefficient: coefficients[coefficient]}
+    if not _has_part(given, coefficient, "viscous") or not disc.viscous or not len(disc.wall_nodes):
         return np.zeros(0, dtype=np.int64), np.zeros((0, 3))
     nodes = np.intersect1d(disc.wall_nodes, disc.mesh.boundary_nodes(force_markers(disc, ref, markers)))
-    return nodes, _nodal_weights(disc, ref, [coefficient])[coefficient][nodes]
+    return nodes, _nodal_weights(disc, ref, given)[coefficient][nodes]
+
+
+def generalized_forces(disc, U, weights: Mapping[str, np.ndarray], reference: ReferenceValues | None = None,
+                       markers: Sequence[str] | None = None) -> dict[str, float]:
+    """Generalized forces :math:`Q = \\sum_i\\boldsymbol\\varphi_i\\cdot\\mathbf F_i/(q_\\infty S)` of a flow.
+
+    Parameters
+    ----------
+    disc, U, reference, markers
+        As in :func:`force_coefficients`.
+    weights : mapping of str to numpy.ndarray
+        Displacements :math:`\\boldsymbol\\varphi_i`, ``(n_nodes, 3)``, per generalized force; only those of the wall nodes matter.
+
+    Returns
+    -------
+    dict of str to float
+        The virtual work of the wall forces per unit of each motion, over the dynamic pressure and the reference area.
+    """
+    ref = reference or ReferenceValues()
+    markers = force_markers(disc, ref, markers)
+    F = pressure_nodal_forces(disc.mesh, _pressure(disc.conservative(U)), disc.freestream.pressure, markers, disc.settings.degree)
+    F = F + _viscous_nodal_forces(disc, U, markers)
+    return {k: float(np.sum(w * F)) for k, w in _nodal_weights(disc, ref, weights).items()}
 
 
 def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None,
-                      coefficients: Sequence[str] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
+                      coefficients: Sequence[str] | Mapping[str, np.ndarray] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
     """Derivatives :math:`\\partial C/\\partial U` of force coefficients with respect to the nodal unknowns.
 
     They are taken at a fixed free stream (force directions, dynamic pressure)
@@ -363,8 +404,10 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
         Reference values, as in :func:`force_coefficients`.
     markers : sequence of str, optional
         Wall markers, as in :func:`force_coefficients`.
-    coefficients : sequence of str, optional
-        Names from :data:`COEFFICIENTS`.
+    coefficients : sequence of str or mapping of str to numpy.ndarray, optional
+        Names from :data:`COEFFICIENTS`, or generalized forces: a name and fixed nodal weights
+        :math:`\\boldsymbol\\varphi_i`, ``(n_nodes, 3)``, for each
+        :math:`Q = \\sum_i\\boldsymbol\\varphi_i\\cdot\\mathbf F_i/(q_\\infty S)`. The weights stay with the nodes when these move.
 
     Returns
     -------
@@ -383,7 +426,7 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
     owned wall nodes, and the contributions are summed.
     """
     ref = reference or ReferenceValues()
-    unknown = [n for n in coefficients if n not in COEFFICIENTS]
+    unknown = [] if isinstance(coefficients, Mapping) else [n for n in coefficients if n not in COEFFICIENTS]
     if unknown:
         raise ValueError(f"unknown coefficients {unknown}; choose from {list(COEFFICIENTS)}")
     mesh, n = disc.mesh, disc.mesh.n_nodes
@@ -402,13 +445,13 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
         dp[:, 4] = 1.0
         dp *= GAMMA - 1.0
     out = {k: np.zeros((n, 6)) for k in coefficients}
-    pressure = [k for k in coefficients if not k.endswith("_viscous")]
+    pressure = [k for k in coefficients if _has_part(coefficients, k, "pressure")]
     for f, N, nvec in _marker_quadrature(mesh, markers, disc.settings.degree) if pressure else ():
         for k in pressure:
             ln = np.einsum("qa,mai,mqi->mq", N, weights[k][f], nvec)
             np.add.at(out[k], f, np.einsum("qa,mq->ma", N, ln)[:, :, None] * dp[f])
 
-    viscous = [k for k in coefficients if not k.endswith("_pressure")]
+    viscous = [k for k in coefficients if _has_part(coefficients, k, "viscous")]
     if not viscous or not disc.viscous or not len(disc.wall_nodes):
         return out
     on_wall = np.zeros(n, dtype=bool)
@@ -431,7 +474,7 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
 
 
 def integral_mesh_derivatives(disc, U, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None,
-                              coefficients: Sequence[str] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
+                              coefficients: Sequence[str] | Mapping[str, np.ndarray] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
     """Part of :func:`force_mesh_derivatives` from the pressure integral and the moment arms.
 
     The wall reactions :math:`\\mathbf R_i` are held fixed; their dependence on the node positions takes a sweep
@@ -455,7 +498,7 @@ def integral_mesh_derivatives(disc, U, reference: ReferenceValues | None = None,
     ids = [mesh.marker_index(m) for m in markers]
     out = {k: np.zeros((n, 3)) for k in coefficients}
     for k in coefficients:
-        if k.endswith("_viscous"):
+        if not _has_part(coefficients, k, "pressure"):
             continue
         for ft, faces in mesh.faces.items():
             f = faces[np.isin(mesh.face_markers[ft], ids)] if len(faces) else faces
@@ -467,7 +510,7 @@ def integral_mesh_derivatives(disc, U, reference: ReferenceValues | None = None,
             L = np.einsum("q,qa,ma,qb,mbi->mqi", q.weights, q.N, p[f], q.N, weights[k][f])
             np.add.at(out[k], f, np.einsum("mqi,qa->mai", np.cross(dt, L), q.dN[:, :, 0])
                       + np.einsum("mqi,qa->mai", np.cross(L, ds), q.dN[:, :, 1]))
-    if "CM" in coefficients:  # CM = sum_i (r_z F_x - r_x F_z) / (q S c)
+    if "CM" in coefficients and not isinstance(coefficients, Mapping):  # CM = sum_i (r_z F_x - r_x F_z) / (q S c)
         F = pressure_nodal_forces(mesh, p, 0.0, markers, disc.settings.degree) + _viscous_nodal_forces(disc, U, markers)
         qs = _force_scale(disc.freestream, ref) * ref.length
         out["CM"][:, 0] -= F[:, 2] / qs
@@ -476,7 +519,7 @@ def integral_mesh_derivatives(disc, U, reference: ReferenceValues | None = None,
 
 
 def force_mesh_derivatives(disc, U, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None,
-                           coefficients: Sequence[str] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
+                           coefficients: Sequence[str] | Mapping[str, np.ndarray] = ("CL", "CD", "CM")) -> dict[str, np.ndarray]:
     """Derivatives :math:`\\partial C/\\partial\\mathbf x` of force coefficients with respect to the node positions.
 
     At a fixed state and free stream; the reference area, length and moment center are constants. For the change of
@@ -492,8 +535,8 @@ def force_mesh_derivatives(disc, U, reference: ReferenceValues | None = None, ma
         Reference values, as in :func:`force_coefficients`.
     markers : sequence of str, optional
         Wall markers, as in :func:`force_coefficients`.
-    coefficients : sequence of str, optional
-        Names from :data:`COEFFICIENTS`.
+    coefficients : sequence of str or mapping of str to numpy.ndarray, optional
+        As in :func:`force_derivatives`.
 
     Returns
     -------
@@ -504,7 +547,7 @@ def force_mesh_derivatives(disc, U, reference: ReferenceValues | None = None, ma
     out = integral_mesh_derivatives(disc, U, reference, markers, coefficients)
     rows = {}
     for k in coefficients:
-        nodes, weights = reaction_weights(disc, k, reference, markers)
+        nodes, weights = reaction_weights(disc, k, reference, markers, coefficients if isinstance(coefficients, Mapping) else None)
         if len(nodes):
             rows[k] = np.zeros((disc.mesh.n_nodes, 6))
             rows[k][nodes, 1:4] = weights

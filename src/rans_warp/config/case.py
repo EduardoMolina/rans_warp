@@ -119,6 +119,9 @@ the case (:mod:`rans_warp.solver.adjoint`)::
     pitch_center = [0.25, 0.0, 0.0]      # default: [reference] moment_center
     mesh_motion = "rigid"                # or "deforming": walls move, far field at rest
 
+``rans-warp gaf CASE.toml`` and ``rans-warp flutter CASE.toml`` compute generalized aerodynamic forces and flutter; their sections
+``[aeroelastic]`` and ``[flutter]`` are described in :mod:`rans_warp.config.aeroelastic`.
+
 ``rans-warp design CASE.toml`` optimizes the shape of the walls; its section ``[design]`` is described in
 :mod:`rans_warp.config.design`.
 
@@ -131,6 +134,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from rans_warp.config.aeroelastic import AeroelasticConfig, FlutterConfig
 from rans_warp.config.design import DesignConfig
 from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
@@ -516,6 +520,10 @@ class CaseConfig:
         Shape design (``None``: no ``[design]`` section).
     lfd : LFDConfig
         Linearized frequency domain.
+    aeroelastic : AeroelasticConfig or None
+        Structure and generalized forces (``None``: no ``[aeroelastic]`` section).
+    flutter : FlutterConfig or None
+        Flutter solution (``None``: no ``[flutter]`` section).
     """
 
     mesh: MeshConfig
@@ -533,10 +541,12 @@ class CaseConfig:
     adjoint: AdjointConfig = field(default_factory=AdjointConfig)
     design: DesignConfig | None = None
     lfd: LFDConfig = field(default_factory=LFDConfig)
+    aeroelastic: AeroelasticConfig | None = None
+    flutter: FlutterConfig | None = None
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
-             "reference", "parallel", "adjoint", "design", "lfd"}
+             "reference", "parallel", "adjoint", "design", "lfd", "aeroelastic", "flutter"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -665,8 +675,16 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     design = _build(DesignConfig, data["design"], "design") if "design" in data else None
     if design is not None and boundaries and design.markers is not None and set(design.markers) - set(boundaries):
         raise CaseError(f"[design] markers {sorted(set(design.markers) - set(boundaries))} have no entry in [boundaries]")
+    aeroelastic = None
+    if "aeroelastic" in data:
+        adata = dict(data["aeroelastic"])
+        if "structure" not in adata:
+            raise CaseError("[aeroelastic] needs a 'structure' file")
+        aeroelastic = _build(AeroelasticConfig, adata, "aeroelastic", structure=(base / str(adata["structure"])).resolve())
+    flutter = _build(FlutterConfig, data["flutter"], "flutter") if "flutter" in data else None
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
-                      reference, restart, parallel, adjoint, design, _build(LFDConfig, data.get("lfd", {}), "lfd"))
+                      reference, restart, parallel, adjoint, design, _build(LFDConfig, data.get("lfd", {}), "lfd"),
+                      aeroelastic, flutter)
 
 
 def load_case(path: str | Path) -> CaseConfig:
