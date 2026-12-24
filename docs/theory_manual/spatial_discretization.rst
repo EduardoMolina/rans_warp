@@ -600,6 +600,28 @@ Couette flow with 8 cells across the channel, the shear stress is exact to
 0.2 % (tested). The wall-normal component of the viscous part also
 contains the discretization error of the normal momentum balance.
 
+.. _sec-force-derivatives:
+
+Every force and moment coefficient is a weighted sum of these nodal forces,
+
+.. math::
+
+   C = \sum_i \boldsymbol\ell_i\cdot\Big(\int_{\Gamma}\phi_i\,(p_h - p_\infty)\,\mathbf n\,d\Gamma
+   - \mathbf R_i\Big),
+
+with constant :math:`\boldsymbol\ell_i` for lift and drag and one that is linear in the position for
+moments. Its derivative with respect to the nodal unknowns, the right-hand side of an adjoint, is
+
+.. math::
+
+   \frac{\partial C}{\partial U_b} = \Big(\sum_i\int_{\Gamma}\phi_b\,\phi_i\,\boldsymbol\ell_i\cdot\mathbf n\,d\Gamma\Big)
+   \frac{\partial p_b}{\partial U_b} - \big(J_w^T\,\boldsymbol\ell\big)_b ,
+
+where :math:`J_w` is the exact Jacobian of the residual before the replacement of the wall rows and
+:math:`\boldsymbol\ell` acts on the momentum rows of the wall nodes. The product comes from reverse
+mode through the residual kernels, so the stabilization, shock capturing and the turbulence model are
+differentiated as well (:func:`~rans_warp.post.forces.force_derivatives`).
+
 Linearization of the viscous terms
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

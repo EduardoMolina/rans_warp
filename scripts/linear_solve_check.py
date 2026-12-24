@@ -5,10 +5,10 @@ physical right-hand sides:
 
 * forward: ``b = -dR/dalpha`` (central difference of the residual at the fixed
   state), so that ``x = dU/dalpha``, the response of the flow to the angle of attack;
-* transposed: ``c = dCL_p/dU``, the derivative of the pressure part of the lift
-  coefficient, so that ``y`` is minus its adjoint field.
+* transposed: ``c = dC/dU``, the derivative of a force coefficient (``--coefficient``,
+  by default the pressure part of the lift), so that ``y`` is minus its adjoint field.
 
-Both give the pressure lift slope at fixed force directions, ``c.x = b.y``. Their
+Both give the slope of the coefficient at fixed force directions, ``c.x = b.y``. Their
 difference shows what the linear tolerance means for a sensitivity. The run's files
 are only read.
 
@@ -30,12 +30,10 @@ from pathlib import Path
 import numpy as np
 
 from rans_warp.config.case import CaseError, load_case
-from rans_warp.discretization.euler import BCKind
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.restart import RestartError
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
-from rans_warp.physics.gas import GAMMA
-from rans_warp.post.forces import pressure_nodal_forces
+from rans_warp.post.forces import COEFFICIENTS, force_derivatives
 from rans_warp.runtime import initialize
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
 from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
@@ -61,26 +59,9 @@ def alpha_rhs(build, case, mesh, U: np.ndarray, step: float = 1e-3) -> np.ndarra
     return -(R[0] - R[1]) / (2.0 * step)
 
 
-def lift_rhs(disc, case, U: np.ndarray) -> np.ndarray:
-    """``dCL_p/dU``: derivative of the pressure lift coefficient at fixed directions (solver variables)."""
-    mesh, fs, ref = disc.mesh, disc.freestream, case.reference
-    counts = mesh.marker_face_counts()
-    no_slip = (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
-    markers = ref.markers or [n for n, k in disc.bc_kinds.items() if k in no_slip and counts.get(n, 0)]
-    markers = markers or [n for n, k in disc.bc_kinds.items() if k == BCKind.SLIP_WALL and counts.get(n, 0)]
-    # the pressure force is linear in the nodal pressures: sum_a p_a N_a with N_a = int phi_a n
-    N = pressure_nodal_forces(mesh, np.ones(mesh.n_nodes), 0.0, list(markers), disc.settings.degree)
-    a = np.radians(fs.alpha)
-    g = N @ np.array([-np.sin(a), 0.0, np.cos(a)]) / (fs.dynamic_pressure * ref.area)
-    c = np.zeros_like(U)
-    if disc.variables == "primitive":  # (p, u, T, nu_tilde)
-        c[:, 0] = g
-    else:
-        u = U[:, 1:4] / U[:, :1]
-        c[:, 0] = g * (GAMMA - 1.0) * 0.5 * np.sum(u * u, axis=1)
-        c[:, 1:4] = -g[:, None] * (GAMMA - 1.0) * u
-        c[:, 4] = g * (GAMMA - 1.0)
-    return c
+def lift_rhs(disc, case, U: np.ndarray, name: str = "CL_pressure") -> np.ndarray:
+    """``dC/dU`` of a force coefficient at fixed directions (solver variables, global numbering)."""
+    return force_derivatives(disc, _field(disc, U), case.reference, coefficients=[name])[name]
 
 
 def main(argv=None) -> int:
@@ -88,6 +69,8 @@ def main(argv=None) -> int:
     ap.add_argument("case", type=Path)
     ap.add_argument("--restart", type=Path, required=True, help="restart file of a converged run of this case and mesh")
     ap.add_argument("--fill", default="1", help="comma-separated levels of fill of ILU(k) (default 1)")
+    ap.add_argument("--coefficient", default="CL_pressure", choices=COEFFICIENTS,
+                    help="force coefficient of the transposed system (default CL_pressure)")
     ap.add_argument("--tol", type=float, default=1e-8)
     ap.add_argument("--krylov", type=int, default=200, help="Krylov vectors before a restart (default 200)")
     ap.add_argument("--maxiter", type=int, default=1000)
@@ -121,11 +104,11 @@ def main(argv=None) -> int:
         print(f"error: {exc}")
         return 2
     U = X.numpy()
-    b, c = alpha_rhs(build, case, mesh, U), lift_rhs(disc, case, U)
+    b, c = alpha_rhs(build, case, mesh, U), lift_rhs(disc, case, U, args.coefficient)
     C = case.solver.turbulence_scale
     print(f"{args.restart}: step {start.iteration}, {mesh.n_nodes} nodes, {case.parallel.partitions} partition(s), "
           f"|R| = {np.linalg.norm(disc.residual(X).numpy()):.2e}\n")
-    print("| fill | system | converged | vectors | residual | seconds | set-up (s) | dCL_p/dalpha per degree |")
+    print(f"| fill | system | converged | vectors | residual | seconds | set-up (s) | d{args.coefficient}/dalpha per degree |")
     print("|" + " --- |" * 8)
     ok = True
     for k in fills:

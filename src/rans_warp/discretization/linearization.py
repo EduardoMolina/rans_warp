@@ -74,13 +74,17 @@ class ResidualTape:
     frozen : bool, optional
         Hold the cell coefficients fixed, as in the assembled Jacobian
         (default: differentiate them).
+    strong : bool, optional
+        Replace the rows of strong conditions (default). ``False`` keeps the
+        weak-form rows, which hold the wall reactions (viscous
+        discretizations only; :func:`rans_warp.post.forces.force_derivatives`).
 
     Attributes
     ----------
     disc : EulerDiscretization
         The discretization.
     residual : warp.array
-        :math:`R(U)`, strong rows included.
+        :math:`R(U)`, strong rows included unless ``strong`` is false.
 
     Raises
     ------
@@ -95,17 +99,18 @@ class ResidualTape:
     at zero) get a one-sided or subgradient value.
     """
 
-    def __init__(self, disc: EulerDiscretization, U: wp.array, frozen: bool = False):
+    def __init__(self, disc: EulerDiscretization, U: wp.array, frozen: bool = False, strong: bool = True):
         if not isinstance(disc, EulerDiscretization):
             raise TypeError(f"ResidualTape needs a single-device flow discretization, got {type(disc).__name__}")
         self.disc = disc
         self._U = wp.clone(U, requires_grad=True)
         coeffs = disc.coefficients(U) if frozen else None
+        kw = {"strong": strong} if disc.viscous else {}  # Euler has no strong rows
         self._tape = wp.Tape()
         disc._record_gradients = True
         try:
             with self._tape:
-                self.residual = disc.residual(self._U, coeffs)
+                self.residual = disc.residual(self._U, coeffs, **kw)
         finally:
             disc._record_gradients = False
 

@@ -1592,8 +1592,45 @@ relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver
   directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure
   switch of the shock capturing is not smooth, so finite differences need small steps here.
 
+  One solve of :math:`J x = b` (440 vectors to 1e-9) gives the slopes of every coefficient with
+  :func:`~rans_warp.post.forces.force_derivatives`, at fixed force directions:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Slope per degree
+       - Linear solve
+       - Converged runs, :math:`\pm 0.002` degrees
+       - Relative difference
+     * - :math:`C_L`
+       - 0.092662032
+       - 0.092662074
+       - 4.5e-7
+     * - :math:`C_D`
+       - 0.0029440894
+       - 0.0029440932
+       - 1.3e-6
+     * - :math:`C_M`
+       - −0.032685533
+       - −0.032685563
+       - 9.3e-7
+     * - :math:`C_L`, viscous
+       - 1.4391780e-4
+       - 1.4391847e-4
+       - 4.7e-6
+     * - :math:`C_D`, viscous
+       - −2.0430069e-5
+       - −2.0429105e-5
+       - 4.7e-5
+
   The converged state is harder than an intermediate one: at step 26 of the same run ILU(1) needed
   91 / 88 vectors. Four partitions take 2.2 times the vectors of one. A larger
   Krylov space or a second level of overlap recovers part of that.
+
+* **Force derivatives** (``tests/post/test_force_derivatives.py``): on a 33-node mixed mesh the
+  derivatives of all coefficients, pressure and viscous parts, equal central differences to 1.4e-8 or better
+  for Euler, Navier-Stokes and RANS, with every shock-capturing option, RC, QCR2000 and the
+  reconstructed viscous flux (best of three step sizes); four partitions give the serial values to
+  round-off.
 
 DPW-8 W1 and GPUs are still to be measured.

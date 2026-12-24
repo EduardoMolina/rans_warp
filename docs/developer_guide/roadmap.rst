@@ -89,8 +89,9 @@ repository root; this page tracks status.
        halo exchange; linear solves without the time term
      - In progress: transposed products (one device), assembled Jacobian
        (:mod:`rans_warp.discretization.linearization`) and solves with
-       :math:`J` and :math:`J^T` (:mod:`rans_warp.solver.linearized`) done,
-       the solves checked on ONERA M6; W1 and force derivatives to do
+       :math:`J` and :math:`J^T` (:mod:`rans_warp.solver.linearized`) and
+       force derivatives (:func:`rans_warp.post.forces.force_derivatives`)
+       done, checked on ONERA M6; W1 to do
    * - M12
      - Steady adjoint
      - Euler and RANS-SA adjoint for lift, drag and moment
