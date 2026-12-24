@@ -236,9 +236,9 @@ def test_correction_estimates_the_convergence_error(laminar):
     disc, U = res.discretization, res.solution.U.numpy()
     rng = np.random.default_rng(0)
     V = U + 1e-5 * rng.normal(size=U.shape) * np.abs(U).max(axis=0)
-    from rans_warp.solver.adjoint import _state
+    from rans_warp.solver.newton import nodal_vector
 
-    X = _state(disc, V)
+    X = nodal_vector(disc, V)
     adj = solve_adjoint(disc, X, reference=case.reference, settings=LinearizedSettings(linear_tol=1e-10))
     before = force_coefficients(disc, X, case.reference).as_dict()
     after = force_coefficients(disc, res.solution.U, case.reference).as_dict()

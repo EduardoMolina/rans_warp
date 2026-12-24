@@ -41,6 +41,7 @@ yet; the milestone that adds them is given in brackets.
                            residual, strong no-slip/Dirichlet rows, wall forces
      discretization/linearization.py  exact Jacobian: transposed products (reverse mode), assembled matrix
      discretization/mesh_derivatives.py  derivatives of the residual in the node positions
+     mesh/extrude.py       one layer of cells from a plane mesh (airfoils)
      mesh/motion.py        mesh motion by inverse-distance weighting, and its transpose
      linalg/bsr_tools.py   Dirichlet row replacement, matrix transpose, SciPy conversion
      linalg/reductions.py  inner product on the arrays' device
@@ -60,6 +61,12 @@ yet; the milestone that adds them is given in brackets.
      solver/linearized.py  J x = b and J^T y = c without the time term (adjoint, LFD)
      solver/adjoint.py     adjoint of force coefficients, gradients in free-stream parameters
      solver/shape.py       shape gradients from adjoints, marker groups of the mesh motion
+     solver/newton.py      Newton's method without the time term from a nearby state
+     design/ffd.py         free-form deformation box, design variables
+     design/geometry.py    volume and thickness as linear functions of the variables
+     design/problem.py     flow and total gradients of a design
+     design/sqp.py         trust-region SQP; design/ipopt.py: the same interface to IPOPT
+     design/run.py         rans-warp design: optimization of a case, output files
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      solver/               BDF2                                         (planned, M8)
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)

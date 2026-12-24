@@ -176,3 +176,13 @@ remainder, which must fall with the square of the step:
 
    python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
    python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=1e-5,5e-6
+
+``scripts/design_check.py`` is the exit gate of M14. It compares the total gradients of a ``[design]`` section, at a shape away
+from the undeformed one, with central differences of converged flows, for single variables and random directions:
+
+.. code-block:: bash
+
+   python scripts/design_check.py cases/naca0012/case.toml --variables alpha,shape_4_0_1 --random 1
+   python scripts/design_check.py CASE --design results/case_design.json --random 2
+
+``tests/design/test_sqp.py`` compares both optimizers on a standard problem if ``cyipopt`` is installed.

@@ -7,7 +7,8 @@ Commands
     orientation/boundary consistency checks.
 ``convert INPUT OUTPUT``
     Convert a mesh between CGNS (``.cgns``), SU2 (``.su2``) and VTK
-    (``.vtu``); with ``--boundary FILE.vtp`` also write the boundary surface.
+    (``.vtu``); with ``--boundary FILE.vtp`` also write the boundary surface. A 2-D SU2
+    file becomes one layer of cells with ``--width W``.
 ``run CASE.toml``
     Run a case file (see :mod:`rans_warp.config.case`); ``--device`` overrides
     the case's device; ``--restart FILE`` continues from a restart file (and
@@ -17,6 +18,9 @@ Commands
     Adjoint solves about the converged state of a case and gradients of its
     force coefficients (:mod:`rans_warp.solver.adjoint`, section ``[adjoint]``);
     ``--state FILE`` names another restart file than the one the case writes.
+``design CASE.toml``
+    Optimize the shape of the walls of a finished run (:mod:`rans_warp.design`, section ``[design]``);
+    ``--state FILE`` as above, ``--start FILE`` continues from the ``<name>_design.json`` of an earlier design run.
 ``devices``
     List the Warp devices.
 """
@@ -43,7 +47,7 @@ def _cmd_convert(args) -> int:
     from rans_warp.io.mesh_io import read_mesh, write_mesh
     from rans_warp.io.pyvista_io import write_boundary
 
-    mesh = read_mesh(args.input, device=args.device)
+    mesh = read_mesh(args.input, device=args.device, **({} if args.width is None else {"width": args.width}))
     write_mesh(args.output, mesh)
     print(f"wrote {args.output}")
     if args.boundary:
@@ -105,6 +109,24 @@ def _cmd_adjoint(args) -> int:
     return 0 if result.converged else 1
 
 
+def _cmd_design(args) -> int:
+    from dataclasses import replace
+
+    from rans_warp.config.case import CaseError, load_case
+    from rans_warp.design.run import run_design
+    from rans_warp.io.restart import RestartError
+
+    try:
+        case = load_case(args.case)
+        if args.device is not None:
+            case = replace(case, device=args.device)
+        result = run_design(case, args.state, args.start, verbose=not args.quiet)
+    except (CaseError, RestartError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0 if result.result.converged else 1
+
+
 def _cmd_devices(args) -> int:
     from rans_warp.runtime import runtime_info
 
@@ -137,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("input")
     p.add_argument("output")
     p.add_argument("--boundary", help="also write the boundary surface to this .vtp file")
+    p.add_argument("--width", type=float, help="span of the layer of cells made from a 2-D SU2 file; its plane becomes x-z")
     p.set_defaults(func=_cmd_convert)
 
     p = sub.add_parser("run", help="run a case file")
@@ -155,6 +178,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--shape", action="store_true", help="gradients with respect to the wall shape too ([adjoint] shape)")
     p.add_argument("--quiet", action="store_true", help="no progress output")
     p.set_defaults(func=_cmd_adjoint)
+
+    p = sub.add_parser("design", help="optimize the wall shape of a finished run")
+    p.add_argument("case")
+    p.add_argument("--state", metavar="FILE", help="restart file of the converged run (default: the one the case writes)")
+    p.add_argument("--start", metavar="FILE", help="continue from the <name>_design.json of an earlier design run")
+    p.add_argument("--quiet", action="store_true", help="no progress output")
+    p.set_defaults(func=_cmd_design)
 
     p = sub.add_parser("devices", help="list Warp devices")
     p.set_defaults(func=_cmd_devices)

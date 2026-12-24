@@ -1,0 +1,60 @@
+# Inviscid NACA 0012, M = 0.8, alpha = 1.25 deg, and its shape design: drag at constant lift and volume.
+# Flow condition and grid of the SU2 tutorial "Unconstrained shape design of a transonic inviscid airfoil".
+# Grid: python scripts/download_airfoils.py
+# Run:  rans-warp run cases/naca0012/case.toml && rans-warp design cases/naca0012/case.toml
+
+[mesh]
+file = "naca0012.su2"                  # one layer of prisms, span 0.05 chords
+reorder = "rcm"
+
+[flow]
+equations = "euler"
+mach = 0.8
+alpha = 1.25
+
+[boundaries]
+airfoil = "slip_wall"
+farfield = "farfield"
+SIDE = "slip_wall"
+
+[reference]
+area = 0.05                            # chord x span
+length = 1.0
+moment_center = [0.25, 0.0, 0.0]
+markers = ["airfoil"]
+
+[discretization]
+shock_capturing = true
+
+[solver]
+cfl_initial = 5.0
+cfl_growth_min = 1.2
+max_iterations = 100
+rel_tol = 1e-10
+linear_tol = 1e-3
+linear_restart = 100
+linear_maxiter = 200
+preconditioner = "iluk"
+
+[adjoint]
+linear_tol = 1e-8
+
+[design]
+objective = "CD"
+alpha = [-1.25, 3.75]
+max_iterations = 25
+
+[design.ffd]
+points = [10, 1, 2]
+shape_limit = 0.03
+
+[design.constraints]
+CL = "baseline"
+volume = { min = 1.0 }
+
+[output]
+directory = "output"
+name = "naca0012"
+
+[runtime]
+device = "cpu"

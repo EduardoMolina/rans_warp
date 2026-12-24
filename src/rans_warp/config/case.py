@@ -109,6 +109,9 @@ the case (:mod:`rans_warp.solver.adjoint`)::
     parameters = ["alpha", "mach"]       # free-stream parameters: alpha, beta, mach, reynolds
     linear_tol = 1e-8
 
+``rans-warp design CASE.toml`` optimizes the shape of the walls; its section ``[design]`` is described in
+:mod:`rans_warp.config.design`.
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -118,6 +121,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from rans_warp.config.design import DesignConfig
 from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.sa_neg import SAModel, parse_model_name
@@ -439,6 +443,8 @@ class CaseConfig:
         Mesh partitioning (default: one partition).
     adjoint : AdjointConfig
         Adjoint solves.
+    design : DesignConfig or None
+        Shape design (``None``: no ``[design]`` section).
     """
 
     mesh: MeshConfig
@@ -454,10 +460,11 @@ class CaseConfig:
     restart: RestartConfig | None = None
     parallel: ParallelConfig = field(default_factory=ParallelConfig)
     adjoint: AdjointConfig = field(default_factory=AdjointConfig)
+    design: DesignConfig | None = None
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
-             "reference", "parallel", "adjoint"}
+             "reference", "parallel", "adjoint", "design"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -583,8 +590,11 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     adjoint = _build(AdjointConfig, data.get("adjoint", {}), "adjoint")
     if "reynolds" in adjoint.parameters and not flow.viscous:
         raise CaseError("[adjoint] parameter 'reynolds' needs viscous equations")
+    design = _build(DesignConfig, data["design"], "design") if "design" in data else None
+    if design is not None and boundaries and design.markers is not None and set(design.markers) - set(boundaries):
+        raise CaseError(f"[design] markers {sorted(set(design.markers) - set(boundaries))} have no entry in [boundaries]")
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
-                      reference, restart, parallel, adjoint)
+                      reference, restart, parallel, adjoint, design)
 
 
 def load_case(path: str | Path) -> CaseConfig:

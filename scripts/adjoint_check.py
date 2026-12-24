@@ -44,47 +44,11 @@ from rans_warp.post.forces import force_coefficients
 from rans_warp.runtime import initialize
 from rans_warp.solver.adjoint import PARAMETERS, flow_partials, solve_adjoint
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
-from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
+from rans_warp.solver.linearized import LinearizedSettings
+from rans_warp.solver.newton import nodal_vector, solve_newton
 from rans_warp.solver.shape import build_motion, shape_gradients
 
 SHAPES = ("twist", "bump")
-
-
-def _field(disc, values):
-    """Nodal values (global numbering) as a vector of the discretization."""
-    if getattr(disc, "layout", None) is not None:
-        return disc.from_global(values)
-    import warp as wp
-
-    from rans_warp.types import vec6d
-
-    return wp.array(values, dtype=vec6d, device=disc.device)
-
-
-def newton(disc, U: np.ndarray, settings: LinearizedSettings, target: float, max_steps: int = 12, log=print):
-    """Newton's method without the time term from a nearby state; returns the state and its residual norm."""
-    w = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0 / settings.turbulence_scale])
-    U, R = U.copy(), disc.residual(_field(disc, U)).numpy()
-    for k in range(max_steps):
-        norm = np.linalg.norm(R)
-        if norm <= target:
-            break
-        t0 = time.perf_counter()
-        x, r = LinearizedSolver(disc, _field(disc, U), settings).solve(_field(disc, -R))
-        x, a = x.numpy(), 1.0
-        while True:  # the residual must fall, in the norm of the linear solver
-            V = U + a * x
-            Rn = disc.residual(_field(disc, V)).numpy()
-            if np.linalg.norm(Rn * w) < np.linalg.norm(R * w):
-                break
-            a *= 0.5
-            if a < 1e-3:
-                log(f"    step {k + 1}: no decrease from {norm:.2e}")
-                return U, float(norm)
-        U, R = V, Rn
-        log(f"    step {k + 1}: residual {norm:.2e} -> {np.linalg.norm(R):.2e}, {r.iterations} vectors, "
-            f"relaxation {a:.3g}, {time.perf_counter() - t0:.0f} s")
-    return U, float(np.linalg.norm(R))
 
 
 def shape_mode(name: str, motion, length: float) -> np.ndarray:
@@ -153,9 +117,9 @@ def main(argv=None) -> int:
                             turbulence_scale=case.solver.turbulence_scale, schwarz_overlap=case.solver.schwarz_overlap)
     log = lambda s: print(s, flush=True)  # noqa: E731
     log("base state")
-    U, norm = newton(disc, X.numpy(), st, target, log=log)
-    ok = norm <= target
-    X = _field(disc, U)
+    base = solve_newton(disc, X.numpy(), target, st, log=log)
+    ok, U = base.converged, base.U
+    X = nodal_vector(disc, U)
     names = list(adj.coefficients)
     C0 = force_coefficients(disc, X, case.reference).as_dict()
     flow = [p for p in steps if p in PARAMETERS]
@@ -190,9 +154,9 @@ def main(argv=None) -> int:
                     c = replace(case, flow=replace(case.flow, **{p: getattr(case.flow, p) + s}))
                 d = (build_distributed_discretization(c, m, w) if distributed
                      else build_discretization(c, m, wall_distance=w))
-                V, norm = newton(d, U, st, target, log=log)
-                ok &= norm <= target
-                C[s] = force_coefficients(d, _field(d, V), case.reference).as_dict()
+                V = solve_newton(d, U, target, st, log=log)
+                ok &= V.converged
+                C[s] = force_coefficients(d, nodal_vector(d, V.U), case.reference).as_dict()
                 log("    " + ", ".join(f"{k} = {C[s][k]:.12g}" for k in names))
             for k in names:
                 fd, g = (C[h][k] - C[-h][k]) / (2 * h), grad[k][p]

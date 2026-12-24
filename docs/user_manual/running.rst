@@ -4,8 +4,8 @@ Running a case
 .. admonition:: Status
 
    Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
-   (M6) cases run with ``rans-warp run``, and their adjoint gradients with
-   ``rans-warp adjoint`` (M12). Unsteady inputs and the SA
+   (M6) cases run with ``rans-warp run``, their adjoint gradients with
+   ``rans-warp adjoint`` (M12) and shape optimization with ``rans-warp design`` (M14). Unsteady inputs and the SA
    options (QCR2000, rotation and compressibility corrections) come in later
    milestones; unknown keys in a case file are reported as errors, so a case
    written for a later version fails clearly instead of being half-understood.
@@ -496,6 +496,62 @@ converged, 1 if not and 2 for an invalid case or state. Output:
 Converge the flow deeply first. The column "to convergence" estimates how much each
 coefficient would still change. If a linear solve does not converge, try ``ilu_fill = 2``, a larger
 ``linear_restart`` or, on partitions, ``schwarz_overlap = 2``.
+
+Optimizing a shape
+------------------
+
+.. code-block:: bash
+
+   python scripts/download_airfoils.py                   # the SU2 tutorial grids, extruded
+   rans-warp run cases/naca0012/case.toml                # the flow of the undeformed shape
+   rans-warp design cases/naca0012/case.toml
+
+changes the walls to minimize a force coefficient (:doc:`../theory_manual/design`). It starts from the converged state
+in the case's restart file (``--state FILE`` for another one). The section ``[design]``:
+
+.. code-block:: toml
+
+   [design]
+   objective = "CD"                     # coefficient to minimize
+   alpha = [0.0, 5.0]                   # limits in degrees; without it the angle of attack is fixed
+   markers = ["AIRFOIL"]                # walls that change (default: those of the forces); other walls stay
+   optimizer = "sqp"                    # or "ipopt" (conda install -c conda-forge cyipopt)
+   max_iterations = 30
+   trust_radius = 0.2                   # largest change per design, relative to the limits of the variables
+   flow_tol = 1e-8                      # residual of every flow, relative to the first of the starting run
+
+   [design.ffd]
+   points = [10, 1, 2]                  # control points along x, y, z; 1 along y for an airfoil
+   shape_limit = 0.03                   # largest displacement of a control point, in local chords
+   twist_limit = 0.0                    # above 0: twist of the span stations but the first, in degrees
+   margin = 0.1                         # height of the box above and below the wall, relative to the thickness
+   # root = { y = 0.0, x = [0.0, 0.81], z = [-0.05, 0.05] }     # explicit box, together with tip
+
+   [design.constraints]                 # a number or "baseline" (the value at the start): equality
+   CL = "baseline"
+   CM = { min = -0.10 }                 # min, max or both
+   volume = { min = 1.0 }               # relative to the start
+   thickness = { min = 0.9, chord = [0.1, 0.35, 0.8], span = [0.5] }
+
+``[adjoint]`` sets the linear solver for the Newton steps and the adjoints. Unlike ``rans-warp adjoint``, the command solves only for
+the coefficients in the objective and the constraints. The exact Jacobian (``viscous_strong_residual = false``, no RC) is
+strongly recommended: without it every design takes pseudo-time stepping. RANS cases should keep ``ft2 = true``
+(:ref:`why <sec-sa-slope-jump>`). For a moment constraint set ``moment_center`` in ``[reference]``.
+
+Output, the first two updated after every accepted design:
+
+``<name>_design.json``
+   Variables, coefficients, constraints and control points of the start and the design. ``rans-warp design CASE --start FILE``
+   continues from the design in such a file.
+``<name>_design_history.csv``
+   One row per trial design.
+``<name>_design.cgns``, ``<name>_design_restart.h5``
+   Mesh and converged state. To run the design as a case of its own, set ``[mesh] file`` to the first with ``reorder = "none"``, take
+   ``alpha`` from the JSON file and ``restart`` from the second.
+``<name>_design.vtu``, ``<name>_design_walls.vtp``
+   The flow, with the ``displacement`` of the nodes.
+
+The exit status is 0 if the optimizer converged, 1 if not and 2 for an invalid case or state.
 
 Moving the mesh with a wall
 ---------------------------

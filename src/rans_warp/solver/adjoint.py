@@ -26,15 +26,13 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-import warp as wp
 
 from rans_warp.config.case import FLOW_PARAMETERS, CaseConfig
-from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.pyvista_io import write_boundary, write_volume
 from rans_warp.linalg.krylov import KrylovResult
@@ -47,7 +45,7 @@ from rans_warp.post.forces import (
 from rans_warp.runtime import initialize
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
 from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
-from rans_warp.types import vec6d
+from rans_warp.solver.newton import nodal_vector
 
 __all__ = ["PARAMETERS", "AdjointRun", "AdjointSolution", "adjoint_fields", "flow_partials", "run_adjoint",
            "solve_adjoint", "weak_multipliers"]
@@ -119,16 +117,10 @@ class AdjointRun:
     motion: MeshMotion | None = None
 
 
-def _state(disc, values: np.ndarray):
-    """Nodal values in global numbering as a vector of the discretization."""
-    if isinstance(disc, DistributedDiscretization):
-        return disc.from_global(values)
-    return wp.array(values, dtype=vec6d, device=disc.device)
-
-
 def solve_adjoint(disc, U, coefficients: Sequence[str] = ("CL", "CD", "CM"), reference: ReferenceValues | None = None,
                   settings: LinearizedSettings | None = None,
-                  callback: Callable[[AdjointSolution], None] | None = None) -> dict[str, AdjointSolution]:
+                  callback: Callable[[AdjointSolution], None] | None = None,
+                  guess: Mapping[str, np.ndarray] | None = None) -> dict[str, AdjointSolution]:
     """Adjoint fields of force coefficients at one state.
 
     Parameters
@@ -145,6 +137,8 @@ def solve_adjoint(disc, U, coefficients: Sequence[str] = ("CL", "CD", "CM"), ref
         Controls of the linear solver.
     callback : callable, optional
         Called with every :class:`AdjointSolution` as soon as it is available.
+    guess : mapping of str to numpy.ndarray, optional
+        First guess of :attr:`AdjointSolution.field` per coefficient, e.g. from a nearby design.
 
     Returns
     -------
@@ -159,7 +153,8 @@ def solve_adjoint(disc, U, coefficients: Sequence[str] = ("CL", "CD", "CM"), ref
     out = {}
     for name, c in rhs.items():
         t0 = time.perf_counter()
-        y, res = solver.solve_transpose(_state(disc, c))
+        first = None if guess is None or name not in guess else nodal_vector(disc, guess[name])
+        y, res = solver.solve_transpose(nodal_vector(disc, c), first)
         lam = y.numpy()
         out[name] = AdjointSolution(name, lam, res, -float(np.sum(lam * R)), time.perf_counter() - t0)
         if callback is not None:
@@ -213,7 +208,7 @@ def flow_partials(case: CaseConfig, mesh: UnstructuredMesh, U: np.ndarray, param
                 d = build_distributed_discretization(c, mesh, wall_distance)
             else:
                 d = build_discretization(c, mesh, wall_distance=wall_distance)
-            X = _state(d, U)
+            X = nodal_vector(d, U)
             R.append(d.residual(X).numpy())
             C.append(force_coefficients(d, X, case.reference).as_dict())
         dR[name] = (R[0] - R[1]) / (2.0 * step)

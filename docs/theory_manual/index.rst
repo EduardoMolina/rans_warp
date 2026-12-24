@@ -23,4 +23,5 @@ The formulation follows the stabilized finite-element approach of
    linear_algebra
    adjoint
    mesh_derivatives
+   design
    parallelization
