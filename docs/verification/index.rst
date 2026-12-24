@@ -1488,3 +1488,112 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   and end at relative residuals of 0.1 to 1; three steps were rejected there. The
   time from the free stream is still to be measured, because the first 300 steps
   used the step size that fails on this grid.
+
+.. _sec-results-linearized:
+
+Results: linear solves without the time term (M11)
+--------------------------------------------------
+
+:math:`J x = b` and :math:`J^T y = c` with the exact assembled Jacobian at a converged state, to a
+relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver`), on a CPU.
+
+* **Turbulent flat plate** (5,978 nodes). Krylov vectors, restart 200:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - Factors / matrix
+       - :math:`J x = b`
+       - :math:`J^T y = c`
+     * - ILU(0)
+       - 1
+       - not converged in 800
+       - not converged in 800
+     * - ILU(1)
+       - 1.42
+       - 85
+       - 81
+     * - ILU(2)
+       - 1.84
+       - 67
+       - 61
+     * - ILU(3)
+       - —
+       - 53
+       - 48
+     * - ILU(4)
+       - —
+       - 45
+       - 40
+
+* **ONERA M6 wing, turbulent** (46,417 nodes, ``cases/onera_m6/turb_hexa.toml``). The state was
+  converged to a residual norm of 3.6e-13 (:math:`C_L` 0.271668, :math:`C_D` 0.0182939): 54
+  pseudo-transient steps with the exact matrix and ILU(1), then Newton steps without the time term by
+  the same solver (8.3e-5 to 1.1e-10 in three steps). Right-hand sides: the response to the angle of attack and the
+  pressure lift (``scripts/linear_solve_check.py``):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - Partitions
+       - Restart
+       - Vectors, :math:`J` / :math:`J^T`
+       - Time [s], :math:`J` / :math:`J^T`
+       - Difference of the slopes
+     * - ILU(0)
+       - 1
+       - 200
+       - 674 / 744
+       - 214 / 242
+       - 3.0e-9
+     * - ILU(1)
+       - 1
+       - 200
+       - 366 / 398
+       - 135 / 148
+       - 3.2e-9
+     * - ILU(1)
+       - 1
+       - 500 (none)
+       - 316 / 340
+       - 140 / 162
+       - 1.9e-8
+     * - ILU(2)
+       - 1
+       - 200
+       - 263 / 294
+       - 126 / 150
+       - 6.1e-9
+     * - ILU(1), overlap 1
+       - 4
+       - 200
+       - 821 / 895
+       - 408 / 457
+       - 3.2e-9
+     * - ILU(1), overlap 1
+       - 4
+       - 500
+       - 688 / 770
+       - 469 / 522
+       - 1.5e-8
+     * - ILU(1), overlap 2
+       - 4
+       - 200
+       - 679 / 725
+       - 393 / 392
+       - 1.5e-8
+
+  Up to three such runs shared the machine, so the times are indicative.
+
+  All solves give a pressure lift slope of 0.0925181 per degree. Converged runs at
+  :math:`\alpha \pm 0.002` degrees give the same number to 4.5e-7 (central difference, fixed force
+  directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure
+  switch of the shock capturing is not smooth, so finite differences need small steps here.
+
+  The converged state is harder than an intermediate one: at step 26 of the same run ILU(1) needed
+  91 / 88 vectors. Four partitions take 2.2 times the vectors of one. A larger
+  Krylov space or a second level of overlap recovers part of that.
+
+DPW-8 W1 and GPUs are still to be measured.

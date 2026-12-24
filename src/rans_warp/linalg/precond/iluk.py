@@ -14,7 +14,7 @@ The factors take more memory and time, and the wider pattern has more levels
 with fewer rows each, but the preconditioner no longer relies on the
 pseudo-time term. That matters for the linear solves without that term (adjoint,
 linearized frequency domain; :mod:`rans_warp.solver.linearized`), where ILU(0)
-stalls.
+needs about twice the iterations or does not converge.
 """
 
 from __future__ import annotations

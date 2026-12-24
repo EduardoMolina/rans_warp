@@ -9,7 +9,7 @@ domain need
 
 at a converged state, with the *exact* Jacobian: an approximate one would give
 wrong sensitivities, not just a slower iteration. There is no pseudo-time term to help
-the linear solver ("infinite CFL"), which is where ILU(0) stalls on RANS grids;
+the linear solver ("infinite CFL"), where ILU(0) is slow or stalls on RANS grids;
 the default preconditioner is ILU(k) with one level of fill
 (:mod:`rans_warp.linalg.precond.iluk`).
 

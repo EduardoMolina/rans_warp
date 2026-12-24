@@ -87,8 +87,10 @@ repository root; this page tracks status.
      - Transposed products with every coefficient differentiated, exact
        assembled Jacobian, force derivatives, transposed preconditioners and
        halo exchange; linear solves without the time term
-     - In progress: transposed products (one device) and assembled Jacobian
-       done (:mod:`rans_warp.discretization.linearization`)
+     - In progress: transposed products (one device), assembled Jacobian
+       (:mod:`rans_warp.discretization.linearization`) and solves with
+       :math:`J` and :math:`J^T` (:mod:`rans_warp.solver.linearized`) done,
+       the solves checked on ONERA M6; W1 and force derivatives to do
    * - M12
      - Steady adjoint
      - Euler and RANS-SA adjoint for lift, drag and moment
@@ -119,9 +121,12 @@ Known risks
 -----------
 
 * **Linear solves without the time term** (M11): the adjoint and the LFD
-  systems have no pseudo-time term and need a tight tolerance. On W1 Level 2,
-  Jacobian-free solves already reach the 100-vector limit unconverged above
-  CFL 2000. ILU(k) or Krylov recycling may be needed before M12.
+  systems have no pseudo-time term and need a tight tolerance. With ILU(1) they
+  reach 1e-8 on the turbulent ONERA M6 wing in 366 (:math:`J`) and 398
+  (:math:`J^T`) vectors on one partition, but in 821 and 895 on four
+  (:ref:`sec-results-linearized`). W1 is not tested: on Level 2, Jacobian-free solves
+  already reach the 100-vector limit unconverged above CFL 2000. If the counts
+  grow with the grid or the partitions: a coarse level or Krylov recycling before M12.
 
 * **Memory on the largest grids**: a 6x6 double block is 288 bytes and rows
   hold about 15 (tetrahedra) to 27 (hexahedra) blocks, so the Jacobian and
