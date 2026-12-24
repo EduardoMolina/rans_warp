@@ -2018,6 +2018,9 @@ The optimization converges after 24 flow and 40 adjoint solutions, 21 minutes on
    :alt: Pressure coefficient and section of the NACA 0012 before and after the optimization; the strong shock at 62 % of the
          upper side disappears and the lift moves to the rear.
 
+IPOPT, stopped after 18 designs before it had converged, was in the same region: 26.9 counts at :math:`C_L = 0.3290` and 27.3 counts at 0.3284. The valley
+is flat along some combinations of the variables, and both optimizers slow down there.
+
 Drag falls by 88 %. The strong shock on the upper side is gone, and the lift has moved to the rear, which triples the pitching moment, as
 nothing constrains it here. Part of the remaining 27 counts is discretization error of this grid.
 Produced by ``rans-warp design cases/naca0012/case.toml`` and

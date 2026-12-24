@@ -63,7 +63,7 @@ Flow of a new design
 The flow of the last accepted design starts that of the next one, with Newton's method and the exact Jacobian
 (:mod:`rans_warp.solver.newton`). A transonic flow limits the change of shape it can take: if a shock has to
 move by more than its thickness, the line search cuts the steps short. The change is then split into intermediate designs, each from a
-linearly extrapolated state. After 15 Newton steps, or if the exact Jacobian is not available, pseudo-time stepping takes over. A design
+linearly extrapolated state. If 15 Newton steps cover less than half of the change, or if the exact Jacobian is not available, pseudo-time stepping takes over. A design
 without a converged flow, or with inverted cells, is reported to the optimizer as failed.
 
 Optimizer
