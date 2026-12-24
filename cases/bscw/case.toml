@@ -1,0 +1,93 @@
+# Benchmark Supercritical Wing, case 2 of the second Aeroelastic Prediction Workshop: flutter at M 0.74, alpha 0 deg.
+# Data: J. Heeg et al., overview of the workshop (AIAA SciTech 2015), tables 4 and 5, test point 480:
+# R-12, V 375.7 ft/s, density 0.002392 slug/ft3, q 168.8 lbf/ft2 (1.172 psi), Re 4.45e6 on the chord; flutter at 4.30 Hz, k 0.048.
+# Differences: this code has air, gamma 1.4 and Sutherland's law of air, against gamma 1.136 of R-12. The Mach number, the
+# Reynolds number, the velocity and the density are those of the test. The flutter solution is about the undeformed wing.
+# Grid: python scripts/download_bscw.py (coarse mixed-element grid of the workshop, inches; 3.0 million nodes: for GPUs)
+# Run:  rans-warp --device cuda:0 run cases/bscw/case.toml, then the same with gaf and flutter instead of run.
+# Status (2026-12-24): files checked on a CPU (grid, boundaries, structure); the flow has not been run.
+
+[mesh]
+file = "bscw_coarse_mixed_nc.cgns"
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.74
+alpha = 0.0
+reynolds = 278125.0                    # 4.45e6 per 16 in
+reference_temperature = 304.96         # 89.25 F
+sutherland_temperature = 110.4
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true                             # the source of SA without it has a kink at zero
+
+[boundaries]
+"Wall TRI   1" = "no_slip_adiabatic"   # tip
+"Wall TRI   2" = "no_slip_adiabatic"
+"Wall TRI   3" = "no_slip_adiabatic"   # trailing edge
+"Farfield TRI   4" = "farfield"
+"Farfield TRI   5" = "farfield"
+"Symmetry TRI   6" = "slip_wall"
+"Symmetry QUAD   6" = "slip_wall"
+"Farfield TRI   7" = "farfield"
+"Farfield TRI   8" = "farfield"
+"Farfield TRI   9" = "farfield"
+"Wall TRI  10" = "no_slip_adiabatic"
+"Wall TRI  11" = "no_slip_adiabatic"
+"Wall TRI  12" = "no_slip_adiabatic"
+"Wall TRI  13" = "no_slip_adiabatic"
+"Wall TRI  14" = "no_slip_adiabatic"
+
+[reference]
+area = 512.0                           # 16 x 32 in
+length = 16.0
+moment_center = [8.0, 0.0, 0.0]
+
+[discretization]                       # as cases/DPW8-W1/case.toml
+variables = "primitive"
+shock_capturing = true
+sc_method = "pressure"
+sc_pressure_kappa = 0.5
+sc_pressure_ramp = [0.05, 0.2]
+viscous_strong_residual = false
+
+[solver]
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+omega_min = 0.1
+max_change = 0.2
+linear_tol = 1e-3
+linear_restart = 100
+linear_maxiter = 100
+preconditioner = "ilu0"
+cfl_cap = 1000.0
+jfnk_below = 1e-3
+jfnk_epsilon = 1.5e-6
+max_iterations = 300
+rel_tol = 1e-8
+turbulence_scale = 1000.0
+
+[lfd]
+linear_tol = 1e-5
+
+[aeroelastic]
+structure = "structure.json"
+grid_unit = 1.0                        # inch
+reduced_frequencies = [0.0, 0.03, 0.045, 0.06, 0.09]
+
+[flutter]                              # the velocity of the test point; the density grows with the dynamic pressure
+velocity = 4508.4                      # in/s
+dynamic_pressures = [0.3, 2.5]         # psi: 43 to 360 lbf/ft2
+points = 45
+
+[output]
+directory = "output"
+name = "bscw"
+force_interval = 1
+restart_interval = 10

@@ -1,0 +1,58 @@
+# AGARD wing 445.6, weakened model 3 in air at M = 0.901: inviscid flow, generalized forces, flutter.
+# Grid and all experimental Mach numbers:  python scripts/agard_445_6.py
+# By hand, after `python scripts/agard_445_6.py --grid-only`:
+#   rans-warp run cases/agard445/case.toml; rans-warp gaf cases/agard445/case.toml; rans-warp flutter cases/agard445/case.toml
+
+[mesh]
+file = "agard445.su2"                    # in root chords, 21.96 in
+reorder = "rcm"                          # for the ILU factorizations
+
+[flow]
+equations = "euler"
+mach = 0.901
+alpha = 0.0
+
+[boundaries]
+wing = "slip_wall"
+symmetry = "slip_wall"
+farfield = "farfield"
+
+[reference]
+area = 1.133880
+length = 1.0
+moment_center = [0.0, 0.0, 0.0]
+markers = ["wing"]
+
+[discretization]
+shock_capturing = true
+sc_method = "pressure"                   # zero in smooth flow; the residual-based method has kinks that stall Newton's method here
+
+[solver]
+cfl_initial = 5.0
+cfl_growth_min = 1.2
+max_iterations = 100
+rel_tol = 1e-8
+linear_tol = 1e-3
+linear_restart = 100
+linear_maxiter = 200
+preconditioner = "iluk"
+jfnk = false
+
+[lfd]
+linear_tol = 1e-6
+ilu_fill = 2                             # the grid has thin cells along the edges of the wing
+
+[aeroelastic]
+structure = "structure.json"             # inch, pound-force, second
+grid_unit = 21.96
+transfer = "plate"
+reduced_frequencies = [0.0, 0.05, 0.1, 0.15, 0.2]
+
+[flutter]
+density = 9.2908e-9                      # lbf s2/in4 (mass ratio 143.92)
+dynamic_pressures = [0.02, 1.5]          # psi
+points = 75
+
+[output]
+directory = "output"
+name = "agard445"
