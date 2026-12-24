@@ -64,6 +64,11 @@ yet; the milestone that adds them is given in brackets.
      solver/frequency.py   (J + sM) x = b with complex s, real preconditioner
      solver/lfd.py         rans-warp lfd: response to harmonic mesh motion
      solver/bdf2.py        BDF2 on a moving mesh, the reference of the LFD solver
+     aeroelastic/structure.py  structural modes, matrices and their file format
+     aeroelastic/transfer.py   splines from structural points to the wall, forces back
+     aeroelastic/gaf.py        rans-warp gaf and flutter: generalized aerodynamic forces, output files
+     aeroelastic/flutter.py    p-k flutter and divergence solver (NumPy only)
+     mesh/wing.py          hexahedral grids around trapezoidal wings
      solver/shape.py       shape gradients from adjoints, marker groups of the mesh motion
      solver/newton.py      Newton's method without the time term from a nearby state
      design/ffd.py         free-form deformation box, design variables

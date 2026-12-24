@@ -193,3 +193,10 @@ phase of the loads with a BDF2 integration of the same small motion (:ref:`sec-b
 .. code-block:: bash
 
    python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --periods 3 --steps 24
+
+``scripts/agard_445_6.py`` is the exit gate of M16: grid, steady flow, generalized forces and flutter point of the AGARD wing 445.6 at the
+Mach numbers of the experiment (:ref:`sec-results-aeroelastic`). Finished parts are used again.
+
+.. code-block:: bash
+
+   python scripts/agard_445_6.py --mach 0.678,0.901 --around 80 --layers 24 --span 16 --beyond 10

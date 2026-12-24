@@ -938,6 +938,7 @@ Verification (is the code solving the equations right?)
   advection-diffusion (M2), Euler (M3), Navier-Stokes (M5) and SA-neg (M6).
 * Compressible Couette flow, an exact solution with walls (M5).
 * Uniform flow on moving meshes, change of observer and the linearized frequency domain against BDF2 (M15).
+* Flutter of a typical section with analytical aerodynamics, generalized forces against converged flows on displaced meshes (M16).
 * Jacobians against finite differences (every milestone).
 * Partitioned against serial results (M7).
 
@@ -949,6 +950,7 @@ Validation (are we solving the right equations?)
 * Laminar flat plate (Blasius) (M5).
 * NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate (M6,
   done), bump-in-channel, NACA 0012 (M6).
+* Flutter boundary of the AGARD wing 445.6 (M16, inviscid); Benchmark Supercritical Wing (to do on a GPU).
 * DPW-8 CRM wing-body and HLPW-6 CRM-HL against workshop results (M10).
 
 Results: partitioned solver (M7)
@@ -2287,3 +2289,57 @@ the difference of the 12 % profile. Compressibility, which the theory leaves out
      - 241
      - 159
      - 135
+
+.. _sec-results-aeroelastic:
+
+Results: aeroelasticity (M16)
+-----------------------------
+
+**Parts with known solutions** (``tests/aeroelastic``):
+
+* Typical section with the aerodynamics of :cite:t:`theodorsen1935` (R. T. Jones' approximation of the lag function), three ratios of the natural
+  frequencies: flutter speed, frequency and density agree with a separate V-g solution to 4e-5 or better, for fixed density and for fixed velocity.
+* Forces that do not depend on the frequency: every root equals that of the polynomial eigenvalue problem to 1e-9. Divergence is found at its exact dynamic pressure.
+* Splines: virtual work, total force and total moment are conserved to round-off, and rigid motions are reproduced, for tilted planes too.
+* Generalized forces: plunge and pitch rows equal the lift, drag and moment of ``rans-warp lfd`` for Euler, laminar and RANS flow at :math:`s=0` and
+  :math:`0.7i`. At :math:`k=0` the matrix equals differences of converged flows on displaced meshes to 2e-6.
+* The same result from rigid motions and from motions at points, in different units, and on two partitions.
+
+**AGARD wing 445.6** (``scripts/agard_445_6.py``, ``cases/agard445``). Weakened model 3 in air :cite:p:`yates1987`: swept, tapered, 4 % thick, zero incidence,
+five measured or calculated modes, inviscid flow. The density is that of each test point. Speed index
+:math:`V/(b_s\omega_\alpha\sqrt\mu)` and flutter frequency over that of the first torsion mode:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`M`
+     - Speed index, test
+     - Computed
+     - Difference
+   * - 0.499
+     - 0.4459
+     - 0.4420
+     - −0.9 %
+   * - 0.678
+     - 0.4174
+     - 0.4225
+     - +1.2 %
+   * - 0.901
+     - 0.3700
+     - 0.3458
+     - −6.5 %
+   * - 0.954
+     - 0.3059
+     - 0.2966
+     - −3.0 %
+   * - 0.960
+     - 0.3076
+     - 0.2886
+     - −6.2 %
+
+These values are preliminary, on a coarse grid of 14,872 nodes. The point at :math:`M = 0.499` lies slightly above the computed reduced frequencies, and the
+steady flows at 0.901 and 0.960 were converged by three orders only. Runs that remove both limits, the other Mach numbers and a finer grid are in progress.
+
+**Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
+settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
+gave 168.8 lbf/ft² and 4.30 Hz. The test gas was R-12 with :math:`\gamma = 1.136`; the code has :math:`\gamma = 1.4`.

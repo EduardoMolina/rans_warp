@@ -6,7 +6,7 @@ Running a case
    Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
    (M6) cases run with ``rans-warp run``, their adjoint gradients with
    ``rans-warp adjoint`` (M12), shape optimization with ``rans-warp design`` (M14) and the response to small oscillations with
-   ``rans-warp lfd`` (M15). Inputs for time-accurate runs and the SA
+   ``rans-warp lfd`` (M15), and flutter with ``rans-warp gaf`` and ``rans-warp flutter`` (M16). Inputs for time-accurate runs and the SA
    options (QCR2000, rotation and compressibility corrections) come in later
    milestones; unknown keys in a case file are reported as errors, so a case
    written for a later version fails clearly instead of being half-understood.
@@ -533,8 +533,53 @@ previous one. The exit status is 0 if all linear solves converged, 1 if not and 
 ``<name>_lfd_walls.vtp``
    The complex pressure coefficient at the walls, ``cp_<mode>_<number of the frequency>_re`` and ``_im``, per unit amplitude and at the moving nodes.
 
-For other motions, such as structural modes, use :class:`~rans_warp.solver.lfd.HarmonicFlow` with a
+For the modes of a structure see the next section. For other motions use :class:`~rans_warp.solver.lfd.HarmonicFlow` with a
 :class:`~rans_warp.solver.lfd.Mode` from any displacement of the nodes.
+
+Flutter
+-------
+
+.. code-block:: bash
+
+   rans-warp run cases/agard445/case.toml       # steady flow
+   rans-warp gaf cases/agard445/case.toml       # generalized aerodynamic forces of the structural modes
+   rans-warp flutter cases/agard445/case.toml   # p-k solution, seconds on a CPU
+
+The method is described in :doc:`../theory_manual/aeroelasticity`. The structure is a JSON file with the motions and their masses and frequencies; the
+format is in :mod:`rans_warp.aeroelastic.structure`, and ``cases/agard445/structure.json`` (mode shapes at points) and
+``cases/bscw/structure.json`` (rigid wing on springs) are examples. The case file gets two sections:
+
+.. code-block:: toml
+
+   [aeroelastic]
+   structure = "structure.json"             # inch, pound-force, second: any consistent units
+   grid_unit = 21.96                        # length units of the structure per grid unit
+   origin = [0.0, 0.0, 0.0]                 # grid coordinates of the origin of the structure
+   transfer = "plate"                       # points in one plane; "volume": points that are not
+   reduced_frequencies = [0.0, 0.05, 0.1, 0.15, 0.2]   # k = omega c / (2 V), c = [reference] length
+
+   [flutter]
+   density = 9.2908e-9                      # held fixed; or velocity = ...
+   dynamic_pressures = [0.02, 1.5]          # range of the sweep
+   points = 75                              # values in the output
+
+The axes of the structure and the grid are parallel, and the walls that move are the markers of ``[reference]``. The structure must belong to these
+walls: half of an airplane with a symmetry plane, or a section of the width of a quasi-2-D mesh. The linear solver takes its options from ``[lfd]``.
+
+The reduced frequencies should enclose that of the flutter point, with a spacing that resolves the change of the forces; a warning says if they do not.
+``gaf`` takes one linear solve per motion and frequency. ``flutter`` can be repeated with other
+masses, frequencies, densities or a subset of the frequencies without a new flow solution. The exit status of ``gaf`` is 0 if all linear solves
+converged and 1 if not; both commands return 2 for an invalid input. Output:
+
+``<name>_modes.vtp``
+   The motions of the walls. **Look at them first**: a wrong ``grid_unit`` or ``origin`` shows here.
+``<name>_gaf.json``
+   The matrices :math:`Q_{ij}(k)` per unit dynamic pressure, in the units of the structure, and the forces of the steady flow. Written after every frequency.
+``<name>_flutter.csv``
+   Frequency (cycles per unit time) and damping :math:`g=2\operatorname{Re}p/\operatorname{Im}p` of every root over the dynamic pressure, positive
+   when unstable.
+``<name>_flutter.json``
+   Flutter and divergence points with their shapes, and warnings.
 
 Optimizing a shape
 ------------------

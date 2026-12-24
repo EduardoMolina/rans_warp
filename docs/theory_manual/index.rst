@@ -25,4 +25,5 @@ The formulation follows the stabilized finite-element approach of
    mesh_derivatives
    design
    lfd
+   aeroelasticity
    parallelization

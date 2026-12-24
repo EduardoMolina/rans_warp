@@ -119,7 +119,8 @@ repository root; this page tracks status.
    * - M16
      - Aeroelasticity
      - Modal mapping, generalized aerodynamic forces, p-k flutter
-     - Planned
+     - In progress: ``rans-warp gaf`` and ``rans-warp flutter`` (:doc:`../theory_manual/aeroelasticity`) done on the CPU; AGARD 445.6
+       running (:ref:`sec-results-aeroelastic`); Benchmark Supercritical Wing on a GPU to do
 
 M11 to M16 were added on 2026-12-23, when the adjoint and the linearized
 frequency domain took priority over production URANS. ``ROADMAP.md`` lists

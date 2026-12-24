@@ -5,7 +5,8 @@
 # Reynolds number, the velocity and the density are those of the test. The flutter solution is about the undeformed wing.
 # Grid: python scripts/download_bscw.py (coarse mixed-element grid of the workshop, inches; 3.0 million nodes: for GPUs)
 # Run:  rans-warp --device cuda:0 run cases/bscw/case.toml, then the same with gaf and flutter instead of run.
-# Status (2026-12-24): files checked on a CPU (grid, boundaries, structure); the flow has not been run.
+# Status (2026-12-24): files checked on a CPU (grid, boundaries, structure); the flow has not been run. With strip theory instead of
+# the flow solver, this structure and [flutter] give 154 lbf/ft2 (incompressible) and 206 (aspect ratio 4, Prandtl-Glauert), both 4.17 Hz.
 
 [mesh]
 file = "bscw_coarse_mixed_nc.cgns"
