@@ -129,7 +129,7 @@ is applied: the negative branch handles undershoots.
 where :math:`\tilde\nu` changes sign at a cell center. A solution can then fall into the step: the
 residual stalls at its height, and Newton's method alternates between the two sides. On ONERA M6 without
 :math:`f_{t2}` this happened in one cell at 4e-6 of the initial residual, for one of the shapes in
-:ref:`sec-results-adjoint`. Use the default ``ft2 = true`` for gradients and design.
+:ref:`sec-results-shape`. Use the default ``ft2 = true`` for gradients and design.
 
 Rotation/curvature correction (SA-RC)
 -------------------------------------

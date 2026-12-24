@@ -1823,3 +1823,94 @@ step is halved.
   transonic case.
 
 DPW-8 W1 and GPUs are still to be measured.
+
+.. _sec-results-shape:
+
+Results: mesh derivatives, shape gradients and mesh motion (M13)
+----------------------------------------------------------------
+
+* **Derivatives of the residual in the node positions** (``tests/discretization/test_mesh_derivatives.py``, a 33-node mixed mesh
+  with random displacements, one equation at a time). Reference: differences of discretizations built again on moved meshes,
+  with a new search of the closest wall points. For 13 combinations of equations, stabilization, shock capturing and
+  turbulence options the transposed product agrees to 1e-8 and the forward product to 1e-7, which is the error of the
+  reference (it falls with the first power of the step, as the wall bends). The two products agree with each other to
+  3e-12. Holding only the wall distance, only the cell widths or only the open-boundary gradients fixed changes
+  the result by 130 %, 0.7 % and 9 %.
+* **Shape gradients on small cases** (``tests/solver/test_adjoint.py``): a bulge of the wall for the Euler bump, the laminar and
+  the turbulent plate, and twist for the laminar one, against converged runs on moved meshes. Largest relative difference at
+  the smaller step 2.3e-5, 1.7e-5 and 3.2e-6; the Taylor remainder falls by 4 when the step is halved.
+* **ONERA M6 wing, turbulent** (46,417 nodes, 1,453 on the wing). Twist: linear along the span. Bump: a Gaussian
+  bulge on the upper side with a radius of half a chord. The mesh follows the wall, the wall distance is computed again, and
+  all states are converged below 1e-10 of the initial residual:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Step :math:`h`
+       - Adjoint
+       - Converged runs, :math:`h/2`
+       - Relative difference, :math:`h` / :math:`h/2`
+       - Ratio of the remainders
+     * - :math:`C_L` / twist (degrees)
+       - 0.002
+       - 0.0379672256
+       - 0.0379672124
+       - 8.6e-07 / 3.5e-07
+       - 4.30
+     * - :math:`C_D` / twist (degrees)
+       - 0.002
+       - 0.00355873053
+       - 0.00355872954
+       - 6.8e-07 / 2.8e-07
+       - 4.01
+     * - :math:`C_M` / twist (degrees)
+       - 0.002
+       - −0.0166640079
+       - −0.0166639977
+       - 1.5e-06 / 6.1e-07
+       - 4.04
+     * - :math:`C_L` / bump (chords)
+       - 4e-6
+       - 2.924166
+       - 2.92416591
+       - 1.2e-07 / 3.1e-08
+       - 4.01
+     * - :math:`C_D` / bump (chords)
+       - 4e-6
+       - 0.306026647
+       - 0.30602664
+       - 8.6e-08 / 2.3e-08
+       - 3.99
+     * - :math:`C_M` / bump (chords)
+       - 4e-6
+       - −2.28716099
+       - −2.28716092
+       - 1.1e-07 / 2.9e-08
+       - 4.01
+
+  All twist and bump gradients of the three coefficients take one sweep each, 30 s in total. A first run with bumps of
+  :math:`\pm 10^{-5}` chords had one shape whose residual stalled at 4e-6 of the initial one, on the
+  :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>`; the smaller steps of the table do not meet it.
+* **Mesh motion on the ONERA M6 grid** (first cells 8e-6 high): no inverted cells in any case, and the distance of the
+  first nodes from the wall changes by
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Motion of the wing
+       - Smallest / largest ratio
+     * - twist 5 degrees at the tip
+       - 0.998 / 1.006
+     * - twist 15 degrees at the tip
+       - 0.991 / 1.042
+     * - bending, tip up by 10 % of the span
+       - 0.994 / 1.019
+     * - bending, tip up by 25 % of the span
+       - 0.995 / 1.111
+     * - thickness +30 %
+       - 0.995 / 1.074
+
+  One motion takes 0.8 s and its transpose 1.9 s on one CPU core.
+
+DPW-8 W1 and GPUs are still to be measured.
