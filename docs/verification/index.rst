@@ -1767,3 +1767,59 @@ step is halved.
   sideslip angle, three partitions against one device, the adjoint with the reconstructed viscous flux, the
   estimate :math:`-\lambda^T R` against the actual change of the coefficients (0.5 %), and the
   wall values of the fields.
+
+* **ONERA M6 wing, turbulent** (46,417 nodes, ``cases/onera_m6/turb_hexa.toml``), the exit gate of M12. All
+  states were converged below 1e-10 of the initial residual with Newton steps:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Step :math:`h`
+       - Adjoint
+       - Converged runs, :math:`h/2`
+       - Relative difference, :math:`h` / :math:`h/2`
+       - Ratio of the remainders
+     * - :math:`C_L` / :math:`\alpha` (degrees)
+       - 0.002
+       - 0.0923427426
+       - 0.0923427551
+       - 4.5e-07 / 1.4e-07
+       - 4.15
+     * - :math:`C_D` / :math:`\alpha` (degrees)
+       - 0.002
+       - 0.00768559691
+       - 0.00768559797
+       - 5.0e-07 / 1.4e-07
+       - 4.01
+     * - :math:`C_M` / :math:`\alpha` (degrees)
+       - 0.002
+       - −0.0326855327
+       - −0.0326855417
+       - 9.3e-07 / 2.8e-07
+       - 4.05
+     * - :math:`C_L` / :math:`M_\infty`
+       - 1e-4
+       - 0.710020951
+       - 0.710017712
+       - 1.5e-05 / 4.6e-06
+       - 4.00
+     * - :math:`C_D` / :math:`M_\infty`
+       - 1e-4
+       - 0.154985173
+       - 0.154984682
+       - 9.5e-06 / 3.2e-06
+       - 4.00
+     * - :math:`C_M` / :math:`M_\infty`
+       - 1e-4
+       - −0.564106116
+       - −0.564102917
+       - 1.7e-05 / 5.7e-06
+       - 4.00
+
+  The adjoints of lift, drag and moment took 402, 381 and 424 Krylov vectors to 1e-8 (ILU(1), one partition,
+  about 3 minutes each on one CPU core). With :math:`\pm 0.02` degrees the finite differences are off by 5e-4
+  to 1e-3 (:ref:`sec-results-linearized`): the range in which the coefficients are smooth is small on this
+  transonic case.
+
+DPW-8 W1 and GPUs are still to be measured.
