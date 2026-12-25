@@ -84,6 +84,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, default=CASE / "output")
     ap.add_argument("--device")
     ap.add_argument("--grid-only", action="store_true", help="write the grid of cases/agard445/case.toml and stop")
+    ap.add_argument("--rel-tol", type=float, help="residual of the steady flows relative to the initial one (default: that of the case). "
+                    "On the default grid Newton's method stalls near 1e-5 at Mach 0.499 and 1.072")
     ap.add_argument("--fresh", action="store_true", help="repeat finished parts")
     ap.add_argument("--verbose", action="store_true", help="print every linear solve")
     ap.add_argument("--tolerance", type=float, help="fail if a subsonic speed index is off by more than this fraction")
@@ -95,6 +97,8 @@ def main(argv=None) -> int:
         write_mesh(case.mesh.file, mesh)
         print(f"{case.mesh.file}: {mesh.n_nodes} nodes")
         return 0
+    if args.rel_tol is not None:
+        case = replace(case, solver=replace(case.solver, rel_tol=args.rel_tol))
     args.out.mkdir(parents=True, exist_ok=True)
     name = f"grid_{args.around}x{args.layers}x{args.span}+{args.beyond}"
     grid = args.out / f"{name}.su2"
