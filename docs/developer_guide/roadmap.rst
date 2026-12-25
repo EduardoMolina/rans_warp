@@ -121,7 +121,8 @@ repository root; this page tracks status.
      - Modal mapping, generalized aerodynamic forces, p-k flutter
      - Done on the CPU: ``rans-warp gaf`` and ``rans-warp flutter`` (:doc:`../theory_manual/aeroelasticity`). AGARD 445.6, inviscid: within
        7.2 % of the test up to Mach 0.901, 12 % to 17 % too low at 0.954 to 0.960 on the finer grid and not grid-converged there, first bending 45 % to 80 % too high
-       at Mach 1.072 and 1.141 (:ref:`sec-results-aeroelastic`). Finer grids, viscous runs and the Benchmark Supercritical Wing on a GPU to do
+       at Mach 1.072 and 1.141 (:ref:`sec-results-aeroelastic`). RANS on coarse grids: first bending
+       flutters first at Mach 0.960, 1.072 and 1.141, as in the test. Finer grids, RANS on the default grid and the Benchmark Supercritical Wing on a GPU to do
 
 M11 to M16 were added on 2026-12-23, when the adjoint and the linearized
 frequency domain took priority over production URANS. ``ROADMAP.md`` lists

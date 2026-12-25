@@ -950,7 +950,7 @@ Validation (are we solving the right equations?)
 * Laminar flat plate (Blasius) (M5).
 * NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate (M6,
   done), bump-in-channel, NACA 0012 (M6).
-* Flutter boundary of the AGARD wing 445.6 (M16, inviscid); Benchmark Supercritical Wing (to do on a GPU).
+* Flutter boundary of the AGARD wing 445.6 (M16, inviscid; RANS on coarse grids only); Benchmark Supercritical Wing (to do on a GPU).
 * DPW-8 CRM wing-body and HLPW-6 CRM-HL against workshop results (M10).
 
 Results: partitioned solver (M7)
@@ -2379,8 +2379,42 @@ agree with the test:
   the frequency. At :math:`M = 1.072` structural damping of 0.5 % of the critical one moves this point above first bending on the coarse grid, 0.2 % on the default one;
   at 1.141 it takes between 1 and 2 % on the coarse grid, between 0.5 and 1 % on the default one.
 
-:cite:t:`silva2014` also report an unstable third mode (second bending) in Euler solutions at supersonic speed, which viscous flow stabilizes. Viscous
-runs of this case have not been made. On the coarse grid below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
+:cite:t:`silva2014` also report an unstable third mode (second bending) in Euler solutions at supersonic speed, which viscous flow stabilizes. The RANS
+trials below agree with that.
+
+RANS trials (``--viscous``, SA-neg, fully turbulent, ``case_rans.toml``) on two grids with a boundary layer that are much coarser than the default one of 703,405 nodes, which
+has not been run: 8,262 nodes with a wall spacing of 1e-3 chords, and 42,687 nodes with 1e-4 chords (default: 2.5e-5). Speed index:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`M`
+     - Test
+     - 8,262 nodes
+     - 42,687 nodes
+   * - 0.960
+     - 0.3076
+     - 0.3501 (+13.8 %)
+     - 0.3264 (+6.1 %)
+   * - 1.072
+     - 0.3201
+     - 0.3472 (+8.5 %)
+     - 0.3393 (+6.0 %)
+   * - 1.141
+     - 0.4031
+     - 0.4286 (+6.3 %)
+     - 0.5196 (+28.9 %)
+
+First bending is the only mode that flutters in these trials, without structural damping: second bending keeps its damping, unlike in the inviscid flows. The speed
+indices are not grid-converged (at :math:`M = 1.141` the finer grid moves away from the test), so they say nothing yet about accuracy. The trials set
+three choices of the case file:
+
+* ILU(1). With ILU(0) at :math:`M = 0.96` on 42,687 nodes, the linear solves stopped at relative residuals of 0.1 to 0.9 after 100 Krylov vectors, and most matrix-free solves failed.
+* Matrix-free products from the first step. With the assembled Jacobian at the start, the flow at :math:`M = 1.072` on 8,262 nodes took 207 steps, mostly with partial updates, instead of 37.
+* A steady residual of 1e-6 of the initial one. With 1e-8 the speed index on 8,262 nodes changes by less than 1e-9, and on 42,687 nodes at :math:`M = 1.072` the matrix-free solves
+  began to fail below 1e-5.
+
+In inviscid flow on the coarse grid below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
 measured frequencies by at most 0.4 %, and two or four modes instead of five change it by at most 1.7 %.
 
 Two errors were found on the way. The supersonic steady flows stalled with SER and the assembled Jacobian (a cycle of growing

@@ -4,6 +4,7 @@
 # By hand, after `python scripts/agard_445_6.py --viscous --grid-only`: rans-warp run, gaf and flutter with this file.
 # Reynolds number and temperature follow from the velocity, dynamic pressure and Mach number of the test (experiment.json):
 # speed of sound V / M, density 2 q / V^2, Sutherland's law. The script sets them for every Mach number.
+# Tried on the CPU with 8,262 and 42,687 nodes (docs/verification, AGARD wing 445.6); the default grid has not been run.
 # Fully turbulent: transition is not modelled, although part of the boundary layer may have been laminar at this Reynolds number.
 
 [mesh]
@@ -60,7 +61,7 @@ jfnk_below = 1.0                         # exact products from the start: with t
 jfnk_epsilon = 1.5e-6
 jfnk_norm = "scaled"
 max_iterations = 300
-rel_tol = 1e-8
+rel_tol = 1e-6                           # 1e-8 changes the flutter speed index by less than 1e-9 and nears the round-off of the products
 turbulence_scale = 1000.0
 
 [lfd]
