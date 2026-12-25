@@ -695,15 +695,15 @@ def _add_pseudo_time(bk, dts, cfl: float, mask, Tm, x, out, irs=None) -> None:
         bk.launch(_pseudo_time_mv_masked_kernel, [bk.volumes, dts, wp.float64(1.0 / cfl), mask, x], [out])
 
 
-def _add_pseudo_time_matrix(bk, diag, dts, cfl: float, mask, Tm, A) -> None:
-    """:math:`A \\mathrel{+}= V/(\\sigma\\Delta t)\\,M` on the diagonal blocks (masked)."""
+def _add_pseudo_time_matrix(bk, diag, dts, cfl: float, mask, Tm, A, n=None) -> None:
+    """:math:`A \\mathrel{+}= V/(\\sigma\\Delta t)\\,M` on the diagonal blocks (masked) of the first ``n`` rows (all)."""
     vals, vol, ic = bk.values(A), bk.volumes, wp.float64(1.0 / cfl)
     if Tm is not None:
-        bk.launch(_add_pseudo_time_matrix_kernel, [diag, vol, dts, ic, mask, Tm], [vals])
+        bk.launch(_add_pseudo_time_matrix_kernel, [diag, vol, dts, ic, mask, Tm], [vals], dim=n)
     elif mask is None:
-        bk.launch(_add_pseudo_time_kernel, [diag, vol, dts, ic], [vals])
+        bk.launch(_add_pseudo_time_kernel, [diag, vol, dts, ic], [vals], dim=n)
     else:  # no pseudo-time term in equations replaced by strong boundary conditions
-        bk.launch(_add_pseudo_time_masked_kernel, [diag, vol, dts, ic, mask], [vals])
+        bk.launch(_add_pseudo_time_masked_kernel, [diag, vol, dts, ic, mask], [vals], dim=n)
 
 
 class _Scaling:
@@ -895,7 +895,6 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
     Rs = bk.empty_like(U) if unsteady else None  # pseudo-transient residual of a trial step
     diag = bk.diagonal_blocks()
     A = bk.make_matrix()
-    P = bk.make_matrix() if math.isfinite(st.cfl_cap) else None  # dual-CFL matrix
     mask = getattr(disc, "pseudo_time_mask", None)
     vs = _variable_set(disc)
     if vs and mask is None:
@@ -926,10 +925,10 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         dts = disc.nodal_time_scale(coeffs)
         Tm = disc.time_matrix(U) if vs else None
         disc.jacobian(U, coeffs, out=A)
-        dual = P is not None and cfl > st.cfl_cap
-        if dual:
-            bk.copy_values(P, A)
-            _add_pseudo_time_matrix(bk, diag, dts, st.cfl_cap, mask, Tm, P)
+        # dual-CFL matrix: the Jacobian with a capped pseudo-time term, built in the storage of the factors
+        P = precond.stage(A) if cfl > st.cfl_cap else None
+        if P is not None:
+            _add_pseudo_time_matrix(bk, P.diag, dts, st.cfl_cap, mask, Tm, P, P.n_rows)
             if smoothing is not None:
                 smoothing.add_matrix(P, coeffs.dt, st.cfl_cap, mask, Tm)
             scaling.matrix(P)
@@ -943,7 +942,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         if scaling.active:
             scaling.apply(rhs, scaling.w, rhs)
         bk.fill(dU, 0.0)
-        M = precond.update(A, P if dual else None)
+        M = precond.update(A, P)
         bnorm = bk.norm(rhs)
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
         accepted = False
@@ -1017,7 +1016,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 extra += f"  [{limit_info[1]} @ {limit_info[0]} ({x[0]:.4g}, {x[1]:.4g}, {x[2]:.4g})]"
             rel = lin.residual / bnorm if bnorm > 0 else 0.0
             print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e}"
-                  f"{'  jfnk' if attempt == 'jfnk' else ''}{'  dual' if dual else ''}{extra}", flush=True)
+                  f"{'  jfnk' if attempt == 'jfnk' else ''}{'  dual' if P is not None else ''}{extra}", flush=True)
             if any(not a.accepted for a in attempts):
                 for a in attempts:
                     print(_attempt_line(a, disc.mesh.coords), flush=True)

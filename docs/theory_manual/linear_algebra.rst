@@ -288,6 +288,29 @@ multi-block version is the GPU step. The dual-CFL matrix
 (:attr:`~rans_warp.solver.ptc.PTCSettings.cfl_cap`) can also be used with a
 single ILU(0) application.
 
+.. _sec-staged:
+
+Storage of the factored matrix
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The matrix to factor is often not the system matrix: with a dual CFL number it
+is :math:`P` above, in the frequency domain :math:`J+\theta\omega M`. The
+factorization overwrites its own copy of it, so :math:`P` is never stored
+separately. :meth:`~rans_warp.linalg.precond.Preconditioner.stage` copies the
+Jacobian into the storage of the factors, the solver adds the pseudo-time term
+and the turbulence scaling there, and
+:meth:`~rans_warp.linalg.precond.Preconditioner.update` factors it in place
+(:mod:`rans_warp.linalg.precond.staged`). The operations are those on a
+separate matrix, so the results are the same to the last bit (tested).
+
+A steady run with ``ilu0`` or ``iluk`` therefore holds two matrices, the
+Jacobian and the factors, for any ``cfl_cap`` and any number of partitions
+(the factors of a partition are copied directly from the rows and columns of
+its subdomain). ``ilub`` is the same on one partition; on several it also
+keeps the subdomain matrix, which it multiplies with. ``ilu0_iterative``,
+``line``, ``line_gs`` and the block-Jacobi kinds do not factor in place: with a
+dual CFL number or on several partitions they hold one more matrix.
+
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).
 

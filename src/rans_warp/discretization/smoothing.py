@@ -34,6 +34,7 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
+from rans_warp.linalg.precond.staged import StagedMatrix, block_index
 from rans_warp.mesh.reference import REFERENCE_CENTROID, quadrature, shape_gradients
 from rans_warp.types import mat66d, vec6d
 
@@ -95,7 +96,7 @@ def element_length(coords: np.ndarray, conn: np.ndarray, cell_type) -> np.ndarra
 def _irs_matrix_kernel(conn: wp.array2d(dtype=wp.int32), K: wp.array3d(dtype=wp.float64),
                        dt: wp.array(dtype=wp.float64), scale: wp.float64, mask: wp.array(dtype=vec6d),
                        Tm: wp.array(dtype=mat66d), use_tm: int, blocks: wp.array2d(dtype=wp.int32),
-                       values: wp.array(dtype=mat66d)):
+                       target: wp.array(dtype=wp.int32), values: wp.array(dtype=mat66d)):
     e, a, b = wp.tid()
     i = conn[e, a]
     s = scale * K[e, a, b] / dt[e]
@@ -106,7 +107,7 @@ def _irs_matrix_kernel(conn: wp.array2d(dtype=wp.int32), K: wp.array3d(dtype=wp.
     for r in range(6):
         for c in range(6):
             blk[r, c] = s * mask[i][r] * T[r, c]
-    wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], blk)
+    wp.atomic_add(values, block_index(target, blocks[e, a * conn.shape[1] + b]), blk)
 
 
 @wp.kernel
@@ -162,13 +163,14 @@ class ResidualSmoothing:
     def _args(self, mask, Tm):
         return (self._ones if mask is None else mask), (self._no_tm if Tm is None else Tm), int(Tm is not None)
 
-    def add_matrix(self, A: wps.BsrMatrix, dt: dict, cfl: float, mask=None, Tm=None) -> None:
+    def add_matrix(self, A: wps.BsrMatrix | StagedMatrix, dt: dict, cfl: float, mask=None, Tm=None) -> None:
         """Add the IRS term to a Jacobian.
 
         Parameters
         ----------
-        A : warp.sparse.BsrMatrix
-            ``mat66d`` matrix on :attr:`pattern`.
+        A : warp.sparse.BsrMatrix or StagedMatrix
+            ``mat66d`` matrix on :attr:`pattern`, or a copy of one from
+            :meth:`rans_warp.linalg.precond.Preconditioner.stage`.
         dt : dict of CellType to warp.array
             Cell time scales (``CellCoefficients.dt``).
         cfl : float
@@ -179,11 +181,12 @@ class ResidualSmoothing:
             :math:`M = \\partial U/\\partial Q` per node (primitive unknowns).
         """
         m, T, use = self._args(mask, Tm)
+        target = A.target if isinstance(A, StagedMatrix) else None
         for ct, conn in self.conn.items():
             nv = conn.shape[1]
             wp.launch(_irs_matrix_kernel, dim=(conn.shape[0], nv, nv),
                       inputs=[conn, self.K[ct], dt[ct], wp.float64(self.coefficient / cfl), m, T, use,
-                              self.pattern.element_blocks[ct]], outputs=[A.values], device=self.device)
+                              self.pattern.element_blocks[ct], target], outputs=[A.values], device=self.device)
 
     def apply(self, x: wp.array, dt: dict, cfl: float, out: wp.array, mask=None, Tm=None) -> None:
         """Add the IRS term applied to ``x`` to ``out`` (same arguments as :meth:`add_matrix`).

@@ -196,8 +196,24 @@ class BlockILUSmoother:
         BlockILUSmoother
             ``self``.
         """
+        self.ilu.load(A if P is None else P)
+        return self.factorize_loaded(A)
+
+    def factorize_loaded(self, A: wps.BsrMatrix) -> BlockILUSmoother:
+        """Set the system matrix and factor the matrix already loaded into :attr:`ilu` (:meth:`BlockILU0.load`).
+
+        Parameters
+        ----------
+        A : warp.sparse.BsrMatrix
+            System matrix, kept by reference.
+
+        Returns
+        -------
+        BlockILUSmoother
+            ``self``.
+        """
         self.A = A
-        self.ilu.factorize(A if P is None else P)
+        self.ilu.factorize_loaded()
         return self
 
     def apply(self, v: wp.array, x: wp.array) -> None:

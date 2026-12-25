@@ -165,10 +165,11 @@ uses distributed matrices, additive Schwarz and the distributed FGMRES:
   state is inadmissible if any partition finds a bad node; the
   :math:`\rho`/:math:`T` limiting node is searched among owned nodes and
   reported by its global number; norms sum the owned values.
-* **Matrices.** The pseudo-time diagonal, the dual-CFL copy and the
-  turbulence similarity scaling act on every local matrix. The preconditioner
-  is additive Schwarz around the selected one (``ilu0``, ``ilub``, ``line_gs``,
-  ...).
+* **Matrices.** The pseudo-time diagonal and the turbulence similarity
+  scaling act on every local matrix. The preconditioner is additive Schwarz
+  around the selected one (``ilu0``, ``ilub``, ``line_gs``, ...). The
+  subdomain matrices, with the dual CFL number or not, are built in the
+  storage of the local factors (:ref:`sec-staged`).
 
 With one partition the steps are those of the serial solver (tested). With
 several, only the preconditioner differs, so the nonlinear iterations match

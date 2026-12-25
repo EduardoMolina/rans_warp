@@ -894,6 +894,14 @@ def _nodal_min_kernel(conn: wp.array2d(dtype=wp.int32), v: wp.array(dtype=wp.flo
 # ----------------------------------------------------------------------------
 # Discretization class
 # ----------------------------------------------------------------------------
+def _zero_field(shape: tuple[int, ...], device) -> wp.array:
+    """A read-only ``vec6d`` array of zeros that stores one element (all strides are zero)."""
+    zero = wp.zeros(1, dtype=vec6d, device=device)
+    out = wp.array(ptr=zero.ptr, dtype=vec6d, shape=shape, strides=(0,) * len(shape), device=device)
+    out._ref = zero  # keeps the element alive
+    return out
+
+
 class EulerDiscretization:
     """Residual and Jacobian of the SUPG Euler discretization on one device.
 
@@ -964,7 +972,7 @@ class EulerDiscretization:
         self._source_q: dict[CellType, wp.array] = {}
         self._source_c: dict[CellType, wp.array] = {}
         self.set_source(None)
-        self._source_zero = {ct: wp.zeros_like(a) for ct, a in self._source_q.items()}
+        self._source_zero = {ct: _zero_field(a.shape, self.device) for ct, a in self._source_q.items()}
 
     #: Mapping from CGNS ``BCType_t`` names used for markers without an explicit condition.
     cgns_bc_kinds: dict[str, BCKind] = CGNS_BC_KINDS
@@ -1119,8 +1127,8 @@ class EulerDiscretization:
             ref = device_reference(ct, self.settings.degree, self.device)
             ne, nq = conn.shape[0], ref.weights.shape[0]
             if source is None:
-                self._source_q[ct] = wp.zeros((ne, nq), dtype=vec6d, device=self.device)
-                self._source_c[ct] = wp.zeros(ne, dtype=vec6d, device=self.device)
+                self._source_q[ct] = _zero_field((ne, nq), self.device)
+                self._source_c[ct] = _zero_field((ne,), self.device)
                 continue
             xq = quadrature_points(self.dmesh, ct, self.settings.degree).numpy().reshape(-1, 3)
             self._source_q[ct] = wp.array(np.asarray(source(xq)).reshape(ne, nq, 6), dtype=vec6d, device=self.device)

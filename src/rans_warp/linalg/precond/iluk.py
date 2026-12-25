@@ -21,11 +21,9 @@ from __future__ import annotations
 
 import numpy as np
 import warp as wp
-import warp.sparse as wps
 
 from rans_warp.linalg.precond.ilu import BlockILU0
 from rans_warp.mesh.connectivity import SparsityPattern
-from rans_warp.types import mat66d
 
 __all__ = ["BlockILUK", "fill_pattern"]
 
@@ -62,12 +60,6 @@ def _fill_kernel(offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.i
                             out[starts[i] + wp.int64(found)] = j
                         found += 1
         counts[i] = found
-
-
-@wp.kernel
-def _scatter_blocks_kernel(src: wp.array(dtype=mat66d), idx: wp.array(dtype=wp.int32), dst: wp.array(dtype=mat66d)):
-    p = wp.tid()
-    dst[idx[p]] = src[p]
 
 
 def fill_pattern(pattern: SparsityPattern, level: int) -> tuple[SparsityPattern, wp.array]:
@@ -153,8 +145,9 @@ class BlockILUK(BlockILU0):
     """
 
     def __init__(self, pattern: SparsityPattern, level: int = 1, **options):
-        filled, self._blocks = fill_pattern(pattern, level)
+        filled, blocks = fill_pattern(pattern, level)
         super().__init__(filled, "levels", "levels", **options)
+        self._target, self._n_blocks = blocks, pattern.nnz
         self.level = int(level)
         self.matrix_pattern = pattern
 
@@ -162,22 +155,3 @@ class BlockILUK(BlockILU0):
     def fill_ratio(self) -> float:
         """float: Stored blocks of the factors over those of the matrix."""
         return self.pattern.nnz / max(self.matrix_pattern.nnz, 1)
-
-    def factorize(self, A: wps.BsrMatrix) -> BlockILUK:
-        """Compute the factors of a matrix on :attr:`matrix_pattern`.
-
-        Parameters
-        ----------
-        A : warp.sparse.BsrMatrix
-            ``mat66d`` matrix whose blocks are stored in pattern order.
-
-        Returns
-        -------
-        BlockILUK
-            ``self``.
-        """
-        self.LU.zero_()
-        wp.launch(_scatter_blocks_kernel, dim=self.matrix_pattern.nnz, inputs=[A.values, self._blocks],
-                  outputs=[self.LU], device=self.device)
-        self._factor_graph(())
-        return self
