@@ -2352,7 +2352,7 @@ torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
    * - 0.960
      - 0.3076
      - 0.2875 (−6.5 %)
-     -
+     - 0.2542 (−17.4 %)
      - 0.365
      - 0.349
    * - 1.072
@@ -2364,20 +2364,21 @@ torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
    * - 1.141
      - 0.4031
      - 0.7256 (+80 %)
-     -
+     - 0.6737 (+67 %)
      - 0.459
      - 0.838
 
-Up to :math:`M = 0.96` the results are within 7.2 % of the test and show the transonic dip; the finer grid, run at two Mach numbers so far, changes the speed index by less than 1 %. At
-supersonic speed they do not agree:
+At :math:`M = 0.678` and 0.901 the grids differ by less than 1 %, and the results are within 7.2 % of the test. In the transonic dip the result depends on the
+grid: at :math:`M = 0.96` the finer one lowers the speed index by 12 %, away from the test, so the smaller difference on the coarse grid is not evidence of accuracy, and the
+values on the default grid are not shown to be converged either. At supersonic speed the results do not agree with the test:
 
 * First bending flutters at a much higher speed than in the test.
-* The second bending mode loses its damping first, at a speed index of 0.350 (:math:`M = 1.072`) and 0.367 (1.141), with a frequency ratio of
-  1.39 and 1.41. These speeds are close to the test only by coincidence: it is another mode at more than three times the frequency.
+* The second bending mode loses its damping first, at a speed index of 0.350 (:math:`M = 1.072`) and 0.367 (1.141; 0.347 on the default grid),
+  with a frequency ratio of 1.39 to 1.41. These speeds are close to the test only by coincidence: it is another mode at more than three times the frequency.
   Structural damping of 0.5 % of the critical one moves this point above first bending at :math:`M = 1.072`; at 1.141 it takes between 1 and 2 %.
 
 :cite:t:`silva2014` also report an unstable third mode (second bending) in Euler solutions at supersonic speed, which viscous flow stabilizes. Viscous
-runs of this case have not been made. Below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
+runs of this case have not been made. On the coarse grid below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
 measured frequencies by at most 0.4 %, and two or four modes instead of five change it by at most 1.7 %.
 
 Two errors were found on the way. The supersonic steady flows stalled with SER and the assembled Jacobian (a cycle of growing
