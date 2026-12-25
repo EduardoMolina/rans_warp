@@ -167,7 +167,10 @@ def main(argv=None) -> int:
     print("\n| M | speed index, test | computed | difference | frequency ratio, test | computed | k | speed index of other roots and variants |")
     print("|" + " --- |" * 8)
     print("\n".join(rows))
-    print("PASS" if ok else "FAIL")
+    if ok and args.tolerance is None:
+        print("completed; the differences from the test were not judged (no --tolerance)")
+    else:
+        print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
 

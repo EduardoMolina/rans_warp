@@ -2322,7 +2322,7 @@ torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
    * - 0.499
      - 0.4459
      - 0.4455 (−0.1 %)
-     -
+     - 0.4468 (+0.2 %)
      - 0.535
      - 0.581
    * - 0.678
@@ -2340,13 +2340,13 @@ torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
    * - 0.954
      - 0.3059
      - 0.2966 (−3.0 %)
-     -
+     - 0.2705 (−11.6 %)
      - 0.381
      - 0.357
    * - 0.957
      - 0.3095
      - 0.2927 (−5.4 %)
-     -
+     - 0.2626 (−15.2 %)
      - 0.367
      - 0.353
    * - 0.960
@@ -2358,7 +2358,7 @@ torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
    * - 1.072
      - 0.3201
      - 0.4765 (+49 %)
-     -
+     - 0.4645 (+45 %)
      - 0.362
      - 0.550
    * - 1.141
@@ -2368,14 +2368,16 @@ torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
      - 0.459
      - 0.838
 
-At :math:`M = 0.678` and 0.901 the grids differ by less than 1 %, and the results are within 7.2 % of the test. In the transonic dip the result depends on the
-grid: at :math:`M = 0.96` the finer one lowers the speed index by 12 %, away from the test, so the smaller difference on the coarse grid is not evidence of accuracy, and the
-values on the default grid are not shown to be converged either. At supersonic speed the results do not agree with the test:
+Up to :math:`M = 0.901` the grids differ by less than 1 %, and the results are within 7.2 % of the test. In the transonic dip the result depends on the
+grid: at :math:`M = 0.954`, 0.957 and 0.960 the finer one lowers the speed index by 9 %, 10 % and 12 %, away from the test, so the smaller differences on the
+coarse grid are not evidence of accuracy, and the values on the default grid are not shown to be converged either. At supersonic speed the results do not
+agree with the test:
 
 * First bending flutters at a much higher speed than in the test.
-* The second bending mode loses its damping first, at a speed index of 0.350 (:math:`M = 1.072`) and 0.367 (1.141; 0.347 on the default grid),
-  with a frequency ratio of 1.39 to 1.41. These speeds are close to the test only by coincidence: it is another mode at more than three times the frequency.
-  Structural damping of 0.5 % of the critical one moves this point above first bending at :math:`M = 1.072`; at 1.141 it takes between 1 and 2 %.
+* The second bending mode loses its damping first, at a speed index of 0.350 (:math:`M = 1.072`; 0.407 on the default grid) and 0.367 (1.141; 0.347 on the
+  default grid), with a frequency ratio of 1.39 to 1.42. Where these speeds are close to the test it is by coincidence: it is another mode at more than three times
+  the frequency. At :math:`M = 1.072` structural damping of 0.5 % of the critical one moves this point above first bending on the coarse grid, 0.2 % on the default one;
+  at 1.141 it takes between 1 and 2 % on the coarse grid, between 0.5 and 1 % on the default one.
 
 :cite:t:`silva2014` also report an unstable third mode (second bending) in Euler solutions at supersonic speed, which viscous flow stabilizes. Viscous
 runs of this case have not been made. On the coarse grid below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
@@ -2384,6 +2386,11 @@ measured frequencies by at most 0.4 %, and two or four modes instead of five cha
 Two errors were found on the way. The supersonic steady flows stalled with SER and the assembled Jacobian (a cycle of growing
 CFL number and halved steps at CFL 10) and converge in 25 steps with ``controller = "ahrabi"`` and matrix-free products from the start. With forces only up to twice the
 reduced frequency of the test, second bending seemed unstable from zero speed, because the forces of the last computed frequency are used above it.
+
+On the default grid the steady flows at :math:`M = 0.499` and 1.072 do not reach the tolerance of the case, 1e-8 of the initial residual. Newton's method stalls
+between 1e-5 and 1e-6 with both controllers tried at 0.499, and the residual then grows again as the CFL number is cut. At 1.072, three nodes in the thin cells just behind the
+trailing-edge corner of the tip hold half of the square of the residual. These two flows were therefore run with ``--rel-tol 2e-5``. At :math:`M = 0.499`
+the forces about this flow and about one at 1.7e-6 agree to 1e-4 at :math:`k = 0` and 0.207, and the speed index to 5e-6; the same check was not made at 1.072.
 
 **Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
 settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
