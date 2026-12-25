@@ -8,7 +8,9 @@ The speed index is V / (b_s omega_alpha sqrt(mu)) with half the root chord b_s a
     python scripts/agard_445_6.py [--mach 0.678,0.901] [--around 80 --layers 24 --span 16 --beyond 10] [--device cuda:0]
 
 Finished parts are kept in --out and used again; --fresh repeats them. The options of the flow are those of
-cases/agard445/case.toml. The reduced frequencies are 0, 0.5, 1, 1.5 and 2 times that of the flutter point of the test.
+cases/agard445/case.toml. The reduced frequencies are 0, 0.5, 1, 1.5 and 2 times that of the flutter point of the test, and in
+supersonic flow also 3, 4 and 6 times, for the second bending mode. A flutter point beyond them, or a steady flow that did not
+converge, is a failure.
 """
 
 import argparse
@@ -55,7 +57,10 @@ def flutter_point(structure, gaf, data: dict, mass_ratio: float) -> dict:
     if sweep.flutter:
         p = sweep.flutter[0]
         out |= {"speed_index": p.velocity / (bs * wa * np.sqrt(mass_ratio)), "frequency_ratio": p.omega / wa, "mode": p.mode,
-                "reduced_frequency": p.reduced_frequency}
+                "reduced_frequency": p.reduced_frequency, "roots": {}}
+        for p in sweep.flutter:  # the first point of every root
+            out["roots"].setdefault(p.mode, {"speed_index": p.velocity / (bs * wa * np.sqrt(mass_ratio)),
+                                             "frequency_ratio": p.omega / wa, "reduced_frequency": p.reduced_frequency})
     return out
 
 
@@ -106,14 +111,16 @@ def main(argv=None) -> int:
         if not any(abs(mach - w) < 1e-6 for w in wanted):
             continue
         k = omega * data["root_chord_in"] / 12.0 / (2.0 * speed)
+        # in supersonic flow the second bending mode, at four times the reduced frequency of the first, loses its damping too
+        factors = np.array([0.0, 0.5, 1.0, 1.5, 2.0] + ([3.0, 4.0, 6.0] if mach > 1.0 else []))
         run = replace(case, flow=replace(case.flow, mach=mach),
-                      aeroelastic=replace(case.aeroelastic, reduced_frequencies=tuple(np.round(k * np.arange(0, 2.1, 0.5), 3))),
+                      aeroelastic=replace(case.aeroelastic, reduced_frequencies=tuple(np.round(k * factors, 3))),
                       output=replace(case.output, directory=args.out, name=f"{name}_M{mach:.3f}"))
         path = args.out / f"{run.output.name}_gaf.json"
         t0 = time.perf_counter()
         summary = args.out / f"{run.output.name}_summary.json"
         done = not args.fresh and summary.exists() and json.loads(summary.read_text())["converged"]
-        if not done or not path.exists() or len(load_gaf(path).reduced_frequencies) < 5:
+        if not done or not path.exists() or len(load_gaf(path).reduced_frequencies) < len(factors):
             if not done:
                 res = run_case(run, mesh=mesh, verbose=args.verbose)
                 print(f"M {mach}: steady flow {'converged' if res.solution.converged else 'NOT converged'}, "
@@ -143,14 +150,17 @@ def main(argv=None) -> int:
             ok = False
             rows.append(f"| {mach} | {index:.4f} | none | | {omega / data['torsion_frequency_rad_s']:.4f} | | | |")
             continue
+        if r["reduced_frequency"] > gaf.reduced_frequencies[-1]:
+            ok = False  # forces held beyond the last computed frequency say nothing about damping
         error = r["speed_index"] / index - 1.0
         if args.tolerance is not None and mach < 1.0 and abs(error) > args.tolerance:
             ok = False
-        rows.append(f"| {mach} | {index:.4f} | {r['speed_index']:.4f} | {100 * error:+.1f} % | "
+        rows.append(f"| {mach} | {index:.4f} | {r['speed_index']:.4f} ({r['mode']}) | {100 * error:+.1f} % | "
                     f"{omega / data['torsion_frequency_rad_s']:.4f} | {r['frequency_ratio']:.4f} | {r['reduced_frequency']:.3f} | "
+                    + "".join(f"root of {m}: {v['speed_index']:.4f}, " for m, v in r["roots"].items() if m != r["mode"])
                     + ", ".join(f"{k}: {v.get('speed_index', float('nan')):.4f}" for k, v in others.items()) + " |")
     (args.out / f"{name}_flutter.json").write_text(json.dumps(results, indent=1))
-    print("\n| M | speed index, test | computed | difference | frequency ratio, test | computed | k | speed index of variants |")
+    print("\n| M | speed index, test | computed | difference | frequency ratio, test | computed | k | speed index of other roots and variants |")
     print("|" + " --- |" * 8)
     print("\n".join(rows))
     print("PASS" if ok else "FAIL")

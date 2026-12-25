@@ -119,8 +119,9 @@ repository root; this page tracks status.
    * - M16
      - Aeroelasticity
      - Modal mapping, generalized aerodynamic forces, p-k flutter
-     - In progress: ``rans-warp gaf`` and ``rans-warp flutter`` (:doc:`../theory_manual/aeroelasticity`) done on the CPU; AGARD 445.6
-       running (:ref:`sec-results-aeroelastic`); Benchmark Supercritical Wing on a GPU to do
+     - Done on the CPU: ``rans-warp gaf`` and ``rans-warp flutter`` (:doc:`../theory_manual/aeroelasticity`). AGARD 445.6, inviscid: within
+       7.2 % of the test up to Mach 0.96, first bending 49 % and 80 % too high at Mach 1.072 and 1.141 (:ref:`sec-results-aeroelastic`).
+       Viscous supersonic runs and the Benchmark Supercritical Wing on a GPU to do
 
 M11 to M16 were added on 2026-12-23, when the adjoint and the linearized
 frequency domain took priority over production URANS. ``ROADMAP.md`` lists

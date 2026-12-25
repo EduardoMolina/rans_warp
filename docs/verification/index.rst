@@ -2306,39 +2306,83 @@ Results: aeroelasticity (M16)
 * The same result from rigid motions and from motions at points, in different units, and on two partitions.
 
 **AGARD wing 445.6** (``scripts/agard_445_6.py``, ``cases/agard445``). Weakened model 3 in air :cite:p:`yates1987`: swept, tapered, 4 % thick, zero incidence,
-five measured or calculated modes, inviscid flow. The density is that of each test point. Speed index
-:math:`V/(b_s\omega_\alpha\sqrt\mu)` and flutter frequency over that of the first torsion mode:
+five modes with the measured frequencies, no structural damping, inviscid flow. The density is that of each test point. Speed index
+:math:`V/(b_s\omega_\alpha\sqrt\mu)` of the flutter point in the first bending mode, the mode of the test, and its frequency over that of the first
+torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
 
 .. list-table::
    :header-rows: 1
 
    * - :math:`M`
      - Speed index, test
-     - Computed
-     - Difference
+     - Coarse grid
+     - Default grid
+     - Frequency ratio, test
+     - Coarse grid
    * - 0.499
      - 0.4459
-     - 0.4420
-     - −0.9 %
+     - 0.4455 (−0.1 %)
+     -
+     - 0.535
+     - 0.581
    * - 0.678
      - 0.4174
-     - 0.4225
-     - +1.2 %
+     - 0.4225 (+1.2 %)
+     - 0.4225 (+1.2 %)
+     - 0.472
+     - 0.524
    * - 0.901
      - 0.3700
-     - 0.3458
-     - −6.5 %
+     - 0.3461 (−6.5 %)
+     - 0.3432 (−7.2 %)
+     - 0.423
+     - 0.405
    * - 0.954
      - 0.3059
-     - 0.2966
-     - −3.0 %
+     - 0.2966 (−3.0 %)
+     -
+     - 0.381
+     - 0.357
+   * - 0.957
+     - 0.3095
+     - 0.2927 (−5.4 %)
+     -
+     - 0.367
+     - 0.353
    * - 0.960
      - 0.3076
-     - 0.2886
-     - −6.2 %
+     - 0.2875 (−6.5 %)
+     -
+     - 0.365
+     - 0.349
+   * - 1.072
+     - 0.3201
+     - 0.4765 (+49 %)
+     -
+     - 0.362
+     - 0.550
+   * - 1.141
+     - 0.4031
+     - 0.7256 (+80 %)
+     -
+     - 0.459
+     - 0.838
 
-These values are preliminary, on a coarse grid of 14,872 nodes. The point at :math:`M = 0.499` lies slightly above the computed reduced frequencies, and the
-steady flows at 0.901 and 0.960 were converged by three orders only. Runs that remove both limits, the other Mach numbers and a finer grid are in progress.
+Up to :math:`M = 0.96` the results are within 7.2 % of the test and show the transonic dip; the finer grid, run at two Mach numbers so far, changes the speed index by less than 1 %. At
+supersonic speed they do not agree:
+
+* First bending flutters at a much higher speed than in the test.
+* The second bending mode loses its damping first, at a speed index of 0.350 (:math:`M = 1.072`) and 0.367 (1.141), with a frequency ratio of
+  1.39 and 1.41. These speeds are close to the test only by coincidence: it is another mode at more than three times the frequency.
+  Structural damping of 0.5 % of the critical one moves this point above first bending at :math:`M = 1.072`; at 1.141 it takes between 1 and 2 %.
+
+:cite:t:`silva2014` also report an unstable third mode (second bending) in Euler solutions at supersonic speed, which viscous flow stabilizes. Viscous
+runs of this case have not been made. Below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
+measured frequencies by at most 0.4 %, and two or four modes instead of five change it by at most 1.7 %.
+
+Two errors were found on the way. The supersonic steady flows stalled with SER and the assembled Jacobian (a cycle of growing
+CFL number and halved steps at CFL 10) and converge in 25 steps with ``controller = "ahrabi"`` and matrix-free products from the start. With forces only up to twice the
+reduced frequency of the test, second bending seemed unstable from zero speed, because the forces of the last computed frequency are used above it.
 
 **Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
 settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test

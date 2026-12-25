@@ -567,6 +567,9 @@ The axes of the structure and the grid are parallel, and the walls that move are
 walls: half of an airplane with a symmetry plane, or a section of the width of a quasi-2-D mesh. The linear solver takes its options from ``[lfd]``.
 
 The reduced frequencies should enclose that of the flutter point, with a spacing that resolves the change of the forces; a warning says if they do not.
+Above the largest one its forces are used. With the density held fixed, the reduced frequency of every mode grows without bound as the speed goes to zero, so
+a mode with negative damping at the largest computed frequency appears unstable from zero dynamic pressure; add higher frequencies before believing it.
+The steady flow must be converged: ``gaf`` and ``flutter`` warn if its residual is above 1e-3 of the initial one.
 ``gaf`` takes one linear solve per motion and frequency. ``flutter`` can be repeated with other
 masses, frequencies, densities or a subset of the frequencies without a new flow solution. The exit status of ``gaf`` is 0 if all linear solves
 converged and 1 if not; both commands return 2 for an invalid input. Output:
