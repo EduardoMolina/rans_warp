@@ -33,7 +33,10 @@ from rans_warp.post.forces import ReferenceValues, force_markers, generalized_fo
 from rans_warp.solver.lfd import HarmonicFlow, Mode, angular_frequency, open_state, solver_settings
 from rans_warp.solver.shape import build_motion
 
-__all__ = ["GeneralizedForces", "load_gaf", "run_flutter", "run_gaf", "structural_modes"]
+__all__ = ["STEADY_TOLERANCE", "GeneralizedForces", "load_gaf", "run_flutter", "run_gaf", "structural_modes"]
+
+#: Relative residual of the steady flow above which its linearization is not to be trusted.
+STEADY_TOLERANCE = 1.0e-3
 
 
 @dataclass
@@ -58,6 +61,8 @@ class GeneralizedForces:
         Whether every linear solve met its tolerance.
     seconds : float
         Time of the computation.
+    steady_residual : float
+        Residual of the steady flow, relative to its initial one (see :data:`STEADY_TOLERANCE`).
     """
 
     modes: tuple[str, ...]
@@ -68,13 +73,14 @@ class GeneralizedForces:
     steady: np.ndarray
     converged: bool = True
     seconds: float = 0.0
+    steady_residual: float = 0.0
 
     def save(self, path: str | Path) -> Path:
         """Write a JSON file that :func:`load_gaf` reads."""
         path = Path(path)
         path.write_text(json.dumps({
             "modes": list(self.modes), "mach": self.mach, "length": self.length, "converged": bool(self.converged),
-            "seconds": self.seconds, "steady": self.steady.tolist(), "reduced_frequencies": self.reduced_frequencies.tolist(),
+            "seconds": self.seconds, "steady_residual": self.steady_residual, "steady": self.steady.tolist(), "reduced_frequencies": self.reduced_frequencies.tolist(),
             "real": self.matrices.real.tolist(), "imag": self.matrices.imag.tolist()}, indent=1))
         return path
 
@@ -100,7 +106,8 @@ def load_gaf(path: str | Path) -> GeneralizedForces:
     try:
         d = json.loads(Path(path).read_text())
         return GeneralizedForces(tuple(d["modes"]), d["mach"], d["length"], np.array(d["reduced_frequencies"]),
-                                 np.array(d["real"]) + 1j * np.array(d["imag"]), np.array(d["steady"]), d["converged"], d["seconds"])
+                                 np.array(d["real"]) + 1j * np.array(d["imag"]), np.array(d["steady"]), d["converged"], d["seconds"],
+                                 d.get("steady_residual", 0.0))
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"cannot read generalized forces from {path}: {exc}") from exc
 
@@ -180,7 +187,9 @@ def run_gaf(case: CaseConfig, state: str | Path | None = None, mesh: Unstructure
     t0 = time.perf_counter()
     say = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
     structure, cfg = _structure(case), case.aeroelastic
-    disc, X, _, _ = open_state(case, state, mesh, say)
+    disc, X, _, drop = open_state(case, state, mesh, say)
+    if drop > STEADY_TOLERANCE:
+        say(f"warning: the steady flow is not converged (residual {drop:.1e} of the initial one): the forces are not reliable")
     # unit area: the coefficients are virtual work over the dynamic pressure, in grid units
     ref = ReferenceValues(area=1.0, length=case.reference.length, markers=case.reference.markers)
     try:
@@ -211,7 +220,7 @@ def run_gaf(case: CaseConfig, state: str | Path | None = None, mesh: Unstructure
             say(f"k = {km:g}, {mode.name}: {'converged' if r.linear.converged else 'NOT converged'}, {r.linear.iterations} Krylov "
                 f"vectors, {r.seconds:.1f} s")
         result = GeneralizedForces(structure.names, case.flow.mach, case.reference.length * cfg.grid_unit, k[:m + 1], Q[:m + 1],
-                                   scale * np.array([steady[i] for i in structure.names]), converged, time.perf_counter() - t0)
+                                   scale * np.array([steady[i] for i in structure.names]), converged, time.perf_counter() - t0, drop)
         files["forces"] = result.save(out / f"{name}_gaf.json")
     for key, path in files.items():
         say(f"  {key}: {path}")
@@ -260,6 +269,9 @@ def run_flutter(case: CaseConfig, forces: str | Path | None = None, verbose: boo
         raise CaseError(str(exc)) from exc
     if not gaf.converged:
         sweep.warnings.append("some linear solves of the generalized forces did not converge")
+    if gaf.steady_residual > STEADY_TOLERANCE:
+        sweep.warnings.append(f"the generalized forces are about a flow that is not steady (residual {gaf.steady_residual:.1e} of the "
+                              "initial one)")
     out.mkdir(parents=True, exist_ok=True)
     f, g = sweep.frequencies / (2.0 * np.pi), sweep.damping
     rows = np.column_stack([sweep.dynamic_pressure, sweep.velocity, sweep.density] + [c[:, j] for j in range(len(sweep.modes)) for c in (f, g)])

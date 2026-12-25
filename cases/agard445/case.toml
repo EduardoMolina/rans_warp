@@ -28,15 +28,16 @@ shock_capturing = true
 sc_method = "pressure"                   # zero in smooth flow; the residual-based method has kinks that stall Newton's method here
 
 [solver]
+controller = "ahrabi"                    # with exact Jacobian products from the start: SER with the assembled Jacobian
+jfnk = true                              # cycles at CFL 10 in supersonic flow
+jfnk_below = 1.0
 cfl_initial = 5.0
-cfl_growth_min = 1.2
 max_iterations = 100
 rel_tol = 1e-8
 linear_tol = 1e-3
 linear_restart = 100
 linear_maxiter = 200
 preconditioner = "iluk"
-jfnk = false
 
 [lfd]
 linear_tol = 1e-6

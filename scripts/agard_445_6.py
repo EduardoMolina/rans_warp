@@ -111,12 +111,17 @@ def main(argv=None) -> int:
                       output=replace(case.output, directory=args.out, name=f"{name}_M{mach:.3f}"))
         path = args.out / f"{run.output.name}_gaf.json"
         t0 = time.perf_counter()
-        if args.fresh or not path.exists() or len(load_gaf(path).reduced_frequencies) < 5:
-            if args.fresh or not run.output.restart_file.exists():
+        summary = args.out / f"{run.output.name}_summary.json"
+        done = not args.fresh and summary.exists() and json.loads(summary.read_text())["converged"]
+        if not done or not path.exists() or len(load_gaf(path).reduced_frequencies) < 5:
+            if not done:
                 res = run_case(run, mesh=mesh, verbose=args.verbose)
                 print(f"M {mach}: steady flow {'converged' if res.solution.converged else 'NOT converged'}, "
                       f"{time.perf_counter() - t0:.0f} s", flush=True)
-                ok = ok and res.solution.converged
+                if not res.solution.converged:  # a linearization about it means nothing
+                    ok = False
+                    rows.append(f"| {mach} | {index:.4f} | steady flow not converged | | {omega / data['torsion_frequency_rad_s']:.4f} | | | |")
+                    continue
             t0 = time.perf_counter()
             run_gaf(run, mesh=mesh, verbose=args.verbose)
             print(f"M {mach}: generalized forces, {time.perf_counter() - t0:.0f} s", flush=True)

@@ -196,6 +196,11 @@ def test_commands(euler, tmp_path, capsys):
     table = np.genfromtxt(out / "rigid_flutter.csv", delimiter=",", names=True)
     assert table["frequency_plunge"][0] == pytest.approx(3.0, rel=0.05) and len(table) == 5
     assert set(json.loads((out / "rigid_flutter.json").read_text())) == {"mach", "forces", "points", "warnings"}
+    # forces about a flow that is not steady
+    assert a.steady_residual < 1e-6 and "not steady" not in text
+    replace(a, steady_residual=0.1).save(out / "stalled_gaf.json")
+    assert cli(["flutter", str(toml.with_name("rigid.toml")), "--forces", str(out / "stalled_gaf.json")]) == 0
+    assert "warning: the generalized forces are about a flow that is not steady" in capsys.readouterr().out
     # errors
     assert cli(["gaf", str(toml)]) == 2 and "no [aeroelastic]" in capsys.readouterr().err
     assert cli(["flutter", str(toml.with_name("rigid.toml")), "--forces", "nofile"]) == 2
