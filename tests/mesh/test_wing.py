@@ -8,7 +8,7 @@ import pytest
 
 from rans_warp.mesh.geometry import cell_volumes
 from rans_warp.mesh.topology import check_boundary
-from rans_warp.mesh.wing import WingPlanform, section_grid, wing_mesh
+from rans_warp.mesh.wing import WingPlanform, section_grid, viscous_section_grid, viscous_wing_mesh, wing_mesh
 
 DATA = json.loads((Path(__file__).resolve().parents[2] / "cases" / "agard445" / "experiment.json").read_text())
 X, Z = np.array(DATA["airfoil"]).T
@@ -57,6 +57,54 @@ def test_wing(sizes):
     assert PLAN.area == pytest.approx(0.83 * 1.3661)
 
 
+@pytest.mark.parametrize("sizes", [(112, 24, 64, 2.5e-5), (24, 5, 12, 1e-3)])
+def test_viscous_section(sizes):
+    """The wall follows the ordinates, its spacing is the requested one, and every quadrilateral is convex and far from degenerate."""
+    around, wake, layers, h = sizes
+    g = viscous_section_grid(X, Z, DATA["nose_radius"], around, wake, layers, 15.0, h)
+    assert g.shape == (layers + 1, 2 * wake + around + 1, 2)
+    np.testing.assert_array_equal(g[:, ::-1] * [1.0, -1.0], g)  # symmetric, so both sides of the wake are the same points
+    wall = g[0, wake:wake + around + 1]
+    assert np.allclose(wall[[0, -1]], [1.0, 0.0], atol=1e-12) and np.allclose(wall[around // 2], 0.0, atol=1e-4)
+    exact = np.interp(wall[:, 0], X, Z - Z[-1] * X)
+    inside = wall[:, 0] > 0.0125
+    assert np.abs(np.abs(wall[inside, 1]) - exact[inside]).max() < 3e-4
+    np.testing.assert_allclose(np.linalg.norm(g[1] - g[0], axis=1), h, rtol=1e-3)
+    assert np.all(g[0, :wake, 1] == 0.0) and g[0, 0, 0] == pytest.approx(16.0)
+    a, b = np.diff(g[:-1], axis=1), np.diff(g[:, :-1], axis=0)
+    c, d = np.diff(g[1:], axis=1), np.diff(g[:, 1:], axis=0)
+    for u, v in ((a, b), (a, d), (c, b), (c, d)):
+        sine = (u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]) / np.linalg.norm(u, axis=-1) / np.linalg.norm(v, axis=-1)
+        assert sine.min() > np.sin(np.radians(55.0))
+
+
+@pytest.mark.parametrize("sizes", [(24, 5, 12, 5, 8, 3), (48, 10, 28, 8, 12, 4), (16, 3, 8, 3, 6, 1)])
+def test_viscous_wing(sizes):
+    h = 1e-3
+    mesh = viscous_wing_mesh(PLAN, X, Z, DATA["nose_radius"], h, *sizes, tip_step=0.01)
+    assert check_boundary(mesh).ok
+    assert len(np.unique(mesh.coords, axis=0)) == mesh.n_nodes  # the wake is not a slit
+    volume = 0.0
+    for v, det in cell_volumes(mesh.to_device("cpu")).values():
+        assert det.numpy().min() > 0.0
+        volume += v.numpy().sum()
+    # half disk and rectangle behind it, scaled with the chord along the span
+    chord2 = PLAN.semispan * (1.0 + 0.66 + 0.66**2) / 3.0 + 15.0 * 0.66**2
+    assert volume == pytest.approx((0.5 * np.pi * 15.0**2 + 30.0 * 16.0) * chord2, rel=0.05)
+    wing = mesh.coords[mesh.boundary_nodes(["wing"])]
+    assert wing[:, 1].max() == pytest.approx(PLAN.semispan) and wing[:, 0].max() == pytest.approx(PLAN.sweep + 0.66)
+    assert np.all(mesh.coords[mesh.boundary_nodes(["symmetry"]), 1] == 0.0)
+    beyond = np.unique(mesh.coords[mesh.coords[:, 1] > PLAN.semispan, 1])
+    assert beyond[0] - PLAN.semispan == pytest.approx(h, rel=1e-6)
+    total = np.zeros(3)  # closed but for the root section
+    for f in mesh.marker_faces("wing").values():
+        x = mesh.coords[f]
+        total += 0.5 * np.cross(x[:, 2] - x[:, 0], x[:, -1] - x[:, 1]).sum(axis=0)
+    root = wing[wing[:, 1] == 0.0]
+    assert abs(total[0]) < 1e-12 and abs(total[2]) < 1e-12
+    assert abs(total[1]) == pytest.approx(2.0 * np.trapezoid(*_upper(root)), rel=1e-9)
+
+
 def _upper(root):
     up = root[root[:, 2] >= 0.0]
     order = np.argsort(up[:, 0])
@@ -68,3 +116,9 @@ def test_errors():
         section_grid(X, Z, 0.001, 31, 8, 15.0)
     with pytest.raises(ValueError, match="across the tip"):
         wing_mesh(PLAN, X, Z, 0.001, interior=0)
+    with pytest.raises(ValueError, match="across the tip"):
+        viscous_wing_mesh(PLAN, X, Z, 0.001, interior=0)
+    with pytest.raises(ValueError, match="even number"):
+        viscous_section_grid(X, Z, 0.001, 24, 0, 8, 15.0, 1e-3)
+    with pytest.raises(ValueError, match="wall spacing"):
+        viscous_section_grid(X, Z, 0.001, 24, 4, 8, 15.0, 3.0)

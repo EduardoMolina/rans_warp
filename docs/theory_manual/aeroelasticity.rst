@@ -94,3 +94,7 @@ Wing grids
 :func:`~rans_warp.mesh.wing.wing_mesh` makes hexahedral grids for inviscid flow around trapezoidal wings, for the test case below. O-grids of
 the sections come from a Joukowski map, in which a thin airfoil is nearly a circle. Beyond the tip the interior of the last section is meshed too, so that
 the flat tip has no collapsed cells.
+
+:func:`~rans_warp.mesh.wing.viscous_wing_mesh` makes grids with a boundary layer. The sections are C-grids with a cut along the wake, because the thin
+cells of an O-grid would have an angle of almost 180° at the sharp trailing edge. Grid lines leave the wall along its normal and fan out with the distance.
+The flat tip has the same wall spacing, in the direction of the span and across the thickness.

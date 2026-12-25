@@ -200,3 +200,4 @@ Mach numbers of the experiment (:ref:`sec-results-aeroelastic`). Finished parts 
 .. code-block:: bash
 
    python scripts/agard_445_6.py --mach 0.678,0.901 --around 80 --layers 24 --span 16 --beyond 10
+   python scripts/agard_445_6.py --viscous --mach 0.96,1.072,1.141 --partitions 4   # RANS, for GPUs
