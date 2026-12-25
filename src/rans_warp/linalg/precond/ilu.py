@@ -458,8 +458,8 @@ class BlockILU0:
             self._block_rows = wp.empty(nnz, dtype=wp.int32, device=dev)
             wp.launch(_row_index_kernel, dim=n, inputs=[pattern.offsets], outputs=[self._block_rows], device=dev)
             self._LU_old = wp.zeros(nnz, dtype=mat66d, device=dev)
-        self._factor_graph = GraphRunner(dev, self._factor_body, capture)
-        self._solve_graph = GraphRunner(dev, lambda: self.solve(self._b_in, self._x_out), capture)
+        self._factor_graph = GraphRunner(dev, lambda s: s._factor_body(), capture, owner=self)
+        self._solve_graph = GraphRunner(dev, lambda s: s.solve(s._b_in, s._x_out), capture, owner=self)
         self._factor_vals: wp.array | None = None
 
     @property

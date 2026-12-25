@@ -217,6 +217,44 @@ against two per level for ILU(0) (about 600 on the ONERA M6 grid). They are
 expected to matter on GPUs and with the stronger wall-normal coupling of
 the viscous terms; their value will be measured again in M5/M6.
 
+.. _sec-iluk:
+
+Block ILU(k)
+^^^^^^^^^^^^
+
+``iluk`` keeps some of the fill that ILU(0) drops
+(:class:`~rans_warp.linalg.precond.iluk.BlockILUK`). A block :math:`(i, j)` is
+stored if the graph of :math:`A` has a path from :math:`i` to :math:`j` with at
+most :math:`k` intermediate nodes, all numbered below :math:`\min(i, j)`
+:cite:p:`hysom2001`; :math:`k` is
+:attr:`~rans_warp.solver.ptc.PTCSettings.ilu_fill`. The factorization is the ILU(0)
+of :math:`A` padded with zero blocks on that pattern, so the same
+level-scheduled kernels and graphs are used. The pattern is built once, on the
+host, by a breadth-first search from every row.
+
+The price is memory and parallelism. On the ONERA M6 hexahedral grid (46,417
+nodes, RCM order):
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`k`
+     - Blocks per row
+     - Factors / matrix
+     - Forward levels
+   * - 0
+     - 25.7
+     - 1
+     - 699
+   * - 1
+     - 57.7
+     - 2.25
+     - 1690
+   * - 2
+     - 102.5
+     - 4.0
+     - 3239
+
 .. _sec-ilub:
 
 Block-ILU smoothing with a dual-CFL matrix (ILUB)
@@ -252,3 +290,38 @@ single ILU(0) application.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).
+
+.. _sec-linearized-solves:
+
+Solves without the time term
+----------------------------
+
+The adjoint, tangent sensitivities and the linearized frequency domain solve
+
+.. math::
+
+   J x = b, \qquad J^T y = c
+
+with the exact Jacobian at a converged state
+(:class:`~rans_warp.solver.linearized.LinearizedSolver`). There is no pseudo-time
+term, and the tolerance is much tighter than in a Newton step.
+
+* **Exact matrix.** :math:`J` is assembled with every coefficient differentiated
+  (:doc:`spatial_discretization`). With the reconstructed viscous flux or SA-RC it does not
+  fit on the pattern: :math:`J^T y = c` then uses reverse-mode products, preconditioned by the
+  frozen-coefficient matrix, and :math:`J x = b` is not available.
+* **Transpose.** P1 patterns are structurally symmetric, so :math:`J^T` is stored as a matrix
+  on the same pattern (:class:`~rans_warp.linalg.bsr_tools.BlockTranspose`) and gets its own
+  factorization. Products and triangular solves run the forward kernels.
+* **Scaling.** The Krylov solver works on :math:`D^{-1} J D`,
+  :math:`D = \operatorname{diag}(1,1,1,1,1,C)`, as in the steady solver, and on its transpose
+  :math:`D J^T D^{-1}`. The tolerance applies to the scaled residual.
+* **Preconditioner.** ILU(k), by default with :math:`k = 1`. ILU(0) does not converge on the
+  turbulent flat plate and takes almost twice the vectors on the ONERA M6 wing
+  (:ref:`sec-results-linearized`).
+
+For matching right-hand sides :math:`c \cdot x = b \cdot y`: a sensitivity computed both ways
+shows the error of the linear solves, because the two systems share no Krylov
+vectors. The error of single components can be far above the residual tolerance: up
+to :math:`10^5` times on a 450-node turbulent plate, where a tolerance of 1e-10 left
+relative errors of 1e-5.

@@ -334,7 +334,7 @@ def _strain(Gu: wp.mat33d, div: wp.float64) -> wp.mat33d:
     """:math:`\\partial_j u_i + \\partial_i u_j - \\tfrac23\\delta_{ij}\\nabla\\cdot\\mathbf u` (symmetric)."""
     s = Gu + wp.transpose(Gu)
     for i in range(3):
-        s[i, i] = s[i, i] - (wp.float64(2.0) / wp.float64(3.0)) * div
+        s[i, i] -= (wp.float64(2.0) / wp.float64(3.0)) * div
     return s
 
 

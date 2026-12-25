@@ -4,7 +4,9 @@ Running a case
 .. admonition:: Status
 
    Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
-   (M6) cases run with ``rans-warp run``. Unsteady inputs and the SA
+   (M6) cases run with ``rans-warp run``, their adjoint gradients with
+   ``rans-warp adjoint`` (M12), shape optimization with ``rans-warp design`` (M14) and the response to small oscillations with
+   ``rans-warp lfd`` (M15), and flutter with ``rans-warp gaf`` and ``rans-warp flutter`` (M16). Inputs for time-accurate runs and the SA
    options (QCR2000, rotation and compressibility corrections) come in later
    milestones; unknown keys in a case file are reported as errors, so a case
    written for a later version fails clearly instead of being half-understood.
@@ -401,7 +403,10 @@ Sections
           default), ``"ilub"`` (``ilub_sweeps`` damped Richardson
           iterations, default 20, with relaxation ``ilub_relaxation``, 0.4, on
           the ILU(0) of the dual-CFL matrix: the ILUB preconditioner of Ahrabi
-          and Mavriplis with a single block), ``"diag"`` or ``"none"``. ILU(0) is the strongest on
+          and Mavriplis with a single block), ``"iluk"`` (block ILU(k) with
+          ``ilu_fill`` levels of fill, default 1: fewer iterations at high CFL
+          for about twice the memory of the factors on hexahedra),
+          ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
       * - ``schwarz_overlap``
@@ -467,6 +472,208 @@ stalled run with other controller settings. A restart between
 ``variables = "conservative"`` and ``"primitive"`` converts the state; with
 the same variables (and settings, on the same device) the restarted run
 repeats the steps of an uninterrupted one exactly.
+
+Gradients of the force coefficients
+-----------------------------------
+
+.. code-block:: bash
+
+   rans-warp adjoint cases/onera_m6/turb_hexa.toml
+
+solves the discrete adjoint of every coefficient in ``[adjoint]`` about the state in the case's restart
+file (``--state FILE`` for another one) and prints the gradients with respect to free-stream parameters
+(:doc:`../theory_manual/adjoint`):
+
+.. code-block:: toml
+
+   [adjoint]
+   coefficients = ["CL", "CD", "CM"]    # also CY, and CL_pressure, CL_viscous, CD_pressure, CD_viscous
+   parameters = ["alpha", "mach"]       # also beta, reynolds
+   shape = false                        # gradients in the wall shape too
+   linear_tol = 1e-8
+   linear_restart = 200                 # Krylov vectors kept (two nodal arrays each)
+   linear_maxiter = 2000
+   preconditioner = "iluk"
+   ilu_fill = 1
+
+``--coefficients CD,CL`` and ``--parameters alpha`` override the lists. Each coefficient takes one linear
+solve; parameters cost two residual evaluations each. ``turbulence_scale``, ``schwarz_overlap`` and
+``[parallel]`` apply as in the flow solver. The exit status is 0 if all linear solves
+converged, 1 if not and 2 for an invalid case or state. Output:
+
+``<name>_adjoint.vtu``, ``<name>_adjoint_walls.vtp``
+   The adjoint fields ``adjoint_<C>_mass``, ``_momentum``, ``_energy`` and ``_sa`` (RANS): the change of
+   coefficient ``C`` per unit source in that equation.
+   With ``shape = true`` or ``--shape`` the wall file also holds the gradients in the wall shape
+   (:doc:`../theory_manual/mesh_derivatives`). ``sensitivity_<C>`` is the one to plot: the change of the coefficient per
+   unit of wall area moved into the flow by a unit length. ``shape_<C>`` is the derivative in the
+   displacement vector of each wall node. The free-stream parameters and the reference area and length are held fixed.
+``<name>_adjoint.json``
+   Coefficients, gradients (angles per degree, the Reynolds number in the unit of ``[flow] reynolds``), the
+   estimated change up to convergence and the linear iterations.
+
+Converge the flow deeply first. The column "to convergence" estimates how much each
+coefficient would still change. If a linear solve does not converge, try ``ilu_fill = 2``, a larger
+``linear_restart`` or, on partitions, ``schwarz_overlap = 2``.
+
+Response to small oscillations
+------------------------------
+
+.. code-block:: bash
+
+   rans-warp lfd cases/onera_m6/turb_hexa.toml --modes pitch --frequencies 0,0.05,0.1
+
+computes the unsteady loads in small harmonic motion about the converged state in the case's restart file (``--state FILE`` for another one)
+from complex linear solves (:doc:`../theory_manual/lfd`). The section ``[lfd]``:
+
+.. code-block:: toml
+
+   [lfd]
+   modes = ["pitch", "plunge"]
+   reduced_frequencies = [0.0, 0.1, 0.2]    # k = omega c / (2 U), c = [reference] length; 0: steady derivatives
+   coefficients = ["CL", "CD", "CM"]        # as in [adjoint]
+   pitch_center = [0.25, 0.0, 0.0]          # default: [reference] moment_center
+   mesh_motion = "rigid"                    # the whole mesh moves; "deforming": the far field stays at rest
+   shift = 1.0                              # the preconditioner factorizes J + shift omega M
+   linear_tol = 1e-8                        # linear_restart, linear_maxiter, preconditioner, ilu_fill as in [adjoint]
+
+``pitch`` turns the body about the :math:`y` axis, nose up, and gives loads per radian. ``plunge`` moves it along :math:`+z`, per
+reference length. A coefficient :math:`\hat C` means :math:`C(t)=C_0+\operatorname{Re}(\hat C\,a\,e^{i\omega t})` for the motion
+:math:`\operatorname{Re}(a\,e^{i\omega t})`: the real part is in phase with the displacement, and a positive imaginary part is ahead of it. The moment center moves with
+the body.
+
+The case needs the exact assembled Jacobian (``viscous_strong_residual = false``) and no rotation correction. Converge the flow deeply first. One
+linear solve per mode and frequency keeps ``linear_restart`` complex vectors; list the frequencies in order, because each solve starts from the
+previous one. The exit status is 0 if all linear solves converged, 1 if not and 2 for an invalid case or state. Output:
+
+``<name>_lfd.json``
+   Steady coefficients, the complex responses as ``[real, imaginary]`` and the linear iterations.
+``<name>_lfd_walls.vtp``
+   The complex pressure coefficient at the walls, ``cp_<mode>_<number of the frequency>_re`` and ``_im``, per unit amplitude and at the moving nodes.
+
+For the modes of a structure see the next section. For other motions use :class:`~rans_warp.solver.lfd.HarmonicFlow` with a
+:class:`~rans_warp.solver.lfd.Mode` from any displacement of the nodes.
+
+Flutter
+-------
+
+.. code-block:: bash
+
+   rans-warp run cases/agard445/case.toml       # steady flow
+   rans-warp gaf cases/agard445/case.toml       # generalized aerodynamic forces of the structural modes
+   rans-warp flutter cases/agard445/case.toml   # p-k solution, seconds on a CPU
+
+The method is described in :doc:`../theory_manual/aeroelasticity`. The structure is a JSON file with the motions and their masses and frequencies; the
+format is in :mod:`rans_warp.aeroelastic.structure`, and ``cases/agard445/structure.json`` (mode shapes at points) and
+``cases/bscw/structure.json`` (rigid wing on springs) are examples. The case file gets two sections:
+
+.. code-block:: toml
+
+   [aeroelastic]
+   structure = "structure.json"             # inch, pound-force, second: any consistent units
+   grid_unit = 21.96                        # length units of the structure per grid unit
+   origin = [0.0, 0.0, 0.0]                 # grid coordinates of the origin of the structure
+   transfer = "plate"                       # points in one plane; "volume": points that are not
+   reduced_frequencies = [0.0, 0.05, 0.1, 0.15, 0.2]   # k = omega c / (2 V), c = [reference] length
+
+   [flutter]
+   density = 9.2908e-9                      # held fixed; or velocity = ...
+   dynamic_pressures = [0.02, 1.5]          # range of the sweep
+   points = 75                              # values in the output
+
+The axes of the structure and the grid are parallel, and the walls that move are the markers of ``[reference]``. The structure must belong to these
+walls: half of an airplane with a symmetry plane, or a section of the width of a quasi-2-D mesh. The linear solver takes its options from ``[lfd]``.
+
+The reduced frequencies should enclose that of the flutter point, with a spacing that resolves the change of the forces; a warning says if they do not.
+Above the largest one its forces are used. With the density held fixed, the reduced frequency of every mode grows without bound as the speed goes to zero, so
+a mode with negative damping at the largest computed frequency appears unstable from zero dynamic pressure; add higher frequencies before believing it.
+The steady flow must be converged: ``gaf`` and ``flutter`` warn if its residual is above 1e-3 of the initial one.
+``gaf`` takes one linear solve per motion and frequency. ``flutter`` can be repeated with other
+masses, frequencies, densities or a subset of the frequencies without a new flow solution. The exit status of ``gaf`` is 0 if all linear solves
+converged and 1 if not; both commands return 2 for an invalid input. Output:
+
+``<name>_modes.vtp``
+   The motions of the walls. **Look at them first**: a wrong ``grid_unit`` or ``origin`` shows here.
+``<name>_gaf.json``
+   The matrices :math:`Q_{ij}(k)` per unit dynamic pressure, in the units of the structure, and the forces of the steady flow. Written after every frequency.
+``<name>_flutter.csv``
+   Frequency (cycles per unit time) and damping :math:`g=2\operatorname{Re}p/\operatorname{Im}p` of every root over the dynamic pressure, positive
+   when unstable.
+``<name>_flutter.json``
+   Flutter and divergence points with their shapes, and warnings.
+
+Optimizing a shape
+------------------
+
+.. code-block:: bash
+
+   python scripts/download_airfoils.py                   # the SU2 tutorial grids, extruded
+   rans-warp run cases/naca0012/case.toml                # the flow of the undeformed shape
+   rans-warp design cases/naca0012/case.toml
+
+changes the walls to minimize a force coefficient (:doc:`../theory_manual/design`). It starts from the converged state
+in the case's restart file (``--state FILE`` for another one). The section ``[design]``:
+
+.. code-block:: toml
+
+   [design]
+   objective = "CD"                     # coefficient to minimize
+   alpha = [0.0, 5.0]                   # limits in degrees; without it the angle of attack is fixed
+   markers = ["AIRFOIL"]                # walls that change (default: those of the forces); other walls stay
+   optimizer = "sqp"                    # or "ipopt" (conda install -c conda-forge cyipopt)
+   max_iterations = 30
+   trust_radius = 0.2                   # largest change per design, relative to the limits of the variables; transonic RANS: 0.04
+   flow_tol = 1e-8                      # residual of every flow, relative to the first of the starting run
+
+   [design.ffd]
+   points = [10, 1, 2]                  # control points along x, y, z; 1 along y for an airfoil
+   shape_limit = 0.03                   # largest displacement of a control point, in local chords
+   twist_limit = 0.0                    # above 0: twist of the span stations but the first, in degrees
+   margin = 0.1                         # height of the box above and below the wall, relative to the thickness
+   # root = { y = 0.0, x = [0.0, 0.81], z = [-0.05, 0.05] }     # explicit box, together with tip
+
+   [design.constraints]                 # a number or "baseline" (the value at the start): equality
+   CL = "baseline"
+   CM = { min = -0.10 }                 # min, max or both
+   volume = { min = 1.0 }               # relative to the start
+   thickness = { min = 0.9, chord = [0.1, 0.35, 0.8], span = [0.5] }
+
+``[adjoint]`` sets the linear solver for the Newton steps and the adjoints. Unlike ``rans-warp adjoint``, the command solves only for
+the coefficients in the objective and the constraints. The exact Jacobian (``viscous_strong_residual = false``, no RC) is
+strongly recommended: without it every design takes pseudo-time stepping. RANS cases should keep ``ft2 = true``
+(:ref:`why <sec-sa-slope-jump>`). For a moment constraint set ``moment_center`` in ``[reference]``.
+
+Output, the first two updated after every accepted design:
+
+``<name>_design.json``
+   Variables, coefficients, constraints and control points of the start and the design. ``rans-warp design CASE --start FILE``
+   continues from the design in such a file.
+``<name>_design_history.csv``
+   One row per trial design.
+``<name>_design.cgns``, ``<name>_design_restart.h5``
+   Mesh and converged state. To run the design as a case of its own, set ``[mesh] file`` to the first with ``reorder = "none"``, take
+   ``alpha`` from the JSON file and ``restart`` from the second.
+``<name>_design.vtu``, ``<name>_design_walls.vtp``
+   The flow, with the ``displacement`` of the nodes.
+
+The exit status is 0 if the optimizer converged, 1 if not and 2 for an invalid case or state.
+
+Moving the mesh with a wall
+---------------------------
+
+.. code-block:: python
+
+   from rans_warp.mesh.motion import MeshMotion, displace_mesh
+
+   motion = MeshMotion(mesh, moving=["WING"], symmetry=["SYMMETRY"])    # all other markers stay fixed
+   x = mesh.coords[motion.nodes]                                        # the wall nodes
+   u = 0.0 * x
+   u[:, 2] = 0.05 * x[:, 1] ** 2                                        # their displacement: bending
+   new = displace_mesh(mesh, motion.displacement(u))                    # raises ValueError if cells invert
+
+``motion.transpose(g)`` turns a gradient in all nodes into one in the wall nodes. With a discretization,
+:func:`~rans_warp.solver.shape.build_motion` chooses the markers from the boundary conditions, and
+:func:`~rans_warp.solver.shape.shape_gradients` gives the gradients of the coefficients from their adjoints.
 
 Running from Python
 -------------------

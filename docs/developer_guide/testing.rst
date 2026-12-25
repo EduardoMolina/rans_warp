@@ -42,7 +42,10 @@ Kinds of tests
 * **Exactness tests**: shape functions, quadrature rules and discrete
   operators reproduce what they should exactly (polynomials, volumes).
 * **Linearization tests**: every hand-derived Jacobian is compared with
-  finite differences.
+  finite differences, and every residual kernel differentiated by Warp's
+  reverse mode is compared with the assembled Jacobian and with finite
+  differences (``tests/discretization/test_linearization.py``; see
+  :ref:`sec-warp-reverse-mode` for why this is required).
 * **Cross-checks with warp.fem** on pure tetrahedral and hexahedral meshes.
 * **Order of accuracy**: method of manufactured solutions, expecting
   :math:`O(h^2)` in space and :math:`O(\Delta t^2)` in time.
@@ -154,3 +157,47 @@ linear residuals. Use it when JFNK linear solves fail:
 .. code-block:: bash
 
    python scripts/jfnk_step_check.py case.toml --restart results/case_restart.h5 --cfl 985
+
+``scripts/linear_solve_check.py`` solves :math:`J x = b` and :math:`J^T y = c` without the time
+term about a converged run (exit gate of M11), for the response to the angle of attack
+and for a force coefficient (``--coefficient``, default the pressure lift). Both solves give its slope;
+the script prints iterations, times and the difference of the two slopes, and returns 1 if a solve
+missed the tolerance:
+
+.. code-block:: bash
+
+   python scripts/linear_solve_check.py case.toml --restart results/case_restart.h5 --fill 0,1,2
+
+``scripts/adjoint_check.py`` is the exit gate of M12 and of the shape gradients of M13. It compares adjoint gradients with converged runs at
+nearby conditions or shapes (``twist`` in degrees, ``bump`` in reference lengths) (Newton steps without the time term from the finished run) and prints the Taylor
+remainder, which must fall with the square of the step:
+
+.. code-block:: bash
+
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=1e-5,5e-6
+
+``scripts/design_check.py`` is the exit gate of M14. It compares the total gradients of a ``[design]`` section, at a shape away
+from the undeformed one, with central differences of converged flows, for single variables and random directions:
+
+.. code-block:: bash
+
+   python scripts/design_check.py cases/naca0012/case.toml --variables alpha,shape_4_0_1 --random 1
+   python scripts/design_check.py CASE --design results/case_design.json --random 2
+
+``tests/design/test_sqp.py`` compares both optimizers on a standard problem if ``cyipopt`` is installed.
+
+``scripts/lfd_check.py`` is the exit gate of M15. It compares pitch at zero frequency with the derivative in the angle of attack, and amplitude and
+phase of the loads with a BDF2 integration of the same small motion (:ref:`sec-bdf2-reference`):
+
+.. code-block:: bash
+
+   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --periods 3 --steps 24
+
+``scripts/agard_445_6.py`` is the exit gate of M16: grid, steady flow, generalized forces and flutter point of the AGARD wing 445.6 at the
+Mach numbers of the experiment (:ref:`sec-results-aeroelastic`). Finished parts are used again.
+
+.. code-block:: bash
+
+   python scripts/agard_445_6.py --mach 0.678,0.901 --around 80 --layers 24 --span 16 --beyond 10
+   python scripts/agard_445_6.py --viscous --mach 0.96,1.072,1.141 --partitions 4   # RANS, for GPUs

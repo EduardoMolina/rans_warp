@@ -31,7 +31,7 @@ from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
 from rans_warp.types import vec6d
 
 __all__ = ["RunResult", "build_discretization", "build_distributed_discretization", "history_csv", "load_restart",
-           "partition_overlap", "run_case", "write_history"]
+           "partition_overlap", "run_case", "solution_fields", "write_history"]
 
 
 @dataclass
@@ -230,7 +230,8 @@ def partition_overlap(case: CaseConfig) -> int:
     return max(required_overlap(case.flow.viscous, strong), case.solver.schwarz_overlap + 1)
 
 
-def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -> DistributedDiscretization:
+def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, wall_distance: np.ndarray | None = None
+                                     ) -> DistributedDiscretization:
     """The discretization of a case on ``[parallel] partitions`` partitions.
 
     Parameters
@@ -239,6 +240,8 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -
         The configuration.
     mesh : UnstructuredMesh
         The global mesh.
+    wall_distance : numpy.ndarray, optional
+        Precomputed global nodal wall distance (RANS; default: computed from the mesh).
 
     Returns
     -------
@@ -249,12 +252,46 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh) -
     devices = select_devices(par.devices)
     enable_peer_access(devices)
     pmesh = partition_mesh(mesh, par.partitions, overlap=partition_overlap(case), method=par.method)
-    wd = None
-    if case.flow.equations == "rans":
+    wd = wall_distance
+    if wd is None and case.flow.equations == "rans":
         wd = global_wall_distance(mesh, case.boundaries, devices[0])
     return DistributedDiscretization(
         pmesh, lambda part, dev: build_discretization(case, part.mesh, dev,
                                                       None if wd is None else wd[part.global_nodes]), devices)
+
+
+def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
+    """Nodal fields of a flow solution for output files.
+
+    Parameters
+    ----------
+    case : CaseConfig
+        The case.
+    disc : EulerDiscretization or DistributedDiscretization
+        Its discretization.
+    U : warp.array or DistributedVector
+        The state.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        Flow fields (:func:`rans_warp.post.fields.flow_fields`); eddy viscosity and wall distance for RANS and the
+        skin friction of no-slip walls.
+    """
+    fs = disc.freestream
+    Uc = disc.conservative(U)
+    fields = flow_fields(Uc, fs)
+    if getattr(disc, "turbulent", False):
+        fields["nut"] = Uc[:, 5] / Uc[:, 0]
+        fields["eddy_viscosity"] = disc.eddy_viscosity(U)
+        fields["wall_distance"] = np.minimum(disc.wall_distance, 1e30)
+    if case.flow.viscous and len(disc.wall_nodes):
+        _, viscous, area = disc.wall_forces(U)
+        q = fs.dynamic_pressure if fs.dynamic_pressure > 0 else 1.0
+        cf = np.zeros((disc.mesh.n_nodes, 3))
+        cf[disc.wall_nodes] = viscous / area[:, None] / q  # viscous traction on the wall / q_inf
+        fields["skin_friction"] = cf
+    return fields
 
 
 def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bool = True) -> RunResult:
@@ -333,20 +370,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
             save(res)
 
     result = solve_ptc(disc, U0, solver, callback=monitor, restart=start, checkpoint=checkpoint if interval else None)
-    Uc = disc.conservative(result.U)
-    fields = flow_fields(Uc, fs)
-    files = {"volume": None}
-    if getattr(disc, "turbulent", False):
-        fields["nut"] = Uc[:, 5] / Uc[:, 0]
-        fields["eddy_viscosity"] = disc.eddy_viscosity(result.U)
-        fields["wall_distance"] = np.minimum(disc.wall_distance, 1e30)
-    if case.flow.viscous and len(disc.wall_nodes):
-        _, viscous, area = disc.wall_forces(result.U)
-        q = fs.dynamic_pressure if fs.dynamic_pressure > 0 else 1.0
-        cf = np.zeros((mesh.n_nodes, 3))
-        cf[disc.wall_nodes] = viscous / area[:, None] / q  # viscous traction on the wall / q_inf
-        fields["skin_friction"] = cf
-    files["volume"] = write_volume(out / f"{case.output.name}.vtu", mesh, point_data=fields)
+    fields = solution_fields(case, disc, result.U)
+    files = {"volume": write_volume(out / f"{case.output.name}.vtu", mesh, point_data=fields)}
     forces = None
     if walls:
         files["walls"] = write_boundary(out / f"{case.output.name}_walls.vtp", mesh, point_data=fields, markers=walls)

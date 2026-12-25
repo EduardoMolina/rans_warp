@@ -383,3 +383,65 @@ SA-neg RANS and wall distance (M6)
 * A Warp kernel variable keeps the type of its first assignment: reusing a
   name (``c`` as a float, then as a loop index) is a compile error, not a
   shadowing.
+
+.. _sec-warp-reverse-mode:
+
+Reverse mode through the residual kernels (M11)
+-----------------------------------------------
+
+**Decision**: products with the transposed exact Jacobian come from a
+``wp.Tape`` over the unchanged residual evaluation
+(:class:`~rans_warp.discretization.linearization.ResidualTape`), not from
+hand-written adjoint kernels. The forward code and its derivative cannot drift
+apart, and :math:`\tau_e`, the shock-capturing viscosity and the reconstructed
+terms need no derivation by hand.
+
+Warp (1.19 and 1.20) differentiates some constructs **wrongly and without a
+message**. The rules for code that a tape records:
+
+* **Do not use a value accumulated in a dynamic loop nonlinearly in the same
+  function.** A loop is dynamic when its length is only known at run time
+  (``range(conn.shape[1])``). The backward pass recomputes forward values but
+  skips such loops, so the sum has its initial value there:
+  ``1 / s`` after the loop gave NaN, a product gave a plausible wrong number.
+  Accumulate in a ``wp.func`` that returns the sum, and use the result in the
+  caller. Accumulating and scattering a linear result
+  (``wp.atomic_add(R, i, acc)``) is fine.
+* The same holds for flags and cached values set in a dynamic loop and used
+  in a later iteration.
+* **Write each component of a local vector or matrix once**, or update it in
+  place: ``A[i, i] += x`` is right, ``A[i, i] = A[i, i] + x`` is not. The
+  option ``wp.config.enable_vector_component_overwrites`` also cures this, but
+  it is global, off by default and lengthens compilation, so the code does not
+  depend on it.
+* **Linear solves and inverses get an analytic adjoint** with
+  ``@wp.func_grad``. ``warp.fem.linalg.inverse_qr`` overwrites components and
+  is differentiated wrongly with the default options.
+* **Searches need an empty adjoint**: the reverse of the ``while`` loop in
+  :func:`~rans_warp.mesh.connectivity.find_block` did not terminate.
+* **``wp.grad`` needs reverse code for nested functions.** In a kernel with
+  ``enable_backward=False`` (the setting that Warp recommends with
+  ``wp.grad``), Warp 1.19 generates none for the functions that the
+  differentiated function calls, unless another kernel with a backward pass
+  uses them, and the derivative through them is zero, without a message. Give
+  the module a kernel with ``enable_backward=True`` that calls the
+  differentiated functions (``_reverse_code_kernel`` in
+  :mod:`~rans_warp.discretization.linearization`; it is never launched).
+  Warp 1.20 does not need it.
+* Warp 1.19 cannot apply ``wp.grad`` to a function with array arguments; pass
+  values (``_node_gradients`` in :mod:`~rans_warp.discretization.euler`).
+* Gradients flow only through arrays created with ``requires_grad=True``. Work
+  arrays of the discretizations get it while a ``ResidualTape`` records, and
+  not otherwise. Arrays computed on the host are constants to the tape. The tables that depend
+  on the node positions (cell widths, face gradients) are therefore kernels, run again inside the recording by
+  :meth:`~rans_warp.discretization.euler.EulerDiscretization.geometry`; a new table of this kind must be
+  added to ``_geometry_state`` and ``_update_geometry``. The closest-point search of the wall distance is not
+  recorded: :class:`~rans_warp.mesh.wall_distance.WallProjection` differentiates its result.
+
+**Decision**: the assembled exact Jacobian
+(:func:`~rans_warp.discretization.linearization.exact_jacobian`) uses
+``wp.grad`` inside a kernel for the scalar coefficients, whose second
+derivatives (SA source stiffness in :math:`\tau_e`) would be error-prone by
+hand. Element-by-element reverse sweeps with a tape would need one sweep per row
+of the element matrix (24 for tetrahedra, 48 for hexahedra) and no new kernel,
+but about four times the cost (estimated from the cost of one sweep on a CPU).

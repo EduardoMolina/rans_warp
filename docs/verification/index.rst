@@ -937,7 +937,8 @@ Verification (is the code solving the equations right?)
   tetrahedral, pyramid, prism, hexahedral and mixed meshes for scalar
   advection-diffusion (M2), Euler (M3), Navier-Stokes (M5) and SA-neg (M6).
 * Compressible Couette flow, an exact solution with walls (M5).
-* Second-order temporal convergence of BDF2 (M8).
+* Uniform flow on moving meshes, change of observer and the linearized frequency domain against BDF2 (M15).
+* Flutter of a typical section with analytical aerodynamics, generalized forces against converged flows on displaced meshes (M16).
 * Jacobians against finite differences (every milestone).
 * Partitioned against serial results (M7).
 
@@ -949,6 +950,7 @@ Validation (are we solving the right equations?)
 * Laminar flat plate (Blasius) (M5).
 * NASA TMR cases :cite:p:`tmr`: zero-pressure-gradient flat plate (M6,
   done), bump-in-channel, NACA 0012 (M6).
+* Flutter boundary of the AGARD wing 445.6 (M16, inviscid; RANS on coarse grids only); Benchmark Supercritical Wing (to do on a GPU).
 * DPW-8 CRM wing-body and HLPW-6 CRM-HL against workshop results (M10).
 
 Results: partitioned solver (M7)
@@ -1488,3 +1490,942 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   and end at relative residuals of 0.1 to 1; three steps were rejected there. The
   time from the free stream is still to be measured, because the first 300 steps
   used the step size that fails on this grid.
+
+.. _sec-results-linearized:
+
+Results: linear solves without the time term (M11)
+--------------------------------------------------
+
+:math:`J x = b` and :math:`J^T y = c` with the exact assembled Jacobian at a converged state, to a
+relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver`), on a CPU.
+
+* **Turbulent flat plate** (5,978 nodes). Krylov vectors, restart 200:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - Factors / matrix
+       - :math:`J x = b`
+       - :math:`J^T y = c`
+     * - ILU(0)
+       - 1
+       - not converged in 800
+       - not converged in 800
+     * - ILU(1)
+       - 1.42
+       - 85
+       - 81
+     * - ILU(2)
+       - 1.84
+       - 67
+       - 61
+     * - ILU(3)
+       - —
+       - 53
+       - 48
+     * - ILU(4)
+       - —
+       - 45
+       - 40
+
+* **ONERA M6 wing, turbulent** (46,417 nodes, ``cases/onera_m6/turb_hexa.toml``). The state was
+  converged to a residual norm of 3.6e-13 (:math:`C_L` 0.271668, :math:`C_D` 0.0182939): 54
+  pseudo-transient steps with the exact matrix and ILU(1), then Newton steps without the time term by
+  the same solver (8.3e-5 to 1.1e-10 in three steps). Right-hand sides: the response to the angle of attack and the
+  pressure lift (``scripts/linear_solve_check.py``):
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - Partitions
+       - Restart
+       - Vectors, :math:`J` / :math:`J^T`
+       - Time [s], :math:`J` / :math:`J^T`
+       - Difference of the slopes
+     * - ILU(0)
+       - 1
+       - 200
+       - 674 / 744
+       - 214 / 242
+       - 3.0e-9
+     * - ILU(1)
+       - 1
+       - 200
+       - 366 / 398
+       - 135 / 148
+       - 3.2e-9
+     * - ILU(1)
+       - 1
+       - 500 (none)
+       - 316 / 340
+       - 140 / 162
+       - 1.9e-8
+     * - ILU(2)
+       - 1
+       - 200
+       - 263 / 294
+       - 126 / 150
+       - 6.1e-9
+     * - ILU(1), overlap 1
+       - 4
+       - 200
+       - 821 / 895
+       - 408 / 457
+       - 3.2e-9
+     * - ILU(1), overlap 1
+       - 4
+       - 500
+       - 688 / 770
+       - 469 / 522
+       - 1.5e-8
+     * - ILU(1), overlap 2
+       - 4
+       - 200
+       - 679 / 725
+       - 393 / 392
+       - 1.5e-8
+
+  Up to three such runs shared the machine, so the times are indicative.
+
+  All solves give a pressure lift slope of 0.0925181 per degree. Converged runs at
+  :math:`\alpha \pm 0.002` degrees give the same number to 4.5e-7 (central difference, fixed force
+  directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure
+  switch of the shock capturing is not smooth, so finite differences need small steps here.
+
+  One solve of :math:`J x = b` (440 vectors to 1e-9) gives the slopes of every coefficient with
+  :func:`~rans_warp.post.forces.force_derivatives`, at fixed force directions:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Slope per degree
+       - Linear solve
+       - Converged runs, :math:`\pm 0.002` degrees
+       - Relative difference
+     * - :math:`C_L`
+       - 0.092662032
+       - 0.092662074
+       - 4.5e-7
+     * - :math:`C_D`
+       - 0.0029440894
+       - 0.0029440932
+       - 1.3e-6
+     * - :math:`C_M`
+       - −0.032685533
+       - −0.032685563
+       - 9.3e-7
+     * - :math:`C_L`, viscous
+       - 1.4391780e-4
+       - 1.4391847e-4
+       - 4.7e-6
+     * - :math:`C_D`, viscous
+       - −2.0430069e-5
+       - −2.0429105e-5
+       - 4.7e-5
+
+  The converged state is harder than an intermediate one: at step 26 of the same run ILU(1) needed
+  91 / 88 vectors. Four partitions take 2.2 times the vectors of one. A larger
+  Krylov space or a second level of overlap recovers part of that.
+
+* **Force derivatives** (``tests/post/test_force_derivatives.py``): on a 33-node mixed mesh the
+  derivatives of all coefficients, pressure and viscous parts, equal central differences to 1.4e-8 or better
+  for Euler, Navier-Stokes and RANS, with every shock-capturing option, RC, QCR2000 and the
+  reconstructed viscous flux (best of three step sizes); four partitions give the serial values to
+  round-off.
+
+DPW-8 W1 and GPUs are still to be measured.
+
+.. _sec-results-adjoint:
+
+Results: steady adjoint (M12)
+-----------------------------
+
+Gradients of ``rans-warp adjoint`` against central differences of converged runs at :math:`D \pm h`
+(``scripts/adjoint_check.py``). The Taylor remainder :math:`|C(D + h) - C(D) - h\,dC/dD|` must fall by 4 when the
+step is halved.
+
+* **Small cases** (``tests/solver/test_adjoint.py``: an Euler bump with conservative unknowns, a laminar
+  and a turbulent plate with primitive unknowns, the last with the pressure switch, states converged to
+  1e-12 of the initial residual). Steps: :math:`\alpha` 0.1 degrees (turbulent: 0.02), Mach number
+  0.002 (0.0004), Reynolds number 4:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Case
+       - Derivative
+       - Adjoint
+       - Relative difference, :math:`h` / :math:`h/2`
+       - Ratio of the remainders
+     * - Euler, bump
+       - :math:`C_L` / :math:`\alpha`
+       - 0.0330074848
+       - 2.8e-06 / 7.0e-07
+       - 3.98
+     * -
+       - :math:`C_D` / :math:`\alpha`
+       - 0.00117146823
+       - 1.5e-05 / 3.7e-06
+       - 4.00
+     * -
+       - :math:`C_M` / :math:`\alpha`
+       - 0.00711371791
+       - 5.3e-06 / 1.3e-06
+       - 3.99
+     * -
+       - :math:`C_L` / :math:`M_\infty`
+       - −0.0678633665
+       - 2.5e-05 / 6.3e-06
+       - 3.99
+     * -
+       - :math:`C_D` / :math:`M_\infty`
+       - −0.00140936562
+       - 3.0e-05 / 7.6e-06
+       - 3.99
+     * -
+       - :math:`C_M` / :math:`M_\infty`
+       - −0.00479328166
+       - 1.7e-06 / 3.5e-07
+       - 4.00
+     * - laminar plate
+       - :math:`C_L` / :math:`\alpha`
+       - 0.0186458061
+       - 1.7e-06 / 4.2e-07
+       - 4.01
+     * -
+       - :math:`C_D` / :math:`\alpha`
+       - 0.0014729537
+       - 7.7e-06 / 1.9e-06
+       - 4.00
+     * -
+       - :math:`C_M` / :math:`\alpha`
+       - −0.00905457106
+       - 4.1e-07 / 1.0e-07
+       - 4.01
+     * -
+       - :math:`C_L` / :math:`M_\infty`
+       - −0.150141996
+       - 3.5e-05 / 8.8e-06
+       - 3.98
+     * -
+       - :math:`C_D` / :math:`M_\infty`
+       - −0.0240677845
+       - 2.8e-05 / 7.0e-06
+       - 3.99
+     * -
+       - :math:`C_M` / :math:`M_\infty`
+       - 0.0740619219
+       - 3.5e-05 / 8.6e-06
+       - 3.98
+     * -
+       - :math:`C_L` / :math:`Re`
+       - −2.52171191e-05
+       - 2.0e-05 / 5.0e-06
+       - 3.98
+     * -
+       - :math:`C_D` / :math:`Re`
+       - −3.42512056e-05
+       - 4.5e-05 / 1.1e-05
+       - 3.99
+     * -
+       - :math:`C_M` / :math:`Re`
+       - 1.87310434e-05
+       - 2.3e-05 / 5.6e-06
+       - 3.99
+     * - turbulent plate
+       - :math:`C_L` / :math:`\alpha`
+       - 0.0720779877
+       - 4.3e-08 / 1.1e-08
+       - 4.02
+     * -
+       - :math:`C_D` / :math:`\alpha`
+       - 0.00245396539
+       - 1.7e-06 / 4.3e-07
+       - 4.00
+     * -
+       - :math:`C_M` / :math:`\alpha`
+       - −0.0671871993
+       - 1.2e-07 / 3.1e-08
+       - 4.05
+     * -
+       - :math:`C_L` / :math:`M_\infty`
+       - −0.217058326
+       - 1.7e-06 / 4.1e-07
+       - 4.01
+     * -
+       - :math:`C_D` / :math:`M_\infty`
+       - −0.00423388028
+       - 1.7e-06 / 4.6e-07
+       - 4.01
+     * -
+       - :math:`C_M` / :math:`M_\infty`
+       - 0.224377883
+       - 1.6e-06 / 4.0e-07
+       - 4.00
+
+  The difference also falls by 4, as it is the error of the finite differences. The same file checks the
+  sideslip angle, three partitions against one device, the adjoint with the reconstructed viscous flux, the
+  estimate :math:`-\lambda^T R` against the actual change of the coefficients (0.5 %), and the
+  wall values of the fields.
+
+* **ONERA M6 wing, turbulent** (46,417 nodes, ``cases/onera_m6/turb_hexa.toml``), the exit gate of M12. All
+  states were converged below 1e-10 of the initial residual with Newton steps:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Step :math:`h`
+       - Adjoint
+       - Converged runs, :math:`h/2`
+       - Relative difference, :math:`h` / :math:`h/2`
+       - Ratio of the remainders
+     * - :math:`C_L` / :math:`\alpha` (degrees)
+       - 0.002
+       - 0.0923427426
+       - 0.0923427551
+       - 4.5e-07 / 1.4e-07
+       - 4.15
+     * - :math:`C_D` / :math:`\alpha` (degrees)
+       - 0.002
+       - 0.00768559691
+       - 0.00768559797
+       - 5.0e-07 / 1.4e-07
+       - 4.01
+     * - :math:`C_M` / :math:`\alpha` (degrees)
+       - 0.002
+       - −0.0326855327
+       - −0.0326855417
+       - 9.3e-07 / 2.8e-07
+       - 4.05
+     * - :math:`C_L` / :math:`M_\infty`
+       - 1e-4
+       - 0.710020951
+       - 0.710017712
+       - 1.5e-05 / 4.6e-06
+       - 4.00
+     * - :math:`C_D` / :math:`M_\infty`
+       - 1e-4
+       - 0.154985173
+       - 0.154984682
+       - 9.5e-06 / 3.2e-06
+       - 4.00
+     * - :math:`C_M` / :math:`M_\infty`
+       - 1e-4
+       - −0.564106116
+       - −0.564102917
+       - 1.7e-05 / 5.7e-06
+       - 4.00
+
+  The adjoints of lift, drag and moment took 402, 381 and 424 Krylov vectors to 1e-8 (ILU(1), one partition,
+  about 3 minutes each on one CPU core). With :math:`\pm 0.02` degrees the finite differences are off by 5e-4
+  to 1e-3 (:ref:`sec-results-linearized`): the range in which the coefficients are smooth is small on this
+  transonic case.
+
+DPW-8 W1 and GPUs are still to be measured.
+
+.. _sec-results-shape:
+
+Results: mesh derivatives, shape gradients and mesh motion (M13)
+----------------------------------------------------------------
+
+* **Derivatives of the residual in the node positions** (``tests/discretization/test_mesh_derivatives.py``, a 33-node mixed mesh
+  with random displacements, one equation at a time). Reference: differences of discretizations built again on moved meshes,
+  with a new search of the closest wall points. For 13 combinations of equations, stabilization, shock capturing and
+  turbulence options the transposed product agrees to 1e-8 and the forward product to 1e-7, which is the error of the
+  reference (it falls with the first power of the step, as the wall bends). The two products agree with each other to
+  3e-12. Holding only the wall distance, only the cell widths or only the open-boundary gradients fixed changes
+  the result by 130 %, 0.7 % and 9 %.
+* **Shape gradients on small cases** (``tests/solver/test_adjoint.py``): a bulge of the wall for the Euler bump, the laminar and
+  the turbulent plate, and twist for the laminar one, against converged runs on moved meshes. Largest relative difference at
+  the smaller step 2.3e-5, 1.7e-5 and 3.2e-6; the Taylor remainder falls by 4 when the step is halved.
+* **ONERA M6 wing, turbulent** (46,417 nodes, 1,453 on the wing). Twist: linear along the span. Bump: a Gaussian
+  bulge on the upper side with a radius of half a chord. The mesh follows the wall, the wall distance is computed again, and
+  all states are converged below 1e-10 of the initial residual:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Step :math:`h`
+       - Adjoint
+       - Converged runs, :math:`h/2`
+       - Relative difference, :math:`h` / :math:`h/2`
+       - Ratio of the remainders
+     * - :math:`C_L` / twist (degrees)
+       - 0.002
+       - 0.0379672256
+       - 0.0379672124
+       - 8.6e-07 / 3.5e-07
+       - 4.30
+     * - :math:`C_D` / twist (degrees)
+       - 0.002
+       - 0.00355873053
+       - 0.00355872954
+       - 6.8e-07 / 2.8e-07
+       - 4.01
+     * - :math:`C_M` / twist (degrees)
+       - 0.002
+       - −0.0166640079
+       - −0.0166639977
+       - 1.5e-06 / 6.1e-07
+       - 4.04
+     * - :math:`C_L` / bump (chords)
+       - 4e-6
+       - 2.924166
+       - 2.92416591
+       - 1.2e-07 / 3.1e-08
+       - 4.01
+     * - :math:`C_D` / bump (chords)
+       - 4e-6
+       - 0.306026647
+       - 0.30602664
+       - 8.6e-08 / 2.3e-08
+       - 3.99
+     * - :math:`C_M` / bump (chords)
+       - 4e-6
+       - −2.28716099
+       - −2.28716092
+       - 1.1e-07 / 2.9e-08
+       - 4.01
+
+  All twist and bump gradients of the three coefficients take one sweep each, 30 s in total. A first run with bumps of
+  :math:`\pm 10^{-5}` chords had one shape whose residual stalled at 4e-6 of the initial one, on the
+  :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>`; the smaller steps of the table do not meet it.
+* **Mesh motion on the ONERA M6 grid** (first cells 8e-6 high): no inverted cells in any case, and the distance of the
+  first nodes from the wall changes by
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Motion of the wing
+       - Smallest / largest ratio
+     * - twist 5 degrees at the tip
+       - 0.998 / 1.006
+     * - twist 15 degrees at the tip
+       - 0.991 / 1.042
+     * - bending, tip up by 10 % of the span
+       - 0.994 / 1.019
+     * - bending, tip up by 25 % of the span
+       - 0.995 / 1.111
+     * - thickness +30 %
+       - 0.995 / 1.074
+
+  One motion takes 0.8 s and its transpose 1.9 s on one CPU core.
+
+DPW-8 W1 and GPUs are still to be measured.
+
+.. _sec-results-design:
+
+Results: shape design (M14)
+---------------------------
+
+* **Optimizer** (``tests/design/test_sqp.py``): the known solutions of Hock-Schittkowski problems 35 and 71, of the
+  Rosenbrock function and of a curved equality constraint (Maratos effect) in 10, 13, 40 and 14 evaluations. Random quadratic
+  problems satisfy the optimality conditions to 2e-13. IPOPT (cyipopt 1.8.0) gives the same solution through the same interface.
+* **Geometry** (``tests/design/test_ffd_geometry.py``): the volume of a lens-shaped body from its walls equals the sum of its cells to 1e-12
+  before and after a deformation, and the embedded thickness points follow the walls.
+* **Total gradients** (``tests/design/test_design.py``): an Euler and a laminar airfoil at a deformed shape against converged flows of nearby
+  designs.
+
+**NACA 0012, inviscid**, :math:`M = 0.8`, :math:`\alpha = 1.25^\circ` (``cases/naca0012``: 10,466 nodes, 16 control points and the angle of attack;
+lift constant, volume not smaller).
+
+Gradients at an optimized design with displacements up to 1.6 % of the chord (``scripts/design_check.py``, scaled variables, flows converged to 1e-10):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Direction
+     - Adjoint
+     - Converged flows, :math:`h = 10^{-5}`
+     - Relative difference
+     - Ratio of the remainders
+   * - :math:`C_D`
+     - angle of attack
+     - 0.0106928001
+     - 0.0106927996
+     - 4.5e-08
+     - 4.00
+   * - :math:`C_L`
+     - angle of attack
+     - 0.89609287
+     - 0.89609289
+     - 2.2e-08
+     - 4.03
+   * - :math:`C_D`
+     - control point 4, upper side
+     - 5.86350101e-4
+     - 5.86351489e-4
+     - 2.4e-06
+     - 4.01
+   * - :math:`C_L`
+     - control point 4, upper side
+     - 0.0584713416
+     - 0.0584714569
+     - 2.0e-06
+     - 4.01
+   * - :math:`C_D`
+     - random, all variables
+     - 1.03308381e-3
+     - 1.03310437e-3
+     - 2.0e-05
+     - 3.99
+   * - :math:`C_L`
+     - random, all variables
+     - 0.324300414
+     - 0.324302792
+     - 7.3e-06
+     - 3.98
+
+With larger steps the central differences disagree, for :math:`h = 2\times10^{-5}` by up to 4e-3 and for :math:`4\times10^{-4}` by up to 7 %, because cells
+switch the branch of the piecewise smooth residual. The largest jump at :math:`h = -10^{-4}` is in a cell below the airfoil at 43 % of the
+chord. For the angle of attack and the control point the side without a switch follows the adjoint slope up to
+:math:`4\times10^{-4}`: the remainder falls by 4 per halved step.
+
+The optimization converges after 24 flow and 40 adjoint solutions, 21 minutes on one CPU core:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - :math:`C_D`
+     - :math:`C_L`
+     - :math:`C_M`
+     - :math:`\alpha`
+     - Volume
+   * - start
+     - 0.022708
+     - 0.328316
+     - −0.03464
+     - 1.250°
+     - 1
+   * - design
+     - 0.002719
+     - 0.328318
+     - −0.10711
+     - −0.232°
+     - 1.0000
+
+.. image:: figures/naca0012_design_light.png
+   :class: only-light
+   :alt: Pressure coefficient and section of the NACA 0012 before and after the optimization; the strong shock at 62 % of the
+         upper side disappears and the lift moves to the rear.
+
+.. image:: figures/naca0012_design_dark.png
+   :class: only-dark
+   :alt: Pressure coefficient and section of the NACA 0012 before and after the optimization; the strong shock at 62 % of the
+         upper side disappears and the lift moves to the rear.
+
+IPOPT, stopped after 18 designs before it had converged, was in the same region: 26.9 counts at :math:`C_L = 0.3290` and 27.3 counts at 0.3284. The valley
+is flat along some combinations of the variables, and both optimizers slow down there.
+
+Drag falls by 88 %. The strong shock on the upper side is gone, and the lift has moved to the rear, which triples the pitching moment, as
+nothing constrains it here. Part of the remaining 27 counts is discretization error of this grid.
+Produced by ``rans-warp design cases/naca0012/case.toml`` and
+``python scripts/plot_airfoil_design.py cases/naca0012/output naca0012``.
+
+**ONERA M6, turbulent**, :math:`M = 0.8395` (46,417 nodes; 48 control points, 3 twist angles and the angle of attack). Gradients at a
+random deformed wing (up to 5 % of the limits of the variables: 0.05 % of the chord and 0.15 degrees), along a
+random direction in all 52 variables, flows converged to 1e-10:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Adjoint
+     - Converged flows, :math:`h = 10^{-4}`
+     - Relative difference, :math:`2h` / :math:`h`
+     - Ratio of the remainders
+   * - :math:`C_D`
+     - 0.0175559303
+     - 0.0175559302
+     - 1.2e-08 / 4.4e-09
+     - 4.00
+   * - :math:`C_L`
+     - 0.206791051
+     - 0.206791052
+     - 1.7e-08 / 4.5e-09
+     - 4.02
+
+A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core. The optimization of
+``cases/onera_m6/turb_hexa.toml`` is left for a GPU.
+
+**RAE 2822, turbulent**, :math:`M = 0.729`, :math:`\alpha = 2.31^\circ`, :math:`Re = 6.5\times10^6` (``cases/rae2822``; 16 control points and the angle of attack;
+lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). The optimization was stopped
+by its time limit *before it had converged*; the best design:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - :math:`C_D`
+     - Pressure part
+     - Viscous part
+     - :math:`C_L`
+     - :math:`C_M`
+     - :math:`\alpha`
+     - Smallest thickness ratio
+   * - start
+     - 0.013571
+     - 0.007900
+     - 0.005670
+     - 0.756230
+     - −0.09933
+     - 2.310°
+     - 1
+   * - best design
+     - 0.010273
+     - 0.004525
+     - 0.005748
+     - 0.756191
+     - −0.09934
+     - 2.262°
+     - 0.985
+.. image:: figures/rae2822_design_light.png
+   :class: only-light
+   :alt: Pressure coefficient and section of the RAE 2822 before and after the optimization; the shock at 53 % of the
+         upper side gives way to a gradual recompression.
+
+.. image:: figures/rae2822_design_dark.png
+   :class: only-dark
+   :alt: Pressure coefficient and section of the RAE 2822 before and after the optimization; the shock at 53 % of the
+         upper side gives way to a gradual recompression.
+
+Drag falls by 24 %, all of it pressure drag: the shock on the upper side gives way to a gradual recompression. A second run from the undeformed flow to
+this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.28, so a further reduction is
+likely. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
+falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core. The gradients of this case were not
+compared with converged flows separately.
+
+.. _sec-results-lfd:
+
+Results: linearized frequency domain (M15)
+------------------------------------------
+
+**The residual on moving meshes** (``tests/discretization/test_unsteady.py``; Euler, Navier-Stokes and RANS, all cell types):
+
+* A uniform flow has zero residual for random node velocities, and stays uniform over BDF2 steps through a mesh that turns and deforms (1e-12).
+* For an observer moving at constant velocity the residual is that of the steady flow, transformed, to round-off.
+* The mass matrix equals finite differences of the residual, and partitioned products equal serial ones.
+* A density wave in a uniform flow, an exact unsteady solution, on a mesh of mixed cells with a non-uniform velocity: the residual falls by 3.7 when
+  the mesh size is halved. Without the terms of the mesh velocity, or without the time derivative, it is about 100 times larger.
+
+**Linear solves** (``tests/solver/test_lfd.py``): equal to a dense solution to 1e-8 for real, imaginary and complex :math:`s`.
+
+**The gate** (``scripts/lfd_check.py``). At zero frequency, pitch of the whole mesh against the slope in the angle of attack, which does not use the mesh derivatives:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Case
+     - :math:`C_L`
+     - :math:`C_D`
+     - :math:`C_M`
+   * - bump, Euler; plates, laminar and turbulent (small tests)
+     - ≤ 6e-11
+     - ≤ 7e-11
+     - ≤ 6e-11
+   * - NACA 0012, Euler, :math:`M = 0.8`
+     - 5.9e-07
+     - 4.9e-07
+     - 1.1e-06
+   * - ONERA M6, turbulent
+     - 4.6e-09
+     - 1.9e-08
+     - 5.4e-09
+
+The small tests against BDF2 over three periods (10 steps each, :math:`k = 0.3`, pitch and plunge, amplitude 1e-4) agree in amplitude and
+phase to 1e-7 or better.
+
+**NACA 0012, Euler**, :math:`M = 0.8`, :math:`\alpha = 1.25^\circ`, :math:`k = 0.1` (10,466 nodes, shocks on both sides). Magnitude, and phase in degrees ahead of the
+motion, per radian of pitch about the quarter chord and per chord of plunge:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Coefficient
+     - LFD
+     - LFD with the factor of BDF2, 12 steps per period
+     - Largest difference in 12 BDF2 steps from the predicted states
+     - Difference after 9 periods from the steady flow
+   * - pitch
+     - :math:`C_L`
+     - 7.68402, −33.150
+     - 7.26620, −32.268
+     - 2.6e-04
+     - 1.3e-04
+   * - pitch
+     - :math:`C_D`
+     - 0.686962, −27.432
+     - 0.661087, −26.859
+     - 1.6e-04
+     - 9.3e-05
+   * - pitch
+     - :math:`C_M`
+     - 0.961660, 134.376
+     - 0.879002, 135.657
+     - 8.5e-04
+     - 2.0e-04
+   * - plunge
+     - :math:`C_L`
+     - 1.54367, −128.004
+     - 1.57745, −129.382
+     - 5.8e-05
+     -
+   * - plunge
+     - :math:`C_D`
+     - 0.0848483, −141.053
+     - 0.0860855, −143.407
+     - 5.8e-05
+     -
+   * - plunge
+     - :math:`C_M`
+     - 0.209461, 37.631
+     - 0.209508, 35.930
+     - 1.7e-04
+     -
+
+* Differences are relative to the magnitude; the amplitude was 1e-5. The first check starts the integration from the states that LFD predicts, the
+  second from the steady flow, without any use of the LFD solution. There the harmonic still changed by 2e-4 to 5e-4 over the last period, more than
+  its difference from LFD. After three periods (24 steps each) the transient still left 2e-3 to 1.4e-2.
+* The LFD columns differ by up to 9 %: the temporal error of BDF2 with 12 steps per period.
+* The nine periods took 11 minutes, one LFD solution 25 seconds on the same CPU core.
+* At zero frequency the lift slope is 15.9, twice the magnitude at :math:`k = 0.1`: transonic loads depend strongly on the frequency.
+
+**ONERA M6, turbulent**, :math:`M = 0.8395`, :math:`\alpha = 3.06^\circ`, :math:`k = 0.1` (46,417 nodes, one partition). Pitch about the moment center, three BDF2 steps
+of a twelfth of a period from the predicted states, amplitude 1e-5. No integration from the steady flow was made here, because full periods
+take hours on a CPU:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Coefficient
+     - LFD
+     - LFD with the factor of BDF2
+     - Largest difference in 3 BDF2 steps
+   * - pitch
+     - :math:`C_L`
+     - 5.10813, −1.916
+     - 5.05819, −1.928
+     - 3.4e-05
+   * - pitch
+     - :math:`C_D`
+     - 0.471412, 7.012
+     - 0.476371, 6.983
+     - 9.3e-05
+   * - pitch
+     - :math:`C_M`
+     - 1.89454, −172.581
+     - 1.89869, −172.202
+     - 5.2e-05
+   * - plunge
+     - :math:`C_L`
+     - 1.01855, −100.694
+     - 1.08443, −103.174
+     - 7.0e-07
+   * - plunge
+     - :math:`C_D`
+     - 0.0400699, −85.771
+     - 0.0438976, −88.433
+     - 9.3e-06
+   * - plunge
+     - :math:`C_M`
+     - 0.373607, 84.818
+     - 0.400973, 82.493
+     - 2.5e-06
+
+The complex solves at :math:`i\omega` take 394 (pitch) and 352 (plunge) Krylov vectors, 7.5 and 9 minutes on one CPU core; the real one at zero
+frequency 448 vectors and 7 minutes.
+
+**Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
+:cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`k`
+     - Theory
+     - NACA 0012
+     - 4 % thick
+   * - 0.1
+     - 0.848, −2.6°
+     - 0.809, −6.1°
+     - 0.826, −4.1°
+   * - 0.3
+     - 0.717, 13.7°
+     - 0.655, 8.3°
+     - 0.696, 11.3°
+   * - 0.8
+     - 0.875, 56.2°
+     - 0.755, 51.0°
+     - 0.839, 53.1°
+
+The profile of 4 % is the same mesh with its thickness reduced to a third. It is within 5 % and 3 degrees of the theory, about half
+the difference of the 12 % profile. Compressibility, which the theory leaves out, and the grid are part of the rest; they were not separated.
+
+**Preconditioner.** Krylov vectors to 1e-8 for pitch of the NACA 0012 at :math:`M = 0.8`, ILU(1) of :math:`J+\theta\omega M`:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`k`
+     - :math:`\theta = 0`
+     - 0.25
+     - 0.5
+     - 1
+   * - 0.1
+     - 102
+     - 104
+     - 108
+     - 124
+   * - 0.8
+     - 771
+     - 241
+     - 159
+     - 135
+
+.. _sec-results-aeroelastic:
+
+Results: aeroelasticity (M16)
+-----------------------------
+
+**Parts with known solutions** (``tests/aeroelastic``):
+
+* Typical section with the aerodynamics of :cite:t:`theodorsen1935` (R. T. Jones' approximation of the lag function), three ratios of the natural
+  frequencies: flutter speed, frequency and density agree with a separate V-g solution to 4e-5 or better, for fixed density and for fixed velocity.
+* Forces that do not depend on the frequency: every root equals that of the polynomial eigenvalue problem to 1e-9. Divergence is found at its exact dynamic pressure.
+* Splines: virtual work, total force and total moment are conserved to round-off, and rigid motions are reproduced, for tilted planes too.
+* Generalized forces: plunge and pitch rows equal the lift, drag and moment of ``rans-warp lfd`` for Euler, laminar and RANS flow at :math:`s=0` and
+  :math:`0.7i`. At :math:`k=0` the matrix equals differences of converged flows on displaced meshes to 2e-6.
+* The same result from rigid motions and from motions at points, in different units, and on two partitions.
+
+**AGARD wing 445.6** (``scripts/agard_445_6.py``, ``cases/agard445``). Weakened model 3 in air :cite:p:`yates1987`: swept, tapered, 4 % thick, zero incidence,
+five modes with the measured frequencies, no structural damping, inviscid flow. The density is that of each test point. Speed index
+:math:`V/(b_s\omega_\alpha\sqrt\mu)` of the flutter point in the first bending mode, the mode of the test, and its frequency over that of the first
+torsion mode. The coarse grid has 14,872 nodes, the default one 54,429:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`M`
+     - Speed index, test
+     - Coarse grid
+     - Default grid
+     - Frequency ratio, test
+     - Coarse grid
+   * - 0.499
+     - 0.4459
+     - 0.4455 (−0.1 %)
+     - 0.4468 (+0.2 %)
+     - 0.535
+     - 0.581
+   * - 0.678
+     - 0.4174
+     - 0.4225 (+1.2 %)
+     - 0.4225 (+1.2 %)
+     - 0.472
+     - 0.524
+   * - 0.901
+     - 0.3700
+     - 0.3461 (−6.5 %)
+     - 0.3432 (−7.2 %)
+     - 0.423
+     - 0.405
+   * - 0.954
+     - 0.3059
+     - 0.2966 (−3.0 %)
+     - 0.2705 (−11.6 %)
+     - 0.381
+     - 0.357
+   * - 0.957
+     - 0.3095
+     - 0.2927 (−5.4 %)
+     - 0.2626 (−15.2 %)
+     - 0.367
+     - 0.353
+   * - 0.960
+     - 0.3076
+     - 0.2875 (−6.5 %)
+     - 0.2542 (−17.4 %)
+     - 0.365
+     - 0.349
+   * - 1.072
+     - 0.3201
+     - 0.4765 (+49 %)
+     - 0.4645 (+45 %)
+     - 0.362
+     - 0.550
+   * - 1.141
+     - 0.4031
+     - 0.7256 (+80 %)
+     - 0.6737 (+67 %)
+     - 0.459
+     - 0.838
+
+Up to :math:`M = 0.901` the grids differ by less than 1 %, and the results are within 7.2 % of the test. In the transonic dip the result depends on the
+grid: at :math:`M = 0.954`, 0.957 and 0.960 the finer one lowers the speed index by 9 %, 10 % and 12 %, away from the test, so the smaller differences on the
+coarse grid are not evidence of accuracy, and the values on the default grid are not shown to be converged either. At supersonic speed the results do not
+agree with the test:
+
+* First bending flutters at a much higher speed than in the test.
+* The second bending mode loses its damping first, at a speed index of 0.350 (:math:`M = 1.072`; 0.407 on the default grid) and 0.367 (1.141; 0.347 on the
+  default grid), with a frequency ratio of 1.39 to 1.42. Where these speeds are close to the test it is by coincidence: it is another mode at more than three times
+  the frequency. At :math:`M = 1.072` structural damping of 0.5 % of the critical one moves this point above first bending on the coarse grid, 0.2 % on the default one;
+  at 1.141 it takes between 1 and 2 % on the coarse grid, between 0.5 and 1 % on the default one.
+
+:cite:t:`silva2014` also report an unstable third mode (second bending) in Euler solutions at supersonic speed, which viscous flow stabilizes. The RANS
+trials below agree with that.
+
+RANS trials (``--viscous``, SA-neg, fully turbulent, ``case_rans.toml``) on two grids with a boundary layer that are much coarser than the default one of 703,405 nodes, which
+has not been run: 8,262 nodes with a wall spacing of 1e-3 chords, and 42,687 nodes with 1e-4 chords (default: 2.5e-5). Speed index:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`M`
+     - Test
+     - 8,262 nodes
+     - 42,687 nodes
+   * - 0.960
+     - 0.3076
+     - 0.3501 (+13.8 %)
+     - 0.3264 (+6.1 %)
+   * - 1.072
+     - 0.3201
+     - 0.3472 (+8.5 %)
+     - 0.3393 (+6.0 %)
+   * - 1.141
+     - 0.4031
+     - 0.4286 (+6.3 %)
+     - 0.5196 (+28.9 %)
+
+With four partitions on 8,262 nodes the speed indices differ by at most 1.3e-5. First bending is the only mode that flutters in these trials, without structural damping: second bending keeps its damping, unlike in the inviscid flows. The speed
+indices are not grid-converged (at :math:`M = 1.141` the finer grid moves away from the test), so they say nothing yet about accuracy. The trials set
+three choices of the case file:
+
+* ILU(1). With ILU(0) at :math:`M = 0.96` on 42,687 nodes, the linear solves stopped at relative residuals of 0.1 to 0.9 after 100 Krylov vectors, and most matrix-free solves failed.
+* Matrix-free products from the first step. With the assembled Jacobian at the start, the flow at :math:`M = 1.072` on 8,262 nodes took 207 steps, mostly with partial updates, instead of 37.
+* A steady residual of 1e-6 of the initial one. With 1e-8 the speed index on 8,262 nodes changes by less than 1e-9, and on 42,687 nodes at :math:`M = 1.072` the matrix-free solves
+  began to fail below 1e-5.
+
+In inviscid flow on the coarse grid below :math:`M = 1`, structural damping of 1 % raises the speed index by at most 5.4 %, the calculated instead of the
+measured frequencies by at most 0.4 %, and two or four modes instead of five change it by at most 1.7 %.
+
+Two errors were found on the way. The supersonic steady flows stalled with SER and the assembled Jacobian (a cycle of growing
+CFL number and halved steps at CFL 10) and converge in 25 steps with ``controller = "ahrabi"`` and matrix-free products from the start. With forces only up to twice the
+reduced frequency of the test, second bending seemed unstable from zero speed, because the forces of the last computed frequency are used above it.
+
+On the default grid the steady flows at :math:`M = 0.499` and 1.072 do not reach the tolerance of the case, 1e-8 of the initial residual. Newton's method stalls
+between 1e-5 and 1e-6 with both controllers tried at 0.499, and the residual then grows again as the CFL number is cut. At 1.072, three nodes in the thin cells just behind the
+trailing-edge corner of the tip hold half of the square of the residual. These two flows were therefore run with ``--rel-tol 2e-5``. At :math:`M = 0.499`
+the forces about this flow and about one at 1.7e-6 agree to 1e-4 at :math:`k = 0` and 0.207, and the speed index to 5e-6; the same check was not made at 1.072.
+
+**Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
+settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
+gave 168.8 lbf/ft² and 4.30 Hz. The test gas was R-12 with :math:`\gamma = 1.136`; the code has :math:`\gamma = 1.4`.

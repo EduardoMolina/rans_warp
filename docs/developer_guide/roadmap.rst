@@ -72,7 +72,8 @@ repository root; this page tracks status.
    * - M8
      - URANS
      - BDF2 with PTC sub-iterations
-     - Planned
+     - Postponed; a minimal version (prescribed mesh motion, constant time step) exists as the
+       verification reference of M15 (:mod:`rans_warp.solver.bdf2`)
    * - M9
      - Post-processing
      - Forces, :math:`C_p`/:math:`C_f`, sections, restart
@@ -80,10 +81,63 @@ repository root; this page tracks status.
    * - M10
      - Applications
      - DPW-8 (CRM wing-body) and HLPW-6 (CRM-HL)
-     - Planned
+     - Planned (buffet cases wait for M8)
+   * - M11
+     - Exact linearization
+     - Transposed products with every coefficient differentiated, exact
+       assembled Jacobian, force derivatives, transposed preconditioners and
+       halo exchange; linear solves without the time term
+     - In progress: transposed products (one device), assembled Jacobian
+       (:mod:`rans_warp.discretization.linearization`) and solves with
+       :math:`J` and :math:`J^T` (:mod:`rans_warp.solver.linearized`) and
+       force derivatives (:func:`rans_warp.post.forces.force_derivatives`)
+       done, checked on ONERA M6; W1 to do
+   * - M12
+     - Steady adjoint
+     - Euler and RANS-SA adjoint for lift, drag and moment
+     - Done on the CPU: ``rans-warp adjoint`` (:mod:`rans_warp.solver.adjoint`),
+       gradients in :math:`\alpha`, :math:`\beta`, Mach and Reynolds number;
+       gate passed on ONERA M6 (:ref:`sec-results-adjoint`). GPU runs and W1 to do
+   * - M13
+     - Mesh derivatives and motion
+     - Residual derivatives with respect to the node positions, mesh motion
+       and its transpose (shared by M14 and M15)
+     - Done on the CPU: exact transposed product, forward product by differences, shape gradients
+       (``rans-warp adjoint --shape``) and mesh motion (:doc:`../theory_manual/mesh_derivatives`);
+       gate passed on ONERA M6 (:ref:`sec-results-shape`). GPU runs and W1 to do
+   * - M14
+     - Shape design
+     - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
+     - Done on the CPU: ``rans-warp design`` (:doc:`../theory_manual/design`), own SQP optimizer or IPOPT;
+       gradients checked on NACA 0012 and ONERA M6, lift-constrained drag minimization of airfoils
+       (:ref:`sec-results-design`). Optimization of ONERA M6 on a GPU to do
+   * - M15
+     - Linearized frequency domain
+     - Consistent SUPG mass matrix, ALE terms, complex GMRES
+     - Done on the CPU: ``rans-warp lfd`` (:doc:`../theory_manual/lfd`), pitch and plunge or any mode shape;
+       gate against BDF2 passed on small cases, a transonic NACA 0012 and ONERA M6 (:ref:`sec-results-lfd`). GPU runs to do
+   * - M16
+     - Aeroelasticity
+     - Modal mapping, generalized aerodynamic forces, p-k flutter
+     - Done on the CPU: ``rans-warp gaf`` and ``rans-warp flutter`` (:doc:`../theory_manual/aeroelasticity`). AGARD 445.6, inviscid: within
+       7.2 % of the test up to Mach 0.901, 12 % to 17 % too low at 0.954 to 0.960 on the finer grid and not grid-converged there, first bending 45 % to 80 % too high
+       at Mach 1.072 and 1.141 (:ref:`sec-results-aeroelastic`). RANS on coarse grids: first bending
+       flutters first at Mach 0.960, 1.072 and 1.141, as in the test. Finer grids, RANS on the default grid and the Benchmark Supercritical Wing on a GPU to do
+
+M11 to M16 were added on 2026-12-23, when the adjoint and the linearized
+frequency domain took priority over production URANS. ``ROADMAP.md`` lists
+their contents and exit gates.
 
 Known risks
 -----------
+
+* **Linear solves without the time term** (M11): the adjoint and the LFD
+  systems have no pseudo-time term and need a tight tolerance. With ILU(1) they
+  reach 1e-8 on the turbulent ONERA M6 wing in 366 (:math:`J`) and 398
+  (:math:`J^T`) vectors on one partition, but in 821 and 895 on four
+  (:ref:`sec-results-linearized`). W1 is not tested: on Level 2, Jacobian-free solves
+  already reach the 100-vector limit unconverged above CFL 2000. If the counts
+  grow with the grid or the partitions: a coarse level or Krylov recycling before M12.
 
 * **Memory on the largest grids**: a 6x6 double block is 288 bytes and rows
   hold about 15 (tetrahedra) to 27 (hexahedra) blocks, so the Jacobian and

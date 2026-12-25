@@ -159,7 +159,7 @@ class BlockILUSmoother:
         self._norms = wp.zeros(2, dtype=wp.float64, device=dev)
         self._state = wp.zeros(3, dtype=wp.int32, device=dev)
         self._diverged = wp.zeros(1, dtype=wp.int32, device=dev)
-        self._graph = GraphRunner(dev, lambda: self._iterate(self._v_in, self._x_out), capture)
+        self._graph = GraphRunner(dev, lambda s: s._iterate(s._v_in, s._x_out), capture, owner=self)
 
     @property
     def shape(self) -> tuple[int, int]:

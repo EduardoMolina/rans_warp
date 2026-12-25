@@ -1,0 +1,84 @@
+# AGARD wing 445.6, weakened model 3 in air at M = 0.960: steady RANS (SA-neg), generalized forces, flutter.
+# Made for GPUs: the default grid has 0.7 million nodes. Grid and all Mach numbers from 0.96 up:
+#   python scripts/agard_445_6.py --viscous --mach 0.96,1.072,1.141 --partitions 4 --verbose
+# By hand, after `python scripts/agard_445_6.py --viscous --grid-only`: rans-warp run, gaf and flutter with this file.
+# Reynolds number and temperature follow from the velocity, dynamic pressure and Mach number of the test (experiment.json):
+# speed of sound V / M, density 2 q / V^2, Sutherland's law. The script sets them for every Mach number.
+# Tried on the CPU with 8,262 and 42,687 nodes (docs/verification, AGARD wing 445.6); the default grid has not been run.
+# Fully turbulent: transition is not modelled, although part of the boundary layer may have been laminar at this Reynolds number.
+
+[mesh]
+file = "agard445_rans.su2"               # in root chords, 21.96 in
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.960
+alpha = 0.0
+reynolds = 6.46e5                        # on the root chord
+reference_temperature = 257.8
+sutherland_temperature = 110.4
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true
+
+[boundaries]
+wing = "no_slip_adiabatic"
+symmetry = "slip_wall"
+farfield = "farfield"
+
+[reference]
+area = 1.133880
+length = 1.0
+moment_center = [0.0, 0.0, 0.0]
+markers = ["wing"]
+
+[discretization]                         # as cases/DPW8-W1/case.toml
+variables = "primitive"
+shock_capturing = true
+sc_method = "pressure"
+sc_pressure_kappa = 0.5
+sc_pressure_ramp = [0.05, 0.2]
+viscous_strong_residual = false          # the exact Jacobian needs it
+
+[solver]
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+omega_min = 0.1
+max_change = 0.2
+linear_tol = 1e-3
+linear_restart = 100
+linear_maxiter = 100
+preconditioner = "iluk"                  # ILU(0) is too weak here: it leaves linear residuals of 0.1 to 0.9, and most JFNK solves fail
+ilu_fill = 1
+cfl_cap = 1000.0
+jfnk_below = 1.0                         # exact products from the start: with the assembled Jacobian the supersonic flows crawl
+jfnk_epsilon = 1.5e-6
+jfnk_norm = "scaled"
+max_iterations = 300
+rel_tol = 1e-6                           # 1e-8 changes the flutter speed index by less than 1e-9 and nears the round-off of the products
+turbulence_scale = 1000.0
+
+[lfd]
+linear_tol = 1e-5
+
+[aeroelastic]
+structure = "structure.json"             # inch, pound-force, second
+grid_unit = 21.96
+transfer = "plate"
+reduced_frequencies = [0.0, 0.039, 0.079, 0.118, 0.158]
+
+[flutter]
+density = 5.753e-9                       # lbf s2/in4 (2 q / V^2; 5.934e-9 from the mass ratio of 225.82)
+dynamic_pressures = [0.02, 1.0]          # psi
+points = 75
+
+[output]
+directory = "output"
+name = "agard445_rans"
+restart_interval = 10

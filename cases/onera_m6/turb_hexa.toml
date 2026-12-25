@@ -73,6 +73,21 @@ max_iterations = 150
 rel_tol = 1e-10
 turbulence_scale = 1000.0
 
+[design]                               # rans-warp design: drag at constant lift (a GPU is recommended)
+objective = "CD"
+alpha = [1.06, 5.06]
+max_iterations = 20
+
+[design.ffd]
+points = [8, 4, 2]                     # 48 control points move, 3 span stations twist
+shape_limit = 0.01                     # local chords
+twist_limit = 3.0                      # degrees
+
+[design.constraints]
+CL = "baseline"
+volume = { min = 1.0 }
+thickness = { min = 0.95, chord = [0.1, 0.3, 0.5, 0.75], span = [0.1, 0.5, 0.9] }
+
 [output]
 directory = "output"
 name = "onera_m6_turb_hexa"
