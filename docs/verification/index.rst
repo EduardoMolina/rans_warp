@@ -2405,7 +2405,7 @@ has not been run: 8,262 nodes with a wall spacing of 1e-3 chords, and 42,687 nod
      - 0.4286 (+6.3 %)
      - 0.5196 (+28.9 %)
 
-First bending is the only mode that flutters in these trials, without structural damping: second bending keeps its damping, unlike in the inviscid flows. The speed
+With four partitions on 8,262 nodes the speed indices differ by at most 1.3e-5. First bending is the only mode that flutters in these trials, without structural damping: second bending keeps its damping, unlike in the inviscid flows. The speed
 indices are not grid-converged (at :math:`M = 1.141` the finer grid moves away from the test), so they say nothing yet about accuracy. The trials set
 three choices of the case file:
 
