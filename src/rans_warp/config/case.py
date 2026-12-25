@@ -174,7 +174,7 @@ class MeshConfig:
     Attributes
     ----------
     file : pathlib.Path
-        Mesh file (CGNS, SU2 or VTK), absolute.
+        Mesh file (CGNS, SU2, UGRID or VTK), absolute.
     fix : bool
         Repair cell orientation and orient boundary faces outward.
     reorder : {"none", "rcm"}

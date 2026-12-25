@@ -3,10 +3,10 @@
 Commands
 --------
 ``mesh-info FILE``
-    Read a mesh (CGNS, SU2 or VTK) and print its size, markers and the
+    Read a mesh (CGNS, SU2, UGRID or VTK) and print its size, markers and the
     orientation/boundary consistency checks.
 ``convert INPUT OUTPUT``
-    Convert a mesh between CGNS (``.cgns``), SU2 (``.su2``) and VTK
+    Convert a mesh between CGNS (``.cgns``), SU2 (``.su2``), UGRID (``.ugrid``) and VTK
     (``.vtu``); with ``--boundary FILE.vtp`` also write the boundary surface. A 2-D SU2
     file becomes one layer of cells with ``--width W``.
 ``run CASE.toml``
@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file")
     p.set_defaults(func=_cmd_mesh_info)
 
-    p = sub.add_parser("convert", help="convert a mesh between CGNS, SU2 and VTK")
+    p = sub.add_parser("convert", help="convert a mesh between CGNS, SU2, UGRID and VTK")
     p.add_argument("input")
     p.add_argument("output")
     p.add_argument("--boundary", help="also write the boundary surface to this .vtp file")
