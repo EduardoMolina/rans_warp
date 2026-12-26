@@ -23,6 +23,7 @@ import warp as wp
 import warp.sparse as wps
 from warp.optim.linear import LinearOperator, preconditioner
 
+from rans_warp.linalg.krylov import mark_linear
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
 from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
@@ -179,7 +180,8 @@ class Preconditioner:
         Returns
         -------
         warp.optim.linear.LinearOperator or None
-            The operator approximating :math:`A^{-1}` (``None`` for ``"none"``).
+            The operator approximating :math:`A^{-1}` (``None`` for ``"none"``). It is marked as linear
+            (:func:`rans_warp.linalg.krylov.mark_linear`), except that of ``"ilub"`` with its divergence test.
 
         Raises
         ------
@@ -205,4 +207,4 @@ class Preconditioner:
             return self.ilu.factorize(F).as_operator()
         if self.line is not None:
             return self.line.factorize(F).as_operator()
-        return preconditioner(F, self.kind)
+        return mark_linear(preconditioner(F, self.kind))

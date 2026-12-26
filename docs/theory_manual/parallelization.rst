@@ -97,7 +97,8 @@ Distributed linear algebra
 * **FGMRES**: the serial Arnoldi loop
   (:func:`rans_warp.linalg.krylov.fgmres_core`) runs unchanged on distributed
   vectors. Without preconditioner it performs the same iterations as the
-  serial solver (tested).
+  serial solver (tested). Additive Schwarz is a fixed matrix if the local
+  preconditioners are, and then needs one set of vectors (:ref:`sec-one-basis`).
 
 Additive-Schwarz preconditioning
 --------------------------------

@@ -1,15 +1,18 @@
-"""Memory of the implicit solvers: no matrix is stored twice.
+"""Memory of the implicit solvers: no matrix is stored twice, and one set of Krylov vectors is enough.
 
 * the dual-CFL matrix takes no memory with preconditioners that factor in place
   (peak allocation and number of matrices, serial and partitioned), and the
   progress lines report it;
 * the shifted matrix of the frequency-domain preconditioner takes none either;
-* a volume source that is not there takes one element.
+* a volume source that is not there takes one element;
+* a Krylov vector takes one nodal array, two with ``ilub`` (twice that for the
+  complex solves of the frequency domain).
 """
 
 import dataclasses
-import io
+import gc
 import re
+from functools import partial
 
 import numpy as np
 import pytest
@@ -29,6 +32,7 @@ from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.ptc import PTCSettings, solve_ptc
 
 BLOCK = 288  # bytes of a 6x6 float64 block
+VECTOR = 48  # bytes per node of a nodal array
 
 
 @pytest.fixture(scope="module")
@@ -46,15 +50,23 @@ def _rans(mesh, device, parts):
     return DistributedDiscretization(partition_mesh(mesh, parts, overlap=2), rans_factory(mesh, **kw), [device])
 
 
-def _peak(device, run) -> float:
-    """Peak of the bytes allocated on ``device`` during ``run()``, from Warp's report (three digits)."""
-    out = io.StringIO()
-    with wp.ScopedMemoryTracker("peak", print=False) as tracker:
+def _peak(run) -> int:
+    """Peak of the bytes that ``run()`` allocates."""
+    core = wp._src.context.runtime.core
+    gc.collect()
+    with wp.ScopedMemoryTracker("peak", print=False):
+        core.wp_alloc_tracker_reset()  # Warp keeps the largest value of the process otherwise
         run()
-        tracker.report(file=out, max_items=0)
-    text = out.getvalue()
-    value, unit = re.search(rf"Peak usage:.*?{re.escape(str(device))}\s+([\d.]+) (\w+)", text, re.S).groups()
-    return float(value) * 1024.0 ** ("B", "KB", "MB", "GB").index(unit)
+        return int(core.wp_alloc_tracker_get_peak_bytes())
+
+
+def test_peak_is_that_of_one_run(cpu_device):
+    def run(n):
+        a = wp.zeros(n, dtype=wp.float64, device=cpu_device)
+        del a
+        wp.zeros(10, dtype=wp.float64, device=cpu_device)
+
+    assert [_peak(partial(run, n)) for n in (1000, 100000, 1000)] == [8000, 800000, 8000]
 
 
 @pytest.fixture
@@ -86,7 +98,7 @@ def test_dual_cfl_matrix_takes_no_memory(mesh, cpu_device, matrices, kind, parts
     for cap in (float("inf"), float("inf"), 10.0):  # the first run also fills caches
         st = dataclasses.replace(SETTINGS, preconditioner=kind, cfl_cap=cap)
         matrices.clear()
-        peaks.append(_peak(cpu_device, lambda s=st: histories.append(solve_ptc(disc, U0, s).history)))
+        peaks.append(_peak(lambda s=st: histories.append(solve_ptc(disc, U0, s).history)))
         # one Jacobian per partition; ILUB on partitions also iterates on the subdomain matrix
         assert matrices[: len(rows)] == rows
         assert len(matrices) == len(rows) * (2 if kind == "ilub" and parts > 1 else 1)
@@ -112,6 +124,31 @@ def test_shifted_frequency_matrix_takes_no_memory(mesh, cpu_device, matrices, pa
     for w in (0.1, 0.2):
         solver.solve(1j * w, b)
     assert matrices == []
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+@pytest.mark.parametrize("kind", ["ilu0", "iluk", "line", "block_jacobi_direct", "ilub"])
+def test_arrays_per_krylov_vector(mesh, cpu_device, kind, parts):
+    """The peak grows with ``linear_restart`` by one array per vector, two if the preconditioner may vary."""
+    disc = _rans(mesh, cpu_device, parts)
+    array = VECTOR * (mesh.n_nodes if parts == 1 else sum(disc.layout.n_local))
+    U0, few, many = disc.freestream_state(), 600, 1000  # enough for the peak to be in GMRES, not in the assembly
+
+    def steady(m):
+        solve_ptc(disc, U0, dataclasses.replace(SETTINGS, preconditioner=kind, linear_restart=m, max_iterations=1))
+
+    solver = FrequencySolver(disc, U0, LinearizedSettings(preconditioner=kind, linear_maxiter=5, turbulence_scale=100.0))
+    b = np.random.default_rng(1).normal(size=(mesh.n_nodes, 6))
+
+    def frequency(m):
+        solver.settings = dataclasses.replace(solver.settings, linear_restart=m)
+        solver.solve(0.1j, b)
+
+    sets = 2 if kind == "ilub" else 1
+    for run, arrays in ((steady, sets), (frequency, 2 * sets)):
+        run(few)  # fills caches
+        small, large = (_peak(partial(run, m)) for m in (few, many))
+        assert large - small == arrays * array * (many - few)
 
 
 def test_absent_source_takes_one_element(mesh, cpu_device):

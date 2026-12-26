@@ -18,7 +18,7 @@ import warp as wp
 from rans_warp.discretization.linearization import exact_jacobian
 from rans_warp.discretization.unsteady import mass_matrix
 from rans_warp.linalg.distributed import DistributedMatrix
-from rans_warp.linalg.krylov import LOCAL_SPACE, ComplexSpace, ComplexVector, KrylovResult, fgmres_core
+from rans_warp.linalg.krylov import LOCAL_SPACE, ComplexSpace, ComplexVector, KrylovResult, fgmres_core, is_linear
 from rans_warp.solver.backend import make_backend
 from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.newton import nodal_vector
@@ -91,6 +91,7 @@ class _PartwisePreconditioner:
 
     def __init__(self, op):
         self.op = op
+        self.is_linear = is_linear(op)
 
     def matvec(self, x, y, z, alpha: float, beta: float) -> None:
         self.op.matvec(x.re, y.re, z.re, alpha, beta)
@@ -107,7 +108,7 @@ class FrequencySolver:
     U : warp.array or DistributedVector
         Converged steady state.
     settings : LinearizedSettings, optional
-        Solver controls. A complex Krylov vector takes four nodal arrays with its preconditioned one.
+        Solver controls. A complex Krylov vector takes two nodal arrays, four with ``"ilub"``.
     shift : float, optional
         :math:`\\theta` in the preconditioned matrix :math:`J + \\theta|s|M`.
 

@@ -337,7 +337,8 @@ Sections
         - Relative GMRES tolerance per step (1e-2 is usually enough).
       * - ``linear_restart``, ``linear_maxiter``
         - 30, 300
-        - GMRES restart length and iteration limit.
+        - GMRES restart length and iteration limit. Each of the ``linear_restart``
+          vectors takes 48 bytes per node, twice that with ``ilub``.
       * - ``max_change``
         - 0.2
         - Largest relative change of density and pressure per step.
@@ -491,7 +492,7 @@ file (``--state FILE`` for another one) and prints the gradients with respect to
    parameters = ["alpha", "mach"]       # also beta, reynolds
    shape = false                        # gradients in the wall shape too
    linear_tol = 1e-8
-   linear_restart = 200                 # Krylov vectors kept (two nodal arrays each)
+   linear_restart = 200                 # Krylov vectors kept (one nodal array each)
    linear_maxiter = 2000
    preconditioner = "iluk"
    ilu_fill = 1

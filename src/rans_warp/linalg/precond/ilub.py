@@ -38,6 +38,7 @@ import warp.sparse as wps
 from warp.optim.linear import LinearOperator
 
 from rans_warp.linalg.graph import GraphRunner
+from rans_warp.linalg.krylov import mark_linear
 from rans_warp.linalg.precond.ilu import BlockILU0
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
@@ -172,6 +173,11 @@ class BlockILUSmoother:
         return self._graph.enabled
 
     @property
+    def is_linear(self) -> bool:
+        """bool: Whether an application is a fixed linear map: no stopping test, or only one iteration."""
+        return self.sweeps == 1 or not (self.tol > 0.0 or self.check_divergence)
+
+    @property
     def last_iterations(self) -> int:
         """int: Richardson iterations of the last application (reads the device)."""
         return int(self._state.numpy()[1])
@@ -275,4 +281,5 @@ class BlockILUSmoother:
                               wp.float64(0.0 if beta == 0.0 else beta)],
                       outputs=[z], device=dev)
 
-        return LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        op = LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        return mark_linear(op) if self.is_linear else op

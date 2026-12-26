@@ -62,6 +62,7 @@ from warp.fem.linalg import inverse_qr
 from warp.optim.linear import LinearOperator
 
 from rans_warp.linalg.graph import GraphRunner
+from rans_warp.linalg.krylov import mark_linear
 from rans_warp.linalg.precond.staged import StagedMatrix, copy_blocks
 from rans_warp.mesh.connectivity import SparsityPattern, find_block
 from rans_warp.types import mat66d, vec6d
@@ -648,4 +649,4 @@ class BlockILU0:
                               wp.float64(0.0 if beta == 0.0 else beta)],
                       outputs=[z], device=dev)
 
-        return LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        return mark_linear(LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec))

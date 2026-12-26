@@ -29,10 +29,11 @@ implemented in :func:`rans_warp.linalg.krylov.fgmres` from Warp primitives:
   :math:`v_1,\dots,v_m` with modified Gram-Schmidt. The dot products use
   :func:`rans_warp.linalg.reductions.inner_product` and the updates use
   :func:`warp.fem.linalg.array_axpy`; all vectors stay on the device.
-* The preconditioned directions :math:`z_j = M_j^{-1} v_j` are stored, so the
-  preconditioner may change between iterations (*flexible*). The update is
-  :math:`x = x_0 + Z_m y` with :math:`y` minimizing
-  :math:`\|\beta e_1 - \bar H_m y\|`.
+* The update is :math:`x = x_0 + Z_m y` with :math:`y` minimizing
+  :math:`\|\beta e_1 - \bar H_m y\|`, where the columns of :math:`Z_m` are the
+  preconditioned directions :math:`z_j = M_j^{-1} v_j`. They are stored only if
+  the preconditioner may change between iterations (*flexible*, see
+  :ref:`sec-one-basis`).
 * The small Hessenberg least-squares problem is solved on the host with
   Givens rotations, which also give the residual norm at every iteration
   without extra work. Iteration stops as soon as that estimate meets the
@@ -52,6 +53,38 @@ solver on the M3 test problems (see :doc:`../developer_guide/warp_usage`).
 On several GPUs a distributed version of the same FGMRES will be used (see
 :doc:`parallelization`), because Warp's solvers keep all vectors on one
 device.
+
+.. _sec-one-basis:
+
+One or two sets of vectors
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If the preconditioner is the same matrix :math:`M^{-1}` at every iteration, the
+update needs no stored directions:
+
+.. math::
+
+   Z_m y = \sum_j y_j M^{-1} v_j = M^{-1} (V_m y).
+
+The solver then keeps the basis :math:`V` alone, half the memory, and applies the
+preconditioner once more at the end of each cycle. Within a cycle the operations are
+the same as with stored directions, so the iterations are too; the solutions differ
+by round-off. This holds for ``ilu0``, ``iluk``, ``ilu0_iterative``, ``line``,
+``line_gs`` and the Jacobi kinds, on one partition and with additive Schwarz.
+
+``ilub`` stops its inner iterations when they diverge, so it is not a fixed matrix
+and keeps both sets. An operator says that it is one with
+:func:`rans_warp.linalg.krylov.mark_linear`; for any other operator the solver
+stores the directions.
+
+======================  ================  ==================
+Arrays per vector       ``ilub``          other kinds
+======================  ================  ==================
+Steady flow, adjoint    2                 1
+Frequency domain        4                 2
+======================  ================  ==================
+
+An array has 48 bytes per node, on partitions per local node (owned and halo).
 
 Preconditioners
 ---------------
@@ -276,7 +309,8 @@ where :math:`A` is the system matrix at the real CFL number :math:`\sigma`
 (their Algorithm 4). Typical values are :math:`n = 20`,
 :math:`\omega_L = 0.4` and :math:`\sigma_{cap}` = 500–1000. The result is a
 preconditioner that changes from one application to the next (it stops early
-on divergence), hence flexible GMRES. With :math:`n = 1` and
+on divergence), hence flexible GMRES with two sets of vectors
+(:ref:`sec-one-basis`). With :math:`n = 1` and
 :math:`\omega_L = 1` it is one application of ILU(0) of :math:`P`.
 
 The paper factors blocks of 1500–2000 nodes (from a partition that does not

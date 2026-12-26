@@ -177,7 +177,8 @@ class PTCSettings:
     linear_tol : float
         Relative tolerance of GMRES.
     linear_restart, linear_maxiter : int
-        GMRES restart length and iteration limit.
+        GMRES restart length and iteration limit. ``linear_restart + 1`` nodal arrays
+        are stored, about twice as many with ``"ilub"``.
     preconditioner : str
         Preconditioner built from the assembled matrix, one of
         :data:`rans_warp.linalg.precond.KINDS` (``"ilu0"``: block ILU(0);

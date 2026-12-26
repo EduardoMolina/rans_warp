@@ -38,7 +38,7 @@ import warp as wp
 import warp.sparse as wps
 from warp.fem.linalg import array_axpy
 
-from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core
+from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core, is_linear
 from rans_warp.linalg.precond import Preconditioner, StagedMatrix
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
@@ -424,6 +424,7 @@ class _SchwarzOperator:
     def __init__(self, owner: AdditiveSchwarz, ops: list):
         self.owner = owner
         self.ops = ops
+        self.is_linear = all(op is None or is_linear(op) for op in ops)
 
     def matvec(self, x: DistributedVector, y: DistributedVector, z: DistributedVector, alpha: float,
                beta: float) -> None:
@@ -545,7 +546,8 @@ def distributed_fgmres(A, b: DistributedVector, x: DistributedVector, M=None, to
     x : DistributedVector
         Initial guess (consistent), overwritten with the solution.
     M : object, optional
-        Preconditioner, e.g. from :meth:`AdditiveSchwarz.update`.
+        Preconditioner, e.g. from :meth:`AdditiveSchwarz.update`. ``restart`` more vectors are stored
+        unless it is marked with :func:`~rans_warp.linalg.krylov.mark_linear`.
     tol, atol : float, optional
         Relative and absolute tolerances.
     restart, maxiter : int, optional
