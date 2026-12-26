@@ -1589,6 +1589,48 @@ relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver
 
   Up to three such runs shared the machine, so the times are indicative.
 
+  The same on L40S GPUs (user run, 2026-12-26; four on one node). The steady flow was converged there too, in 61 steps and 690 s, to the same
+  :math:`C_L` 0.271668 and :math:`C_D` 0.0182939. Every solve takes the same number of vectors as on the CPU, and the slopes agree with
+  each other to 1e-8:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - GPUs
+       - Vectors, :math:`J` / :math:`J^T`
+       - Time [s], :math:`J` / :math:`J^T`
+       - Time per vector [ms]
+       - Difference of the slopes
+     * - ILU(0)
+       - 1
+       - 674 / 744
+       - 22.1 / 25.0
+       - 33 / 34
+       - 3.0e-9
+     * - ILU(1)
+       - 1
+       - 366 / 398
+       - 38.8 / 42.1
+       - 106 / 106
+       - 3.2e-9
+     * - ILU(2)
+       - 1
+       - 263 / 294
+       - 78.4 / 86.8
+       - 298 / 295
+       - 6.1e-9
+     * - ILU(1), overlap 1
+       - 4
+       - 821 / 895
+       - 88.0 / 97.8
+       - 107 / 109
+       - 3.2e-9
+
+  The order of the preconditioners is the reverse of that on the CPU: ILU(0) needs the most vectors but is the fastest, because the factors with fill have 2.4 and 4.6
+  times as many levels (:ref:`sec-iluk`), which a GPU works off one after the other. ILU(1) remains the default, because ILU(0) fails on the flat plate above.
+  Four GPUs take more than twice as long as one on this small grid: the time per vector does not fall, and the Schwarz preconditioner needs 2.2 times the vectors.
+
   All solves give a pressure lift slope of 0.0925181 per degree. Converged runs at
   :math:`\alpha \pm 0.002` degrees give the same number to 4.5e-7 (central difference, fixed force
   directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure

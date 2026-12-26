@@ -91,7 +91,7 @@ repository root; this page tracks status.
        (:mod:`rans_warp.discretization.linearization`) and solves with
        :math:`J` and :math:`J^T` (:mod:`rans_warp.solver.linearized`) and
        force derivatives (:func:`rans_warp.post.forces.force_derivatives`)
-       done, checked on ONERA M6; W1 to do
+       done, checked on ONERA M6, the solves on GPUs too; W1 to do
    * - M12
      - Steady adjoint
      - Euler and RANS-SA adjoint for lift, drag and moment
