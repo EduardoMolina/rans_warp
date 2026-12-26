@@ -2429,3 +2429,102 @@ the forces about this flow and about one at 1.7e-6 agree to 1e-4 at :math:`k = 0
 **Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
 settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
 gave 168.8 lbf/ft² and 4.30 Hz. The test gas was R-12 with :math:`\gamma = 1.136`; the code has :math:`\gamma = 1.4`.
+
+.. _sec-results-adaptation:
+
+Results: adapted tetrahedral grids (M17)
+----------------------------------------
+
+``scripts/adaptation_check.py`` repeats solve, metric from the Mach number, remeshing with Tucanos 0.5.0 (commit 18a817f) and interpolation, with the
+settings of :ref:`sec-adapted-grids`. All runs on the CPU device.
+
+**Turbulent flat plate**, the case of the NASA Turbulence Modeling Resource :cite:p:`tmr` above, in a box 0.05 thick. The first grid has no
+boundary-layer resolution at all. The skin friction is the mean over 0.80 < x < 1.14; the reference at :math:`x = 0.97` is about 0.00271. Residuals are relative to
+the free stream on the same grid:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Nodes
+     - Steps
+     - Residual
+     - :math:`y^+` of the first node
+     - :math:`C_f`
+     - :math:`C_D`
+   * - 510
+     - 27
+     - 3.2e-10
+     - 133
+     - 0.005677
+     - 0.006333
+   * - 2,463
+     - 26
+     - 1.0e-10
+     - 30
+     - 0.004226
+     - 0.004495
+   * - 3,733
+     - 24
+     - 3.7e-11
+     - 7.1
+     - 0.002716
+     - 0.002932
+   * - 6,085
+     - 19
+     - 6.4e-10
+     - 2.5
+     - 0.002711
+     - 0.002862
+   * - 9,319
+     - 20
+     - 5.2e-10
+     - 1.8
+     - 0.002708
+     - 0.002869
+
+The skin friction reaches the reference on the grid of 6,085 nodes, within the rounding of the reference, and stays there on the last one. The cost grows faster than the grid: the flow took 161 s on 6,085 nodes and
+802 s on 9,319 (one CPU thread), with about the same number of steps. The structured hexahedral grid above gives 0.002669 with 5978 nodes.
+
+**Supersonic wedge**, 10 degrees at Mach 2.5, inviscid, with ``sc_method = "pressure"``. The exact pressure ratio is 1.8639:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Nodes
+     - Steps
+     - Residual
+     - :math:`p_2/p_1`
+     - Largest :math:`p/p_1`
+   * - 650
+     - 15
+     - 9.9e-12
+     - 1.8615
+     - 2.093
+   * - 2,795
+     - 14
+     - 9.3e-12
+     - 1.8629
+     - 2.107
+   * - 4,904
+     - 14
+     - 3.1e-11
+     - 1.8634
+     - 2.191
+
+The overshoot at the shock does not shrink with the cells.
+
+**What the settings do.** Two harder grids of the plate, with 4,948 and 4,725 nodes, came from one prescribed metric (wall spacing :math:`2\times10^{-6}` growing
+by a quarter of the wall distance, 0.02 to 0.14 along the plate) instead of the solution, one from Tucanos and one from refine:
+
+* With ILU(0), GMRES(80) and at most 160 vectors, close to the settings of the structured plate, the residual still stood at 2e-3 to 7e-3 of the initial one after 130 steps (conservative unknowns on both grids,
+  primitive ones on the Tucanos grid). With primitive unknowns the linear solves reached the vector limit near CFL 5000, the CFL number was cut, and the run did not get through the growth of the turbulent
+  boundary layer.
+* With ILU(1) and up to 400 vectors they converge from the free stream to 1e-9 in 67 (Tucanos) and 69 steps (refine). ILU(0) with 400 vectors also gets through the transient on the Tucanos grid, but was at 3e-5 when the
+  run was stopped after 72 steps.
+* At the converged state of the refine grid, without the time term, a smooth right-hand side takes 223, 119 and 69 vectors to 1e-6 with ILU(1), (2) and (3), 293 with ``ilub`` (but 12 times the time of ILU(1) on the CPU) and 259 with ILU(1) on four
+  partitions. ILU(0) is not there after 800, and ``line_gs`` not after 400.
+* Tetrahedra with angles close to 180 degrees are not the reason: a triangle grid of the same metric, extruded by one cell, converges with ILU(0).
+* Converged does not mean accurate. On these two grids the leading edge is not resolved, the flow slows down far ahead of the plate, and the drag is 0.0044 and 0.0041 instead of 0.0029.
+
+For the wedge the start matters. On the third grid of an earlier run (4,925 nodes), from the interpolated solution of the second, the first CFL number 10 gives convergence in 13 steps; with 100 the run stalls near 1e-4. From the free stream,
+on another adapted grid with 3,074 nodes, the pressure switch with matrix-free products from the first step takes 52 steps, and YZ\ :math:`\beta` had not converged after 80.

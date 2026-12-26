@@ -123,10 +123,36 @@ repository root; this page tracks status.
        7.2 % of the test up to Mach 0.901, 12 % to 17 % too low at 0.954 to 0.960 on the finer grid and not grid-converged there, first bending 45 % to 80 % too high
        at Mach 1.072 and 1.141 (:ref:`sec-results-aeroelastic`). RANS on coarse grids: first bending
        flutters first at Mach 0.960, 1.072 and 1.141, as in the test. Finer grids, RANS on the default grid and the Benchmark Supercritical Wing on a GPU to do
+   * - M17
+     - Solver on adapted meshes
+     - Convergence on the stretched tetrahedra of metric-based remeshers, viscous and with shocks
+     - Done on the CPU: turbulent plate and supersonic wedge (:ref:`sec-results-adaptation`), settings in
+       :ref:`sec-adapted-grids`. GPU runs to do
+   * - M18
+     - Adaptation loop
+     - Start from another mesh, stopping on forces, ``rans-warp adapt`` with a Mach metric and Tucanos (refine as a check)
+     - Planned; prototype in ``scripts/adaptation_check.py``
+   * - M19
+     - Adapted ONERA M6
+     - Curved walls from a fine surface mesh, first mesh without a boundary layer
+     - Planned
+   * - M20
+     - Adapted HLPW-6 TC1
+     - 10 degrees angle of attack first; for the workshop of June 2027
+     - Planned
+   * - M21
+     - Goal-oriented metric
+     - Metric for lift or drag from the adjoint of M12
+     - Planned
+   * - M22
+     - Later adaptation work
+     - Unsteady metrics (with M8), metric computation in Warp
+     - Planned
 
 M11 to M16 were added on 2026-12-23, when the adjoint and the linearized
 frequency domain took priority over production URANS. ``ROADMAP.md`` lists
 their contents and exit gates.
+M17 to M22, mesh adaptation, were added on 2026-12-26.
 
 Known risks
 -----------

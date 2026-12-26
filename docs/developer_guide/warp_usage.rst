@@ -445,3 +445,14 @@ derivatives (SA source stiffness in :math:`\tau_e`) would be error-prone by
 hand. Element-by-element reverse sweeps with a tape would need one sweep per row
 of the element matrix (24 for tetrahedra, 48 for hexahedra) and no new kernel,
 but about four times the cost (estimated from the cost of one sweep on a CPU).
+
+Mesh adaptation (M17)
+---------------------
+
+* Warp 1.20 has no anisotropic remesher. ``warp.fem`` adapts sparse volumes (``fem.adaptive_nanogrid_from_field``,
+  ``fem.AdaptiveNanogrid``): octree-like, isotropic hexahedra, not a body-fitted mesh with a boundary layer.
+* ``wp.Mesh`` (closest point) and ``wp.HashGrid`` could serve the interpolation between meshes and the surface distance
+  of new nodes; the remesher already does both.
+
+**Decision**: remeshing by an external library, Tucanos, as an optional dependency. The metric is computed by it too; a Warp
+version is left for later (M22).

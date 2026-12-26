@@ -473,6 +473,49 @@ stalled run with other controller settings. A restart between
 the same variables (and settings, on the same device) the restarted run
 repeats the steps of an uninterrupted one exactly.
 
+.. _sec-adapted-grids:
+
+Adapted tetrahedral grids
+-------------------------
+
+The grids of a metric-based remesher (Tucanos, refine) are tetrahedra throughout, with edge ratios of thousands in the
+boundary layer and no layers to order them. The steady solver converges on them, but the defaults are not strong enough. Use
+
+.. code-block:: toml
+
+   [mesh]
+   reorder = "rcm"
+
+   [discretization]
+   variables = "primitive"
+   viscous_strong_residual = false
+   shock_capturing = false              # below transonic speeds; otherwise true with sc_method = "pressure"
+
+   [solver]
+   preconditioner = "iluk"
+   ilu_fill = 1
+   linear_tol = 1e-2
+   linear_restart = 200
+   linear_maxiter = 400
+   line_search_residual = "unsteady"
+   cfl_growth_min = 1.3
+   cfl_floor_above = 1e-9
+   cfl_omega_keep = 0.1
+   turbulence_scale = 1000.0            # RANS
+
+* **Preconditioner.** At large CFL numbers ILU(0) needs many more Krylov vectors than ILU(1): in one check 800 were not enough
+  where ILU(1) took 223. If it reaches
+  ``linear_maxiter``, the CFL number is cut and the run gets through the start-up of the boundary layer slowly or not at all: it looks
+  like a stall of the nonlinear solver. On tetrahedra ILU(1) stores about twice the blocks of the matrix, 4 KB per
+  node more than ILU(0).
+* **Shocks.** Use ``sc_method = "pressure"`` with ``jfnk_below = inf``. On an adapted grid of a supersonic
+  wedge this converged in 52 steps from the free stream, while the default ``"yzbeta"`` had not after 80.
+* **Starting from the solution on another grid** with a shock, begin at a CFL number of about 10. From 100 the run can stall, because the
+  interpolated shock does not fit the new cells.
+
+Measurements: :ref:`sec-results-adaptation`. The adaptation loop is not a command yet (milestone M18);
+``scripts/adaptation_check.py`` shows it on two simple cases.
+
 Gradients of the force coefficients
 -----------------------------------
 
