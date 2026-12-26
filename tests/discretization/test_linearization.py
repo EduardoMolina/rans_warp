@@ -210,7 +210,8 @@ def test_products_are_repeatable_and_linear(cpu_device):
     np.testing.assert_allclose(tape.vjp(arr(2 * a - b)).numpy(), 2 * ga - gb, atol=1e-12 * np.abs(ga).max())
     out = tape.vjp(wa, out=wa)  # in place
     assert out is wa
-    np.testing.assert_array_equal(out.numpy(), ga)
+    # bitwise on the CPU; a GPU adds the contributions of the cells in any order
+    np.testing.assert_allclose(out.numpy(), ga, rtol=0.0, atol=0.0 if cpu_device.is_cpu else 1e-12 * np.abs(ga).max())
     # recording leaves no gradient arrays behind in later evaluations
     assert not disc.residual(X).requires_grad
     assert not any(t.requires_grad for t in disc.coefficients(X).tau.values())

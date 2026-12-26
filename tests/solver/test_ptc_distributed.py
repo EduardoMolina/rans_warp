@@ -63,7 +63,7 @@ def test_one_partition_takes_the_serial_steps(mesh, cpu_device, variables, contr
     assert [h.linear.iterations for h in rd.history] == [h.linear.iterations for h in rs.history]
     np.testing.assert_allclose([h.cfl for h in rd.history], [h.cfl for h in rs.history], rtol=1e-10)
     np.testing.assert_allclose([h.residual for h in rd.history[:-2]], [h.residual for h in rs.history[:-2]],
-                               rtol=1e-6)
+                               rtol=1e-6, atol=0.0 if cpu_device.is_cpu else 1e-14)  # round-off of a sum in any order
     assert np.abs(rd.U.numpy() - rs.U.numpy()).max() < 1e-12
 
 

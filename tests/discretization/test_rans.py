@@ -170,6 +170,7 @@ def test_corrections_change_the_residual(cpu_device):
     m = box_mesh("mixed", 3, perturb=0.2, seed=3)
     bcs = {mk.name: "farfield" for mk in m.markers}
     U0 = _state(m.coords)
+    eps = 0.0 if cpu_device.is_cpu else 1e-13  # a GPU adds the cells in any order: no two residuals are bitwise equal
     res = {}
     for name in ("sa-neg", "sa-rc", "sa-qcr"):
         disc = RANSDiscretization(m, FS, GAS, SAModel.from_name(name), bcs, device=cpu_device)
@@ -178,10 +179,10 @@ def test_corrections_change_the_residual(cpu_device):
         if name == "sa-rc":
             c = disc.coefficients(U)
             assert c.rc_hessian is not None and c.rc_hessian.shape == (m.n_nodes,)
-            np.testing.assert_array_equal(disc.residual(U).numpy(), res[name])
+            np.testing.assert_allclose(disc.residual(U).numpy(), res[name], rtol=0.0, atol=eps * np.abs(res[name]).max())
     d_rc, d_qcr = res["sa-rc"] - res["sa-neg"], res["sa-qcr"] - res["sa-neg"]
     scale = np.abs(res["sa-neg"]).max(axis=0)
-    assert np.abs(d_rc[:, 5]).max() > 1e-3 * scale[5] and np.abs(d_rc[:, :5]).max() < 1e-15 * scale.max()
+    assert np.abs(d_rc[:, 5]).max() > 1e-3 * scale[5] and np.abs(d_rc[:, :5]).max() < max(eps, 1e-15) * scale.max()
     assert np.abs(d_qcr[:, 1:5]).max() > 1e-4 * scale[1:5].max()
 
 
