@@ -97,7 +97,8 @@ Distributed linear algebra
 * **FGMRES**: the serial Arnoldi loop
   (:func:`rans_warp.linalg.krylov.fgmres_core`) runs unchanged on distributed
   vectors. Without preconditioner it performs the same iterations as the
-  serial solver (tested).
+  serial solver (tested). Additive Schwarz is a fixed matrix if the local
+  preconditioners are, and then needs one set of vectors (:ref:`sec-one-basis`).
 
 Additive-Schwarz preconditioning
 --------------------------------
@@ -165,10 +166,11 @@ uses distributed matrices, additive Schwarz and the distributed FGMRES:
   state is inadmissible if any partition finds a bad node; the
   :math:`\rho`/:math:`T` limiting node is searched among owned nodes and
   reported by its global number; norms sum the owned values.
-* **Matrices.** The pseudo-time diagonal, the dual-CFL copy and the
-  turbulence similarity scaling act on every local matrix. The preconditioner
-  is additive Schwarz around the selected one (``ilu0``, ``ilub``, ``line_gs``,
-  ...).
+* **Matrices.** The pseudo-time diagonal and the turbulence similarity
+  scaling act on every local matrix. The preconditioner is additive Schwarz
+  around the selected one (``ilu0``, ``ilub``, ``line_gs``, ...). The
+  subdomain matrices, with the dual CFL number or not, are built in the
+  storage of the local factors (:ref:`sec-staged`).
 
 With one partition the steps are those of the serial solver (tested). With
 several, only the preconditioner differs, so the nonlinear iterations match

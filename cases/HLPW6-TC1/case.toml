@@ -8,8 +8,9 @@
 #   python scripts/download_hlpw6_tc1.py               # level a; b ... g are finer
 # Not given by the test case, chosen as in cases/DPW8-W1: chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic walls.
 # Solver settings: those of cases/DPW8-W1, without shock capturing (M 0.2). They have not been tuned here.
-# Memory: 19.6 million Jacobian blocks, 5.6 GB per matrix; three matrices (Jacobian, dual-CFL, ILU) and the
-# Krylov vectors take about 39 GB in total, so the grid does not fit on one 24 GB GPU: 4 partitions below.
+# Memory (estimate, not measured on a GPU): 19.6 million Jacobian blocks, 5.6 GB per matrix. Two matrices (Jacobian,
+# ILU), the Krylov vectors (5.4 GB) and the rest take about 24 GB in total, so the grid does not fit on one 24 GB GPU:
+# 4 partitions below, at most about 6.7 GB each.
 # Status (2026-12-24, user, 4x A10G, alpha 10, 4.3 h): with cfl_max 1e4, 100 vectors and JFNK the residual fell from
 # 1.3e-1 (step 113) to 5.54e-7 (step 341): CL 1.18715, CD 0.15568, CM -0.10154. rel_tol was not met: the line search
 # then rejects every step down to cfl_min, because the steady residual jumps by 8.1e-7 for any step, however small.
@@ -93,5 +94,5 @@ restart_interval = 10                  # output/tc1_4a_a10_restart.h5; continue 
 device = "cuda:0"
 
 [parallel]
-partitions = 4                         # one per GPU; 1 needs a single GPU of about 48 GB or more
+partitions = 4                         # one per GPU; 1 needs a single GPU of more than about 24 GB
 devices = "auto"

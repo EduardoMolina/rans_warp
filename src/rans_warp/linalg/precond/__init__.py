@@ -7,26 +7,34 @@
   lines of strongly coupled nodes, :mod:`rans_warp.mesh.lines`).
 * :mod:`rans_warp.linalg.precond.ilub` -- damped Richardson iterations on the
   block ILU(0) of a dual-CFL matrix (ILUB, :cite:t:`ahrabi2020`).
+* :mod:`rans_warp.linalg.precond.staged` -- matrices built in the storage of the
+  factors, without a second copy.
 
 :class:`Preconditioner` gives the nonlinear solver one interface for these
 and for Warp's own block-Jacobi preconditioners: create it once per
-sparsity pattern, call :meth:`Preconditioner.update` with each new matrix.
+sparsity pattern, call :meth:`Preconditioner.update` with each new matrix. If the
+matrix to factor differs from the system matrix, build it with
+:meth:`Preconditioner.stage`.
 """
 
 from __future__ import annotations
 
+import warp as wp
 import warp.sparse as wps
 from warp.optim.linear import LinearOperator, preconditioner
 
+from rans_warp.linalg.krylov import mark_linear
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
 from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
 from rans_warp.linalg.precond.line import LinePreconditioner
+from rans_warp.linalg.precond.staged import StagedMatrix, copy_blocks
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.lines import LineSet, build_lines
+from rans_warp.types import mat66d
 
 __all__ = ["KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
-           "fill_pattern", "level_schedule"]
+           "StagedMatrix", "fill_pattern", "level_schedule"]
 
 #: Accepted preconditioner names and what they build.
 KINDS: dict[str, str] = {
@@ -70,6 +78,9 @@ class Preconditioner:
         Richardson damping of ``"ilub"``.
     ilu_fill : int, optional
         Level of fill of ``"iluk"``.
+    source : warp.array, optional
+        For matrices on a larger pattern (additive Schwarz): ``int32`` index in
+        their blocks of every block of ``pattern``.
 
     Raises
     ------
@@ -79,11 +90,15 @@ class Preconditioner:
 
     def __init__(self, kind: str, pattern: SparsityPattern, sweeps: int = 3, trisolve_sweeps: int = 3,
                  coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
-                 ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1):
+                 ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1,
+                 source: wp.array | None = None):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
         self.kind = kind
         self.pattern = pattern
+        self.source = source
+        self._matrix: wps.BsrMatrix | None = None  # own storage on the pattern, allocated when first needed
+        self._staged: StagedMatrix | None = None
         self.ilu: BlockILU0 | None = None
         self.line: LinePreconditioner | None = None
         self.ilub: BlockILUSmoother | None = None
@@ -102,29 +117,94 @@ class Preconditioner:
         elif kind == "ilu0_iterative":
             self.ilu = BlockILU0(pattern, "iterative", "jacobi", sweeps=sweeps, trisolve_sweeps=trisolve_sweeps)
 
-    def update(self, A: wps.BsrMatrix, P: wps.BsrMatrix | None = None) -> LinearOperator | None:
+    def _copy(self, A: wps.BsrMatrix) -> wps.BsrMatrix:
+        """``A`` on :attr:`pattern`, in the storage of this object."""
+        if self._matrix is None:
+            self._matrix = self.pattern.make_matrix(mat66d)
+        copy_blocks(self._matrix.values, A.values, self.pattern.nnz, self.source)
+        return self._matrix
+
+    def _restrict(self, A: wps.BsrMatrix) -> wps.BsrMatrix:
+        """``A`` itself if it is on :attr:`pattern`, otherwise a copy of the blocks :attr:`source`."""
+        return A if self.source is None else self._copy(A)
+
+    def _inplace(self) -> BlockILU0 | None:
+        """The factorization that can start from a matrix in its own storage, if any."""
+        ilu = self.ilu if self.ilub is None else self.ilub.ilu
+        return ilu if ilu is not None and ilu.factorization == "levels" else None
+
+    def stage(self, A: wps.BsrMatrix, system: bool = False) -> StagedMatrix | None:
+        """Copy a matrix to where it will be factored, to be modified there before :meth:`update`.
+
+        ``"ilu0"``, ``"iluk"`` and ``"ilub"`` factor in place: the copy is in the
+        storage of the factors and takes no further memory. The other kinds need
+        one more matrix, allocated at the first call.
+
+        Parameters
+        ----------
+        A : warp.sparse.BsrMatrix
+            ``mat66d`` matrix on :attr:`pattern` (or the larger one of :attr:`source`).
+        system : bool, optional
+            Whether the modified copy also replaces the system matrix, which
+            ``"ilub"`` iterates on: that kind then needs one more matrix too.
+
+        Returns
+        -------
+        StagedMatrix or None
+            The copy, for the argument ``P`` of :meth:`update` (``None`` for ``"none"``).
+            The operator of the last :meth:`update` is invalid from here on.
+        """
+        if self.kind == "none":
+            return None
+        ilu = self._inplace()
+        if ilu is not None and not (system and self.ilub is not None):
+            self._staged = ilu.load(A, self.source)
+        else:
+            M = self._copy(A)
+            self._staged = StagedMatrix(M.values, self.pattern.diagonal_blocks(), self.pattern.n_rows,
+                                        self.pattern.nnz, self.source, matrix=M)
+        return self._staged
+
+    def update(self, A: wps.BsrMatrix, P: StagedMatrix | None = None) -> LinearOperator | None:
         """Build the preconditioner of a matrix.
 
         Parameters
         ----------
         A : warp.sparse.BsrMatrix
-            ``mat66d`` matrix on :attr:`pattern`.
-        P : warp.sparse.BsrMatrix, optional
-            Matrix to factor instead of ``A`` (dual CFL: the Jacobian with a capped
-            pseudo-time term). ``"ilub"`` still iterates on ``A``.
+            ``mat66d`` matrix on :attr:`pattern` (or the larger one of :attr:`source`).
+        P : StagedMatrix, optional
+            Matrix to factor instead of ``A``, from :meth:`stage` (dual CFL: the
+            Jacobian with a capped pseudo-time term). ``"ilub"`` still iterates on
+            ``A``, unless ``P`` was staged as the system matrix.
 
         Returns
         -------
         warp.optim.linear.LinearOperator or None
-            The operator approximating :math:`A^{-1}` (``None`` for ``"none"``).
+            The operator approximating :math:`A^{-1}` (``None`` for ``"none"``). It is marked as linear
+            (:func:`rans_warp.linalg.krylov.mark_linear`), except that of ``"ilub"`` with its divergence test.
+
+        Raises
+        ------
+        ValueError
+            If ``P`` is not the matrix of the last :meth:`stage`, or was factored already.
         """
         if self.kind == "none":
             return None
+        if P is not None and P is not self._staged:
+            raise ValueError("P must come from the last call of stage() and can be factored only once")
+        self._staged = None
+        ilu = self._inplace()
+        if ilu is not None and (P is None or P.matrix is None):  # factor in place
+            if P is None:
+                ilu.load(A, self.source)
+            if self.ilub is not None:
+                return self.ilub.factorize_loaded(self._restrict(A)).as_operator()
+            return ilu.factorize_loaded().as_operator()
+        F = self._restrict(A) if P is None else P.matrix
         if self.ilub is not None:
-            return self.ilub.factorize(A, P).as_operator()
-        F = A if P is None else P
+            return self.ilub.factorize(F).as_operator()
         if self.ilu is not None:
             return self.ilu.factorize(F).as_operator()
         if self.line is not None:
             return self.line.factorize(F).as_operator()
-        return preconditioner(F, self.kind)
+        return mark_linear(preconditioner(F, self.kind))

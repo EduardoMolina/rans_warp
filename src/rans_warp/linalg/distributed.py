@@ -38,8 +38,8 @@ import warp as wp
 import warp.sparse as wps
 from warp.fem.linalg import array_axpy
 
-from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core
-from rans_warp.linalg.precond import Preconditioner
+from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core, is_linear
+from rans_warp.linalg.precond import Preconditioner, StagedMatrix
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.partition import PartitionedMesh
@@ -50,6 +50,7 @@ __all__ = [
     "AdditiveSchwarz",
     "DistributedLayout",
     "DistributedMatrix",
+    "DistributedStagedMatrix",
     "DistributedVector",
     "HaloExchange",
     "PerPart",
@@ -109,12 +110,6 @@ def _combine_kernel(t: wp.array(dtype=vec6d), y: wp.array(dtype=vec6d), alpha: w
         z[i] = alpha * t[i]
     else:
         z[i] = alpha * t[i] + beta * y[i]
-
-
-@wp.kernel
-def _gather_blocks_kernel(src: wp.array(dtype=mat66d), idx: wp.array(dtype=wp.int32), dst: wp.array(dtype=mat66d)):
-    k = wp.tid()
-    dst[k] = src[idx[k]]
 
 
 # ----------------------------------------------------------------------------
@@ -398,10 +393,38 @@ def prefix_pattern(pattern: SparsityPattern, n: int) -> tuple[SparsityPattern, w
     return sub, wp.array(keep.astype(np.int32), dtype=wp.int32, device=dev)
 
 
+class DistributedStagedMatrix:
+    """The matrices to factor on every partition (:meth:`AdditiveSchwarz.stage`).
+
+    Parameters
+    ----------
+    mats : list of StagedMatrix
+        One matrix per partition, over the nodes of its subdomain.
+
+    Attributes
+    ----------
+    diag : PerPart
+        Diagonal block index of every row (:attr:`StagedMatrix.diag`).
+    n_rows : PerPart
+        Number of rows (:attr:`StagedMatrix.n_rows`).
+    """
+
+    def __init__(self, mats: list[StagedMatrix]):
+        self.mats = mats
+        self.diag = PerPart(m.diag for m in mats)
+        self.n_rows = PerPart(m.n_rows for m in mats)
+
+    def add(self, B: DistributedMatrix, scale: float) -> None:
+        """Add :math:`s B` (:meth:`StagedMatrix.add`)."""
+        for m, b in zip(self.mats, B.mats):
+            m.add(b, scale)
+
+
 class _SchwarzOperator:
     def __init__(self, owner: AdditiveSchwarz, ops: list):
         self.owner = owner
         self.ops = ops
+        self.is_linear = all(op is None or is_linear(op) for op in ops)
 
     def matvec(self, x: DistributedVector, y: DistributedVector, z: DistributedVector, alpha: float,
                beta: float) -> None:
@@ -447,7 +470,7 @@ class AdditiveSchwarz:
         self.layout = layout
         #: Overlap used, :math:`\\min(k, L - 1)`.
         self.overlap = max(0, min(int(overlap), layout.pmesh.overlap - 1))
-        self.sizes, self.sub, self.maps, self.local, self._tmp, self._sub_mats = [], [], [], [], [], []
+        self.sizes, self.sub, self.local, self._tmp = [], [], [], []
         for part, pat, dev in zip(layout.pmesh.parts, patterns, layout.devices):
             nk = part.n_up_to_level(self.overlap)
             if nk == pat.n_rows:
@@ -459,28 +482,38 @@ class AdditiveSchwarz:
                 opts["coords"] = part.mesh.coords[:nk]
             self.sizes.append(nk)
             self.sub.append(sub)
-            self.maps.append(blocks)
-            self.local.append(Preconditioner(kind, sub, **opts))
+            self.local.append(Preconditioner(kind, sub, source=blocks, **opts))
             self._tmp.append(wp.zeros(nk, dtype=vec6d, device=dev))
-            self._sub_mats.append(None if blocks is None else sub.make_matrix(mat66d))
 
-    def _restrict(self, p: int, A: wps.BsrMatrix | None) -> wps.BsrMatrix | None:
-        if A is None or self.maps[p] is None:
-            return A
-        out = self._sub_mats[p]
-        wp.launch(_gather_blocks_kernel, dim=self.sub[p].nnz, inputs=[A.values, self.maps[p]], outputs=[out.values],
-                  device=self.layout.devices[p])
-        return out
+    def stage(self, A: DistributedMatrix, system: bool = False) -> DistributedStagedMatrix | None:
+        """Copy the subdomain matrices of ``A`` to where they will be factored.
 
-    def update(self, A: DistributedMatrix, P: DistributedMatrix | None = None) -> _SchwarzOperator | None:
+        Parameters
+        ----------
+        A : DistributedMatrix
+            The matrix.
+        system : bool, optional
+            Whether the modified copies also replace the system matrix
+            (see :meth:`rans_warp.linalg.precond.Preconditioner.stage`).
+
+        Returns
+        -------
+        DistributedStagedMatrix or None
+            The copies, to be modified and passed to :meth:`update` (``None`` for ``"none"``).
+        """
+        if self.kind == "none":
+            return None
+        return DistributedStagedMatrix([pre.stage(M, system) for pre, M in zip(self.local, A.mats)])
+
+    def update(self, A: DistributedMatrix, P: DistributedStagedMatrix | None = None) -> _SchwarzOperator | None:
         """Build the local preconditioners of a distributed matrix.
 
         Parameters
         ----------
         A : DistributedMatrix
             The matrix.
-        P : DistributedMatrix, optional
-            Matrix to factor instead of ``A`` (see
+        P : DistributedStagedMatrix, optional
+            Matrices to factor instead of those of ``A``, from :meth:`stage` (see
             :meth:`rans_warp.linalg.precond.Preconditioner.update`).
 
         Returns
@@ -490,19 +523,7 @@ class AdditiveSchwarz:
         """
         if self.kind == "none":
             return None
-        ops = []
-        for p, pre in enumerate(self.local):
-            Ap = self._restrict(p, A.mats[p])
-            if P is None:
-                ops.append(pre.update(Ap))
-                continue
-            # the dual-CFL matrix needs its own restricted copy
-            Pp = P.mats[p]
-            if self.maps[p] is not None:
-                Pp = self.sub[p].make_matrix(mat66d)
-                wp.launch(_gather_blocks_kernel, dim=self.sub[p].nnz, inputs=[P.mats[p].values, self.maps[p]],
-                          outputs=[Pp.values], device=self.layout.devices[p])
-            ops.append(pre.update(Ap, Pp))
+        ops = [pre.update(M, None if P is None else P.mats[p]) for p, (pre, M) in enumerate(zip(self.local, A.mats))]
         return _SchwarzOperator(self, ops)
 
 
@@ -525,7 +546,8 @@ def distributed_fgmres(A, b: DistributedVector, x: DistributedVector, M=None, to
     x : DistributedVector
         Initial guess (consistent), overwritten with the solution.
     M : object, optional
-        Preconditioner, e.g. from :meth:`AdditiveSchwarz.update`.
+        Preconditioner, e.g. from :meth:`AdditiveSchwarz.update`. ``restart`` more vectors are stored
+        unless it is marked with :func:`~rans_warp.linalg.krylov.mark_linear`.
     tol, atol : float, optional
         Relative and absolute tolerances.
     restart, maxiter : int, optional

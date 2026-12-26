@@ -84,7 +84,7 @@ class LinearizedSettings:
         Relative tolerance on the residual (in the norm of ``turbulence_scale``).
     linear_restart, linear_maxiter : int
         Krylov subspace size and maximum iterations. Each vector of the subspace takes
-        two nodal arrays; restarts can slow the convergence a lot.
+        a nodal array (two with ``"ilub"``); restarts can slow the convergence a lot.
     preconditioner : str
         One of :data:`rans_warp.linalg.precond.KINDS`.
     ilu_fill : int

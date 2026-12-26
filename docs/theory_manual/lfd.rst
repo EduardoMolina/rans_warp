@@ -87,8 +87,8 @@ Complex linear solver
 
 :class:`~rans_warp.solver.frequency.FrequencySolver` runs flexible GMRES in complex arithmetic on pairs of real vectors.
 The preconditioner is a factorization of the *real* matrix :math:`J+\theta\omega M` (``shift`` :math:`=\theta`, default 1), applied to
-the real and the imaginary part. The factorizations and the halo exchanges are those of the steady and adjoint solvers, and a complex vector costs
-twice the memory of a real one. The first guess at a frequency is the response at the previous one.
+the real and the imaginary part. It is built in the storage of the factors (:ref:`sec-staged`). The factorizations and the halo exchanges are those of the steady and adjoint solvers, and a complex vector costs
+twice the memory of a real one (:ref:`sec-one-basis`). The first guess at a frequency is the response at the previous one.
 
 .. _sec-bdf2-reference:
 

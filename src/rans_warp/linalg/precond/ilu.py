@@ -62,6 +62,8 @@ from warp.fem.linalg import inverse_qr
 from warp.optim.linear import LinearOperator
 
 from rans_warp.linalg.graph import GraphRunner
+from rans_warp.linalg.krylov import mark_linear
+from rans_warp.linalg.precond.staged import StagedMatrix, copy_blocks
 from rans_warp.mesh.connectivity import SparsityPattern, find_block
 from rans_warp.types import mat66d, vec6d
 
@@ -367,6 +369,9 @@ class BlockILU0:
     Construct once per pattern (the level schedule is built here), then call
     :meth:`factorize` whenever the matrix values change and :meth:`apply`
     (or the operator from :meth:`as_operator`) inside the Krylov solver.
+    The level-scheduled factorization works in place, so a matrix can also be
+    assembled in the storage of the factors: :meth:`load`, changes to the loaded
+    blocks, :meth:`factorize_loaded`.
 
     The level-scheduled factorization and triangular solves are replayed as
     graphs (:class:`rans_warp.linalg.graph.GraphRunner`): on a GPU each is
@@ -425,6 +430,9 @@ class BlockILU0:
         if sweeps < 1 or trisolve_sweeps < 1:
             raise ValueError("sweeps and trisolve_sweeps must be at least 1")
         self.pattern = pattern
+        # where the blocks of a matrix go in LU (None: same order), and how many there are
+        self._target: wp.array | None = None
+        self._n_blocks = pattern.nnz
         self.factorization = factorization
         self.trisolve = trisolve
         self.sweeps = int(sweeps)
@@ -486,13 +494,52 @@ class BlockILU0:
         BlockILU0
             ``self``.
         """
-        vals = A.values[: self.pattern.nnz]
         if self.factorization == "levels":
-            wp.copy(self.LU, vals)
-            self._factor_graph(())
-        else:  # the iterative sweeps read A: capture per matrix buffer
-            self._factor_vals = vals
-            self._factor_graph((vals.ptr,))
+            self.load(A)
+            return self.factorize_loaded()
+        # the iterative sweeps read A: capture per matrix buffer
+        vals = self._factor_vals = A.values[: self.pattern.nnz]
+        self._factor_graph((vals.ptr,))
+        return self
+
+    def load(self, A: wps.BsrMatrix, source: wp.array | None = None) -> StagedMatrix:
+        """Copy a matrix into the storage of the factors, which it overwrites.
+
+        Parameters
+        ----------
+        A : warp.sparse.BsrMatrix
+            ``mat66d`` matrix whose blocks are stored in pattern order.
+        source : warp.array, optional
+            For ``A`` on a larger pattern: ``int32`` index in its blocks of every
+            block copied.
+
+        Returns
+        -------
+        StagedMatrix
+            The matrix in :attr:`LU`; its blocks may be changed before
+            :meth:`factorize_loaded`.
+
+        Raises
+        ------
+        ValueError
+            For the iterative factorization, whose sweeps read the matrix.
+        """
+        if self.factorization != "levels":
+            raise ValueError("only the level-scheduled factorization works in place")
+        if self._target is not None:  # blocks of the fill
+            self.LU.zero_()
+        copy_blocks(self.LU, A.values, self._n_blocks, source, self._target)
+        return StagedMatrix(self.LU, self.diag, self.pattern.n_rows, self._n_blocks, source, self._target)
+
+    def factorize_loaded(self) -> BlockILU0:
+        """Factor the matrix that :meth:`load` put into :attr:`LU`, in place.
+
+        Returns
+        -------
+        BlockILU0
+            ``self``.
+        """
+        self._factor_graph(())
         return self
 
     def _factor_body(self) -> None:
@@ -602,4 +649,4 @@ class BlockILU0:
                               wp.float64(0.0 if beta == 0.0 else beta)],
                       outputs=[z], device=dev)
 
-        return LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        return mark_linear(LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec))

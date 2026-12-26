@@ -123,7 +123,12 @@ and :doc:`../theory_manual/temporal_nonlinear`.
   Jacobian and to the same solution; large updates are limited, and the
   CFL rule (:func:`~rans_warp.solver.ptc.next_cfl`) is tested case by case.
 * **FGMRES**: exact solutions of small dense, block-sparse and flexible
-  (varying preconditioner) systems; agreement with Warp's GMRES.
+  (varying preconditioner) systems; agreement with Warp's GMRES. With one set of
+  vectors (:ref:`sec-one-basis`): every kind marked as a fixed matrix is linear to
+  round-off, and the iterations and the true residual are those of two sets, serial,
+  on 3 partitions and in complex arithmetic. With a preconditioner that amplifies one
+  direction by :math:`10^{13}` the residual of a cycle is still that of two sets, and a
+  recomputed update is theirs bit by bit.
 
 Order of accuracy (manufactured solution)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

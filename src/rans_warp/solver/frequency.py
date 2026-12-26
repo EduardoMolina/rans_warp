@@ -18,9 +18,9 @@ import warp as wp
 from rans_warp.discretization.linearization import exact_jacobian
 from rans_warp.discretization.unsteady import mass_matrix
 from rans_warp.linalg.distributed import DistributedMatrix
-from rans_warp.linalg.krylov import LOCAL_SPACE, ComplexSpace, ComplexVector, KrylovResult, fgmres_core
+from rans_warp.linalg.krylov import LOCAL_SPACE, ComplexSpace, ComplexVector, KrylovResult, fgmres_core, is_linear
 from rans_warp.solver.backend import make_backend
-from rans_warp.solver.linearized import LinearizedSettings, add_scaled_matrix
+from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.newton import nodal_vector
 from rans_warp.solver.ptc import _Scaling
 from rans_warp.types import mat66d, vec6d
@@ -91,6 +91,7 @@ class _PartwisePreconditioner:
 
     def __init__(self, op):
         self.op = op
+        self.is_linear = is_linear(op)
 
     def matvec(self, x, y, z, alpha: float, beta: float) -> None:
         self.op.matvec(x.re, y.re, z.re, alpha, beta)
@@ -107,7 +108,7 @@ class FrequencySolver:
     U : warp.array or DistributedVector
         Converged steady state.
     settings : LinearizedSettings, optional
-        Solver controls. A complex Krylov vector takes four nodal arrays with its preconditioned one.
+        Solver controls. A complex Krylov vector takes two nodal arrays, four with ``"ilub"``.
     shift : float, optional
         :math:`\\theta` in the preconditioned matrix :math:`J + \\theta|s|M`.
 
@@ -134,14 +135,12 @@ class FrequencySolver:
         size = self.shift * abs(s)
         if self._factored is None or self._factored != size:
             bk = self._bk
-            P = self._J
-            if size > 0.0:
-                P = bk.make_matrix()
-                bk.copy_values(P, self._J)
-                add_scaled_matrix(bk, P, self._M, size)
             if self._pre is None:
                 self._pre = bk.preconditioner(self.settings)
-            self._op = self._pre.update(P)
+            P = self._pre.stage(self._J, system=True) if size > 0.0 else None
+            if P is not None:
+                P.add(self._M, size)
+            self._op = self._pre.update(self._J, P)
             self._factored = size
         return None if self._op is None else _PartwisePreconditioner(self._op)
 
