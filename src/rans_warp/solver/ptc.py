@@ -111,6 +111,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import warp as wp
@@ -118,6 +119,8 @@ import warp as wp
 from rans_warp.discretization.smoothing import ResidualSmoothing
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
+from rans_warp.linalg.precond import check_ilu_precision
+from rans_warp.linalg.precond.staged import block_overloads, get_block, set_block
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.solver.backend import make_backend
 from rans_warp.types import mat66d, vec6d
@@ -235,6 +238,11 @@ class PTCSettings:
         Richardson damping :math:`\\omega_L` of ``"ilub"``.
     ilu_fill : int
         Level of fill :math:`k` of ``"iluk"``.
+    ilu_precision : {"double", "single"}
+        Precision in which the factors of ``"ilu0"``, ``"iluk"``, ``"ilub"`` and
+        ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
+        matrix, the vectors and all arithmetic stay double, so the converged
+        solution is the same (:ref:`sec-single-factors`).
     schwarz_overlap : int
         Partitioned runs: node levels of overlap of the additive-Schwarz
         preconditioner (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`;
@@ -286,6 +294,7 @@ class PTCSettings:
     ilub_sweeps: int = 20
     ilub_relaxation: float = 0.4
     ilu_fill: int = 1
+    ilu_precision: str = "double"
     schwarz_overlap: int = 1
     irs_coefficient: float = 0.0
     verbose: bool = False
@@ -293,6 +302,7 @@ class PTCSettings:
     def __post_init__(self):
         if self.preconditioner not in PRECONDITIONERS:
             raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(PRECONDITIONERS)}")
+        check_ilu_precision(self.preconditioner, self.ilu_precision)
         if not self.turbulence_scale > 0:
             raise ValueError("turbulence_scale must be positive")
         if not 0.0 < self.jfnk_epsilon < 1.0:
@@ -526,9 +536,10 @@ class PTCRestart:
 # ----------------------------------------------------------------------------
 @wp.kernel
 def _add_pseudo_time_kernel(diag: wp.array(dtype=wp.int32), vol: wp.array(dtype=wp.float64),
-                            dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64, values: wp.array(dtype=mat66d)):
+                            dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64, values: wp.array(dtype=Any)):
     i = wp.tid()
-    values[diag[i]] = values[diag[i]] + (vol[i] * inv_cfl / dts[i]) * wp.identity(n=6, dtype=wp.float64)
+    k = diag[i]
+    set_block(values, k, get_block(values, k) + (vol[i] * inv_cfl / dts[i]) * wp.identity(n=6, dtype=wp.float64))
 
 
 @wp.kernel
@@ -541,13 +552,13 @@ def _pseudo_time_mv_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array(dtype=
 @wp.kernel
 def _add_pseudo_time_masked_kernel(diag: wp.array(dtype=wp.int32), vol: wp.array(dtype=wp.float64),
                                    dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64,
-                                   mask: wp.array(dtype=vec6d), values: wp.array(dtype=mat66d)):
+                                   mask: wp.array(dtype=vec6d), values: wp.array(dtype=Any)):
     i = wp.tid()
     s = vol[i] * inv_cfl / dts[i]
-    b = values[diag[i]]
+    b = get_block(values, diag[i])
     for c in range(6):
         b[c, c] = b[c, c] + s * mask[i][c]
-    values[diag[i]] = b
+    set_block(values, diag[i], b)
 
 
 @wp.kernel
@@ -562,15 +573,15 @@ def _pseudo_time_mv_masked_kernel(vol: wp.array(dtype=wp.float64), dts: wp.array
 def _add_pseudo_time_matrix_kernel(diag: wp.array(dtype=wp.int32), vol: wp.array(dtype=wp.float64),
                                    dts: wp.array(dtype=wp.float64), inv_cfl: wp.float64,
                                    mask: wp.array(dtype=vec6d), Tm: wp.array(dtype=mat66d),
-                                   values: wp.array(dtype=mat66d)):
+                                   values: wp.array(dtype=Any)):
     i = wp.tid()
     s = vol[i] * inv_cfl / dts[i]
-    b = values[diag[i]]
+    b = get_block(values, diag[i])
     T = Tm[i]
     for r in range(6):
         for c in range(6):
             b[r, c] = b[r, c] + s * mask[i][r] * T[r, c]
-    values[diag[i]] = b
+    set_block(values, diag[i], b)
 
 
 @wp.kernel
@@ -671,14 +682,19 @@ def _cw_scale_kernel(x: wp.array(dtype=vec6d), s: vec6d, out: wp.array(dtype=vec
 
 
 @wp.kernel
-def _similarity_scale_kernel(values: wp.array(dtype=mat66d), d: vec6d):
+def _similarity_scale_kernel(values: wp.array(dtype=Any), d: vec6d):
     """B <- D^{-1} B D for every block."""
     k = wp.tid()
-    B = values[k]
+    B = get_block(values, k)
     for r in range(6):
         for c in range(6):
             B[r, c] = B[r, c] * d[c] / d[r]
-    values[k] = B
+    set_block(values, k, B)
+
+
+for _kernel in (_add_pseudo_time_kernel, _add_pseudo_time_masked_kernel, _add_pseudo_time_matrix_kernel,
+                _similarity_scale_kernel):
+    block_overloads(_kernel, "values")
 
 
 def _add_pseudo_time(bk, dts, cfl: float, mask, Tm, x, out, irs=None) -> None:

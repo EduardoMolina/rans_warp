@@ -134,7 +134,7 @@ class BlockILUK(BlockILU0):
     level : int, optional
         Level of fill :math:`k` (0: ILU(0)).
     **options
-        ``capture`` and ``component_threads`` of :class:`BlockILU0`.
+        ``capture``, ``component_threads`` and ``precision`` of :class:`BlockILU0`.
 
     Attributes
     ----------

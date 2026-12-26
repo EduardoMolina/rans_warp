@@ -4,6 +4,7 @@
   (peak allocation and number of matrices, serial and partitioned), and the
   progress lines report it;
 * the shifted matrix of the frequency-domain preconditioner takes none either;
+* factors in single precision take half the memory;
 * a volume source that is not there takes one element;
 * a Krylov vector takes one nodal array, two with ``ilub`` (twice that for the
   complex solves of the frequency domain).
@@ -21,12 +22,14 @@ import warp as wp
 from rans_warp.discretization.distributed import DistributedDiscretization, rans_factory
 from rans_warp.discretization.euler import EulerSettings
 from rans_warp.discretization.rans import RANSDiscretization
+from rans_warp.linalg.precond import ILU_KINDS
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.generators import flat_plate_mesh
 from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.sa_neg import SAModel
 from rans_warp.physics.viscous import ViscousGas
+from rans_warp.solver.backend import make_backend
 from rans_warp.solver.frequency import FrequencySolver
 from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.ptc import PTCSettings, solve_ptc
@@ -112,6 +115,27 @@ def test_progress_lines_with_dual_cfl(mesh, cpu_device, capsys):
         solve_ptc(disc, disc.freestream_state(), dataclasses.replace(SETTINGS, cfl_cap=cap, verbose=True))
         steps = [line for line in capsys.readouterr().out.splitlines() if re.match(r"\s+[12] ", line)]
         assert len(steps) == 2 and all(("dual" in line) == dual for line in steps)
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+@pytest.mark.parametrize("kind", ILU_KINDS)
+def test_single_precision_factors_take_half(mesh, cpu_device, matrices, kind, parts):
+    disc = _rans(mesh, cpu_device, parts)
+    U0 = disc.freestream_state()
+    peaks, made, saved = [], [], 0
+    for precision in ("double", "double", "single"):  # the first run fills caches
+        st = dataclasses.replace(SETTINGS, preconditioner=kind, cfl_cap=10.0, linear_restart=200, max_iterations=1,
+                                 ilu_precision=precision)
+        matrices.clear()
+        peaks.append(_peak(lambda s=st: solve_ptc(disc, U0, s)))
+        made.append(list(matrices))
+    assert made[2] == made[1]  # no conversion through another matrix
+    pre = make_backend(disc, U0).preconditioner(st)
+    for p in [pre] if parts == 1 else pre.local:
+        ilu = p.ilub.ilu if kind == "ilub" else p.ilu
+        copies = 2 if kind == "ilu0_iterative" else 1  # its sweeps keep the previous factors
+        saved += BLOCK // 2 * (copies * ilu.pattern.nnz + ilu.pattern.n_rows)
+    assert peaks[1] - peaks[2] == saved > 0
 
 
 @pytest.mark.parametrize("parts", [1, 3])

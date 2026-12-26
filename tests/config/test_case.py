@@ -98,6 +98,8 @@ def test_parse_case(tmp_path):
       "walls": {"w": {"temperature": -1.0}}}, r"Invalid \[walls.w\]"),
     ({"mesh": {"file": "m.su2"}, "boundaries": {"w": "noslip"}}, "Unknown boundary condition"),
     ({"mesh": {"file": "m.su2"}, "solver": {"cfl": 3}}, r"Unknown key\(s\) in \[solver\]"),
+    ({"mesh": {"file": "m.su2"}, "solver": {"preconditioner": "line", "ilu_precision": "single"}},
+     r"Invalid \[solver\].*ilu_precision"),
     ({"mesh": {"file": "m.su2"}, "discretization": {"stabilization": "gls"}}, r"Invalid \[discretization\]"),
     ({"mesh": {"file": "m.su2"}, "runtime": {"threads": 4}}, r"Unknown key\(s\) in \[runtime\]"),
     ({"mesh": {"file": "m.su2"}, "flow": {"mach": -1.0}}, None),

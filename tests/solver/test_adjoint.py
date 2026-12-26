@@ -13,6 +13,7 @@ from rans_warp.config.case import CaseError, load_case, parse_case
 from rans_warp.io.mesh_io import write_mesh
 from rans_warp.mesh.generators import bump_mesh, flat_plate_mesh, map_mesh
 from rans_warp.post.forces import force_coefficients
+from rans_warp.solver import adjoint
 from rans_warp.solver.adjoint import adjoint_fields, flow_partials, run_adjoint, solve_adjoint
 from rans_warp.solver.driver import build_discretization, run_case
 from rans_warp.solver.linearized import LinearizedSettings
@@ -193,6 +194,18 @@ def test_run_and_command_line(laminar, tmp_path, capsys):
     assert cli(["adjoint", str(toml), "--quiet", "--coefficients", "CN"]) == 2
 
 
+def test_single_precision_factors(laminar, monkeypatch):
+    """``ilu_precision`` of ``[adjoint]`` reaches the solver, and does not change the gradients."""
+    _, case, _ = laminar
+    used, solve = [], adjoint.solve_adjoint
+    monkeypatch.setattr(adjoint, "solve_adjoint", lambda *a: used.append(a[4].ilu_precision) or solve(*a))
+    options = [replace(case.adjoint, coefficients=("CD",), ilu_precision=p) for p in ("double", "single")]
+    double, single = (run_adjoint(replace(case, adjoint=a), verbose=False) for a in options)
+    assert used == ["double", "single"] and double.converged and single.converged
+    for p, g in double.gradients["CD"].items():
+        assert single.gradients["CD"][p] == pytest.approx(g, rel=1e-6, abs=1e-12)
+
+
 @pytest.mark.parametrize("n_parts", [3])
 def test_partitioned(rans, n_parts):
     _, case, _ = rans
@@ -302,9 +315,10 @@ def test_partials_check_their_arguments(euler):
 def test_configuration():
     base = {"mesh": {"file": "m.su2"}}
     a = parse_case({**base, "adjoint": {"coefficients": ["CD"], "parameters": ["beta"]}}).adjoint
-    assert a.coefficients == ("CD",) and a.parameters == ("beta",) and a.linear_tol == 1e-8
+    assert a.coefficients == ("CD",) and a.parameters == ("beta",) and a.linear_tol == 1e-8 and a.ilu_precision == "double"
+    assert parse_case({**base, "adjoint": {"ilu_precision": "single"}}).adjoint.ilu_precision == "single"
     for bad in ({"coefficients": ["CN"]}, {"coefficients": "CD"}, {"coefficients": []}, {"parameters": ["gamma"]},
                 {"parameters": ["reynolds"]}, {"linear_tol": 0.0}, {"shape": 1}, {"preconditioner": "nope"}, {"ilu_fill": -1},
-                {"typo": 1}):
+                {"ilu_precision": "half"}, {"preconditioner": "line", "ilu_precision": "single"}, {"typo": 1}):
         with pytest.raises(CaseError):
             parse_case({**base, "adjoint": bad})

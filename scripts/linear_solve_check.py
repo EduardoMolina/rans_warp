@@ -69,6 +69,8 @@ def main(argv=None) -> int:
     ap.add_argument("case", type=Path)
     ap.add_argument("--restart", type=Path, required=True, help="restart file of a converged run of this case and mesh")
     ap.add_argument("--fill", default="1", help="comma-separated levels of fill of ILU(k) (default 1)")
+    ap.add_argument("--ilu-precision", default="double", choices=("double", "single"),
+                    help="precision of the stored factors (default double)")
     ap.add_argument("--coefficient", default="CL_pressure", choices=COEFFICIENTS,
                     help="force coefficient of the transposed system (default CL_pressure)")
     ap.add_argument("--tol", type=float, default=1e-8)
@@ -113,7 +115,7 @@ def main(argv=None) -> int:
     ok = True
     for k in fills:
         st = LinearizedSettings(linear_tol=args.tol, linear_restart=args.krylov, linear_maxiter=args.maxiter, ilu_fill=k,
-                                turbulence_scale=C, schwarz_overlap=case.solver.schwarz_overlap)
+                                ilu_precision=args.ilu_precision, turbulence_scale=C, schwarz_overlap=case.solver.schwarz_overlap)
         s = LinearizedSolver(disc, X, st)
         slopes = []
         for name, rhs, other, solve in (("J x = b", b, c, s.solve), ("J^T y = c", c, b, s.solve_transpose)):

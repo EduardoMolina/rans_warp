@@ -53,6 +53,7 @@ def main() -> None:
     ap.add_argument("--cfl", type=float, default=1000.0, help="CFL number of the pseudo-time term")
     ap.add_argument("--sweeps", type=int, default=20, help="Richardson iterations of ILUB")
     ap.add_argument("--repeat", type=int, default=20)
+    ap.add_argument("--ilu-precision", default="double", choices=("double", "single"), help="storage of the factors")
     args = ap.parse_args()
 
     initialize(quiet=True)
@@ -75,15 +76,16 @@ def main() -> None:
 
     results = {}
     for capture in (False, True):
-        ilu = BlockILU0(disc.pattern, capture=capture)
+        ilu = BlockILU0(disc.pattern, capture=capture, precision=args.ilu_precision)
         s = ilu.schedule
         if not capture:
             print(f"{n} nodes, {disc.pattern.nnz} blocks, {s.n_lower} lower and {s.n_upper} upper levels "
-                  f"({n / s.n_lower:.0f} rows per level), device {dev}", flush=True)
+                  f"({n / s.n_lower:.0f} rows per level), {args.ilu_precision}-precision factors, device {dev}", flush=True)
         t_fac = _timed(dev, lambda: ilu.factorize(A), args.repeat)
         x = wp.zeros_like(b)
         t_ilu = _timed(dev, lambda: ilu.apply(b, x), args.repeat)
-        smoother = BlockILUSmoother(disc.pattern, sweeps=args.sweeps, capture=capture).factorize(A)
+        smoother = BlockILUSmoother(disc.pattern, sweeps=args.sweeps, capture=capture,
+                                    precision=args.ilu_precision).factorize(A)
         z = wp.zeros_like(b)
         t_ilub = _timed(dev, lambda: smoother.apply(b, z), max(1, args.repeat // 4))
         results[capture] = (x.numpy(), z.numpy())

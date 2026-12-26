@@ -142,7 +142,7 @@ Known risks
 * **Memory on the largest grids**: a 6x6 double block is 288 bytes and rows
   hold about 15 (tetrahedra) to 27 (hexahedra) blocks, so the Jacobian and
   its ILU take roughly 4-8 KB per node each. Eight 80 GB GPUs fit about
-  40-80 million nodes; single-precision preconditioners or JFNK reduce this.
+  40-80 million nodes; ``ilu_precision = "single"`` halves the ILU part.
 * **Pyramids** need a rational basis and a dedicated quadrature rule.
 * **ILU and line solves are sequential by nature**; level scheduling and
   iterative ILU are the GPU-friendly substitutes and their quality must be

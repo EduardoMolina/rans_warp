@@ -13,7 +13,14 @@ from rans_warp.config.case import CaseError, parse_case
 from rans_warp.discretization.unsteady import unsteady_residual
 from rans_warp.mesh.generators import bump_mesh, flat_plate_mesh
 from rans_warp.solver.bdf2 import bdf2_symbol, harmonic, solve_bdf2
-from rans_warp.solver.lfd import HarmonicFlow, Mode, angular_frequency, rigid_mode, run_lfd
+from rans_warp.solver.lfd import (
+    HarmonicFlow,
+    Mode,
+    angular_frequency,
+    rigid_mode,
+    run_lfd,
+    solver_settings,
+)
 from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.newton import nodal_vector
 
@@ -284,8 +291,11 @@ def test_configuration():
     base = {"mesh": {"file": "m.su2"}}
     c = parse_case({**base, "lfd": {"modes": ["plunge"], "reduced_frequencies": [0, 0.25], "pitch_center": [1, 0, 0]}}).lfd
     assert c.modes == ("plunge",) and c.reduced_frequencies == (0.0, 0.25) and c.pitch_center == (1.0, 0.0, 0.0)
+    for section, precision in (({}, "double"), ({"ilu_precision": "single"}, "single")):
+        assert solver_settings(parse_case({**base, "lfd": section})).ilu_precision == precision
     for bad in ({"modes": ["roll"]}, {"modes": "pitch"}, {"modes": []}, {"reduced_frequencies": [-0.1]},
                 {"reduced_frequencies": []}, {"reduced_frequencies": ["a"]}, {"coefficients": ["CN"]},
-                {"pitch_center": [0, 0]}, {"mesh_motion": "elastic"}, {"linear_tol": 0.0}, {"shift": -1.0}, {"typo": 1}):
+                {"pitch_center": [0, 0]}, {"mesh_motion": "elastic"}, {"linear_tol": 0.0}, {"shift": -1.0},
+                {"ilu_precision": "half"}, {"typo": 1}):
         with pytest.raises(CaseError):
             parse_case({**base, "lfd": bad})

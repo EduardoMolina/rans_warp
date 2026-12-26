@@ -108,6 +108,14 @@ Survey for M7 (Warp 1.20.1):
   streams there).
 * Kernels with ``wp.array(dtype=typing.Any)`` arguments are generic: one
   pack/unpack kernel serves ``vec6d`` and ``float64`` arrays.
+* A generic kernel gets an instance for new argument types at its first launch, and
+  Warp then compiles its whole module again. Kernels on stored ILU factors (single or
+  double precision) are therefore instantiated with ``wp.overload`` before
+  the first launch (``block_overloads`` in :mod:`rans_warp.linalg.precond.staged`).
+  Launching the generic kernel also searches for the instance every time: about 40
+  µs per launch instead of 15 (CPU device). The level-scheduled solves,
+  with thousands of small launches, launch the instances that ``wp.overload``
+  returns; with the generic kernels they took 65 % longer.
 * One-dimensional slices (``a[:n]``) are views without copies, accepted by
   kernels, ``array_inner`` and our preconditioner operators: the owned values
   and the level prefixes of a local array are used in place.

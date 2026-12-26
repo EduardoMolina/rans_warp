@@ -129,6 +129,12 @@ and :doc:`../theory_manual/temporal_nonlinear`.
   on 3 partitions and in complex arithmetic. With a preconditioner that amplifies one
   direction by :math:`10^{13}` the residual of a cycle is still that of two sets, and a
   recomputed update is theirs bit by bit.
+* **Factors in single precision** (:ref:`sec-single-factors`): the stored numbers are
+  those of a NumPy ILU(0) in double precision that rounds what it stores, and the
+  triangular solves with them are exact to :math:`10^{-14}`. A small turbulent plate
+  converges to :math:`10^{-9}` in the same 17 steps with ``ilu0``, ``iluk`` and ``ilub``, and solves with
+  :math:`J`, :math:`J^T` and in the frequency domain reach :math:`10^{-11}`, serial and
+  on 3 partitions. The peak memory falls by exactly half of the factors.
 
 Order of accuracy (manufactured solution)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

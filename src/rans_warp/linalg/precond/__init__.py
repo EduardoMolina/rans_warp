@@ -28,13 +28,13 @@ from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedul
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
 from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
 from rans_warp.linalg.precond.line import LinePreconditioner
-from rans_warp.linalg.precond.staged import StagedMatrix, copy_blocks
+from rans_warp.linalg.precond.staged import BLOCK_TYPES, StagedMatrix, copy_blocks
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.lines import LineSet, build_lines
 from rans_warp.types import mat66d
 
-__all__ = ["KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
-           "StagedMatrix", "fill_pattern", "level_schedule"]
+__all__ = ["ILU_KINDS", "KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
+           "StagedMatrix", "check_ilu_precision", "fill_pattern", "level_schedule"]
 
 #: Accepted preconditioner names and what they build.
 KINDS: dict[str, str] = {
@@ -48,6 +48,30 @@ KINDS: dict[str, str] = {
     "line_gs": "multicolor symmetric line Gauss-Seidel along geometric lines",
     "ilub": "damped Richardson iterations on the block ILU(0) of a dual-CFL matrix (Ahrabi-Mavriplis ILUB)",
 }
+
+#: The kinds with incomplete LU factors, whose storage precision can be chosen.
+ILU_KINDS = ("ilu0", "ilu0_iterative", "iluk", "ilub")
+
+
+def check_ilu_precision(kind: str, precision: str) -> None:
+    """Check the storage precision of the factors of a preconditioner.
+
+    Parameters
+    ----------
+    kind : str
+        One of :data:`KINDS`.
+    precision : str
+        ``"double"``, or ``"single"`` for a kind of :data:`ILU_KINDS`.
+
+    Raises
+    ------
+    ValueError
+        For an unknown precision, or ``"single"`` with a kind that has no such factors.
+    """
+    if precision not in BLOCK_TYPES:
+        raise ValueError(f"ilu_precision must be one of {list(BLOCK_TYPES)}, got {precision!r}")
+    if precision != "double" and kind not in ILU_KINDS:
+        raise ValueError(f"ilu_precision = {precision!r} needs one of the preconditioners {list(ILU_KINDS)}, not {kind!r}")
 
 
 class Preconditioner:
@@ -78,6 +102,9 @@ class Preconditioner:
         Richardson damping of ``"ilub"``.
     ilu_fill : int, optional
         Level of fill of ``"iluk"``.
+    ilu_precision : {"double", "single"}, optional
+        Precision in which the factors of the :data:`ILU_KINDS` are stored
+        (:class:`BlockILU0`); ``"single"`` halves their memory.
     source : warp.array, optional
         For matrices on a larger pattern (additive Schwarz): ``int32`` index in
         their blocks of every block of ``pattern``.
@@ -85,15 +112,16 @@ class Preconditioner:
     Raises
     ------
     ValueError
-        For an unknown ``kind``, or a line kind without ``coords`` or ``lines``.
+        For an unknown ``kind``, a line kind without ``coords`` or ``lines``, or :func:`check_ilu_precision`.
     """
 
     def __init__(self, kind: str, pattern: SparsityPattern, sweeps: int = 3, trisolve_sweeps: int = 3,
                  coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
                  ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1,
-                 source: wp.array | None = None):
+                 ilu_precision: str = "double", source: wp.array | None = None):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
+        check_ilu_precision(kind, ilu_precision)
         self.kind = kind
         self.pattern = pattern
         self.source = source
@@ -109,13 +137,14 @@ class Preconditioner:
                 lines = build_lines(coords, pattern, aspect=line_aspect)
             self.line = LinePreconditioner(pattern, lines, "jacobi" if kind == "line" else "gs", sweeps=line_sweeps)
         elif kind == "ilu0":
-            self.ilu = BlockILU0(pattern, "levels", "levels")
+            self.ilu = BlockILU0(pattern, "levels", "levels", precision=ilu_precision)
         elif kind == "iluk":
-            self.ilu = BlockILUK(pattern, ilu_fill)
+            self.ilu = BlockILUK(pattern, ilu_fill, precision=ilu_precision)
         elif kind == "ilub":
-            self.ilub = BlockILUSmoother(pattern, ilub_sweeps, ilub_relaxation)
+            self.ilub = BlockILUSmoother(pattern, ilub_sweeps, ilub_relaxation, precision=ilu_precision)
         elif kind == "ilu0_iterative":
-            self.ilu = BlockILU0(pattern, "iterative", "jacobi", sweeps=sweeps, trisolve_sweeps=trisolve_sweeps)
+            self.ilu = BlockILU0(pattern, "iterative", "jacobi", sweeps=sweeps, trisolve_sweeps=trisolve_sweeps,
+                                 precision=ilu_precision)
 
     def _copy(self, A: wps.BsrMatrix) -> wps.BsrMatrix:
         """``A`` on :attr:`pattern`, in the storage of this object."""

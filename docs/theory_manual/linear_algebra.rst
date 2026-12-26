@@ -278,7 +278,7 @@ of :math:`A` padded with zero blocks on that pattern, so the same
 level-scheduled kernels and graphs are used. The pattern is built once, on the
 host, by a breadth-first search from every row.
 
-The price is memory and parallelism. On the ONERA M6 hexahedral grid (46,417
+The price is memory (half with :ref:`sec-single-factors`) and parallelism. On the ONERA M6 hexahedral grid (46,417
 nodes, RCM order):
 
 .. list-table::
@@ -357,6 +357,41 @@ its subdomain). ``ilub`` is the same on one partition; on several it also
 keeps the subdomain matrix, which it multiplies with. ``ilu0_iterative``,
 ``line``, ``line_gs`` and the block-Jacobi kinds do not factor in place: with a
 dual CFL number or on several partitions they hold one more matrix.
+
+.. _sec-single-factors:
+
+Factors in single precision
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The factors only have to approximate the matrix, and ILU(0) drops far more than
+the last digits of a double. With ``ilu_precision = "single"``
+(:attr:`~rans_warp.solver.ptc.PTCSettings.ilu_precision`; also in ``[adjoint]`` and
+``[lfd]``) the blocks of :math:`L`, :math:`U` and :math:`U_{ii}^{-1}` of ``ilu0``,
+``iluk``, ``ilub`` and ``ilu0_iterative`` are stored in single precision, half the
+memory. The default is ``"double"``.
+
+Only the stored numbers are rounded, by a relative :math:`6\times10^{-8}`:
+
+* The matrix, all vectors and the residuals stay in double precision, and so does every
+  operation of the factorization and of the triangular solves. GMRES measures its
+  convergence on :math:`\|b-Ax\|` with the double-precision matrix, so the solutions
+  reach the same tolerances, :math:`10^{-11}` included (tested), and the nonlinear
+  residual drops as far.
+* The preconditioner is the exact inverse of slightly different factors: still one
+  fixed matrix, linear to double-precision round-off, so one set of Krylov vectors is
+  enough as before (:ref:`sec-one-basis`).
+* The matrix to factor is built in the storage of the factors (:ref:`sec-staged`), so
+  the pseudo-time term, the residual smoothing and the scaling of the turbulence
+  unknown are added to blocks that are already rounded.
+
+What can change is the number of Krylov vectors. On ordinary cases it does by one or
+two (:doc:`../verification/index`). Where the factors amplify strongly, it depends on
+round-off in double precision too, and rounding to single precision moves it by more:
+on four matrices of the turbulent flat plate at CFL numbers above :math:`10^4`,
+where double precision takes 79 to 150 vectors, different roundings of the
+same factors take between 68 and 318, fewer than double precision in one
+matrix, about as many in two and more in one. If the linear solves of a case
+reach ``linear_maxiter`` only in single precision, use the default.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).

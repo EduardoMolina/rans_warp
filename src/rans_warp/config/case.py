@@ -139,7 +139,7 @@ from rans_warp.config.design import DesignConfig
 from rans_warp.discretization.euler import BCKind, EulerSettings
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.sa_neg import SAModel, parse_model_name
-from rans_warp.linalg.precond import KINDS
+from rans_warp.linalg.precond import KINDS, check_ilu_precision
 from rans_warp.post.forces import COEFFICIENTS, ReferenceValues
 from rans_warp.solver.ptc import PTCSettings
 
@@ -389,6 +389,8 @@ class AdjointConfig:
         Kind of preconditioner (:data:`rans_warp.linalg.precond.KINDS`).
     ilu_fill : int
         Level of fill of ``"iluk"``.
+    ilu_precision : str
+        Precision of the stored factors, ``"double"`` or ``"single"``.
 
     Notes
     -----
@@ -403,6 +405,7 @@ class AdjointConfig:
     linear_maxiter: int = 2000
     preconditioner: str = "iluk"
     ilu_fill: int = 1
+    ilu_precision: str = "double"
 
     def __post_init__(self):
         for name, allowed in (("coefficients", COEFFICIENTS), ("parameters", FLOW_PARAMETERS)):
@@ -419,6 +422,7 @@ class AdjointConfig:
             raise ValueError("shape must be true or false")
         if self.preconditioner not in KINDS:
             raise ValueError(f"unknown preconditioner {self.preconditioner!r}; choose from {sorted(KINDS)}")
+        check_ilu_precision(self.preconditioner, self.ilu_precision)
         if not 0.0 < self.linear_tol < 1.0:
             raise ValueError("linear_tol must be between 0 and 1")
         if self.linear_restart < 1 or self.linear_maxiter < 1 or self.ilu_fill < 0:
@@ -441,7 +445,7 @@ class LFDConfig:
         A point of the pitch axis (``None``: the moment center).
     mesh_motion : str
         ``"rigid"``: the whole mesh moves; ``"deforming"``: the walls move and the far field stays at rest.
-    linear_tol, linear_restart, linear_maxiter, preconditioner, ilu_fill
+    linear_tol, linear_restart, linear_maxiter, preconditioner, ilu_fill, ilu_precision
         Linear solver, as in :class:`AdjointConfig`.
     shift : float
         :math:`\\theta` in the matrix :math:`J + \\theta\\omega M` that the preconditioner factorizes.
@@ -457,6 +461,7 @@ class LFDConfig:
     linear_maxiter: int = 2000
     preconditioner: str = "iluk"
     ilu_fill: int = 1
+    ilu_precision: str = "double"
     shift: float = 1.0
 
     def __post_init__(self):
@@ -477,6 +482,7 @@ class LFDConfig:
             raise ValueError(f"mesh_motion must be 'rigid' or 'deforming', got {self.mesh_motion!r}")
         if self.preconditioner not in KINDS:
             raise ValueError(f"unknown preconditioner {self.preconditioner!r}; choose from {sorted(KINDS)}")
+        check_ilu_precision(self.preconditioner, self.ilu_precision)
         if not 0.0 < self.linear_tol < 1.0:
             raise ValueError("linear_tol must be between 0 and 1")
         if self.linear_restart < 1 or self.linear_maxiter < 1 or self.ilu_fill < 0 or self.shift < 0.0:

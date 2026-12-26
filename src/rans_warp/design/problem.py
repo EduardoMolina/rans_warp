@@ -253,8 +253,8 @@ class DesignProblem:
         a, s = self.case.adjoint, self.case.solver
         return LinearizedSettings(
             linear_tol=tol, linear_restart=a.linear_restart, linear_maxiter=a.linear_maxiter,
-            preconditioner=a.preconditioner, ilu_fill=a.ilu_fill, turbulence_scale=s.turbulence_scale,
-            schwarz_overlap=s.schwarz_overlap)
+            preconditioner=a.preconditioner, ilu_fill=a.ilu_fill, ilu_precision=a.ilu_precision,
+            turbulence_scale=s.turbulence_scale, schwarz_overlap=s.schwarz_overlap)
 
     def _case(self, d):
         return replace(self.case, flow=replace(self.case.flow, alpha=self.split(d)[0]))

@@ -122,6 +122,8 @@ class BlockILUSmoother:
         (:func:`rans_warp.linalg.graph.capture_default`).
     component_threads : bool or None, optional
         Passed to :class:`BlockILU0`.
+    precision : {"double", "single"}, optional
+        Precision of the stored factors, passed to :class:`BlockILU0`.
 
     Attributes
     ----------
@@ -136,7 +138,7 @@ class BlockILUSmoother:
 
     def __init__(self, pattern: SparsityPattern, sweeps: int = 20, relaxation: float = 0.4, tol: float = 0.0,
                  divergence: float = 1.0e6, check_divergence: bool = True, capture: bool | None = None,
-                 component_threads: bool | None = None):
+                 component_threads: bool | None = None, precision: str = "double"):
         if sweeps < 1:
             raise ValueError("sweeps must be at least 1")
         if not 0.0 < relaxation < 2.0:
@@ -147,7 +149,8 @@ class BlockILUSmoother:
         self.tol = float(tol)
         self.divergence = float(divergence)
         self.check_divergence = bool(check_divergence)
-        self.ilu = BlockILU0(pattern, "levels", "levels", capture=capture, component_threads=component_threads)
+        self.ilu = BlockILU0(pattern, "levels", "levels", capture=capture, component_threads=component_threads,
+                             precision=precision)
         self.A: wps.BsrMatrix | None = None
         dev = self.device = pattern.device
         n = pattern.n_rows

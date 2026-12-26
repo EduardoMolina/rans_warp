@@ -4,7 +4,8 @@ GMRES stores one set of vectors instead of two for the marked ones, which is
 right only if they are linear and do not change between applications:
 
 * every kind but ``ilub`` is marked, serial and additive Schwarz, and is linear
-  to round-off with bitwise repeatable applications;
+  to double-precision round-off with bitwise repeatable applications, also with
+  factors stored in single precision;
 * GMRES with one and with two sets of vectors takes the same iterations to the
   same solution and the same true residual;
 * ``ilub`` is marked only without its stopping tests;
@@ -31,7 +32,12 @@ from rans_warp.linalg.krylov import (
     is_linear,
     mark_linear,
 )
-from rans_warp.linalg.precond import KINDS, BlockILUSmoother, Preconditioner
+from rans_warp.linalg.precond import (
+    ILU_KINDS,
+    KINDS,
+    BlockILUSmoother,
+    Preconditioner,
+)
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.gas import FreeStream
@@ -61,7 +67,7 @@ def _system(mesh, device, parts):
         A = disc.jacobian(U, disc.coefficients(U))
         shifted(A, disc.pattern.diagonal_blocks())
         return (A, lambda b: wp.array(b, dtype=vec6d, device=device), fgmres,
-                lambda kind: Preconditioner(kind, disc.pattern, coords=mesh.coords, ilub_sweeps=3))
+                lambda kind, **o: Preconditioner(kind, disc.pattern, coords=mesh.coords, ilub_sweeps=3, **o))
     disc = DistributedDiscretization(partition_mesh(mesh, parts, overlap=2),
                                      lambda q, dev: EulerDiscretization(q.mesh, fs, bcs, device=dev), [device])
     U = disc.layout.from_global(X)
@@ -69,14 +75,14 @@ def _system(mesh, device, parts):
     for M, pattern in zip(A.mats, disc.patterns):
         shifted(M, pattern.diagonal_blocks())
     return (A, disc.layout.from_global, distributed_fgmres,
-            lambda kind: AdditiveSchwarz(kind, disc.patterns, disc.layout, overlap=1, ilub_sweeps=3))
+            lambda kind, **o: AdditiveSchwarz(kind, disc.patterns, disc.layout, overlap=1, ilub_sweeps=3, **o))
 
 
 @pytest.mark.parametrize("parts", [1, 3])
-@pytest.mark.parametrize("kind", [k for k in KINDS if k != "none"])
-def test_marked_preconditioners_are_linear(mesh, device, kind, parts):
+@pytest.mark.parametrize("kind,precision", [(k, "double") for k in KINDS if k != "none"] + [(k, "single") for k in ILU_KINDS])
+def test_marked_preconditioners_are_linear(mesh, device, kind, precision, parts):
     A, vec, gmres, make = _system(mesh, device, parts)
-    op = make(kind).update(A)
+    op = make(kind, ilu_precision=precision).update(A)
     assert is_linear(op) == (kind != "ilub")
     rng = np.random.default_rng(4)
     v, w, b = (rng.normal(size=(mesh.n_nodes, 6)) for _ in range(3))

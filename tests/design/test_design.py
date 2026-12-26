@@ -5,6 +5,7 @@ import importlib.util
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -270,3 +271,11 @@ def test_configuration_errors(change, match):
     parse_case({**base, "design": {}})
     with pytest.raises(CaseError, match=match):
         parse_case({**base, "design": change})
+
+
+def test_linear_solver_options():
+    """The adjoint solves of a design use the options of ``[adjoint]``."""
+    options = {"preconditioner": "ilu0", "ilu_precision": "single", "linear_restart": 50}
+    case = parse_case({"mesh": {"file": "m.su2"}, "adjoint": options})
+    settings = DesignProblem._settings(SimpleNamespace(case=case), 1e-5)
+    assert settings.linear_tol == 1e-5 and {k: getattr(settings, k) for k in options} == options
