@@ -2304,7 +2304,9 @@ amplitude, as far as the eight printed digits tell. The case has no :math:`f_{t2
 * The other cell jumps by 3.2e-9, 2.5e-4 of the first residual of a step.
 * Below an amplitude of 2.7e-6 no cell changes sign.
 
-``scripts/lfd_check.py`` now accepts such time steps and reports them (:ref:`sec-bdf2-reference`); for this case an amplitude of 1e-6 avoids them.
+With an amplitude of 1e-6 all twelve steps converge in two or three iterations (CPU; two runs of six steps, each from the predicted states), and the loads differ from LFD by at most
+8.5e-6 of their amplitude, about ten times less than with 1e-5: what is left is the nonlinearity of the flow. ``scripts/lfd_check.py`` now also accepts stalled
+time steps and reports them (:ref:`sec-bdf2-reference`).
 
 **Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
 :cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
