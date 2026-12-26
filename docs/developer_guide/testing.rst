@@ -174,8 +174,8 @@ remainder, which must fall with the square of the step:
 
 .. code-block:: bash
 
-   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
-   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=1e-5,5e-6
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.002,0.001 mach=1e-4,5e-5
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=4e-6,2e-6
 
 ``scripts/design_check.py`` is the exit gate of M14. It compares the total gradients of a ``[design]`` section, at a shape away
 from the undeformed one, with central differences of converged flows, for single variables and random directions:

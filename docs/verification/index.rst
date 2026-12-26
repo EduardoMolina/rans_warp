@@ -1866,7 +1866,12 @@ step is halved.
   to 1e-3 (:ref:`sec-results-linearized`): the range in which the coefficients are smooth is small on this
   transonic case.
 
-DPW-8 W1 and GPUs are still to be measured.
+  On an L40S GPU (user run, 2026-12-26) the gradients equal those of the CPU in all nine printed digits, and the adjoint of lift takes the same
+  402 vectors, in 43 s. The converged runs there had twice the steps of the table and more (:math:`\alpha` 0.004 and 0.002 degrees, :math:`M_\infty` 4e-4 and 2e-4):
+  the remainders fall by 4.0 to 4.3, but the central differences in the Mach number are off by 1.1e-5 to 2.1e-5 at the smaller step, just above the limit of 1e-5 of the
+  script. A run with the steps of the table is to be done.
+
+DPW-8 W1 is still to be measured.
 
 .. _sec-results-shape:
 
