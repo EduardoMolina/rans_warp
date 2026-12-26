@@ -12,6 +12,7 @@ from rans_warp.cli import main as cli
 from rans_warp.config.case import CaseError, parse_case
 from rans_warp.discretization.unsteady import unsteady_residual
 from rans_warp.mesh.generators import bump_mesh, flat_plate_mesh
+from rans_warp.solver import bdf2
 from rans_warp.solver.bdf2 import bdf2_symbol, harmonic, solve_bdf2
 from rans_warp.solver.lfd import HarmonicFlow, Mode, angular_frequency, rigid_mode, run_lfd
 from rans_warp.solver.linearized import LinearizedSettings
@@ -266,6 +267,63 @@ def test_large_amplitude(euler):
         err.append(abs(h - lin))
     print("difference from the linear response", err, "factorizations", r.factorizations)
     assert err[1] < 0.6 * err[0]
+
+
+def _jump(monkeypatch, node, value, height):
+    """Add a step to the unsteady residual at one node, with the solution in it: no iteration gets below its height."""
+    original = bdf2.unsteady_residual
+
+    def residual(disc, X, *args, **kw):
+        R = original(disc, X, *args, **kw).numpy().copy()
+        R[node, 0] += height * np.sign(X.numpy()[node, 0] - value)
+        return nodal_vector(disc, R)
+
+    monkeypatch.setattr(bdf2, "unsteady_residual", residual)
+
+
+def test_stalled_step(rans, monkeypatch):
+    """SA without ft2 has steps in its residual: such a time step stalls, and is accepted only on request."""
+    _, case, res = rans
+    disc, U, x = res.discretization, res.solution.U.numpy(), res.mesh.coords
+    omega = angular_frequency(0.3, case.flow.mach, case.reference.length)
+    mode, st = rigid_mode("plunge", x, case.reference), LinearizedSettings(1e-4, turbulence_scale=case.solver.turbulence_scale)
+
+    def run(**kw):
+        return solve_bdf2(disc, U, lambda t: x + 1e-5 * np.sin(omega * max(t, 0.0)) * mode.displacement,
+                          2 * np.pi / omega / 12, 2, st, case.reference, tol=1e-6, **kw)
+
+    smooth = run()
+    assert smooth.converged and smooth.stalled == {}
+    node = int(np.argmin(np.linalg.norm(x - x.mean(axis=0), axis=1)))
+    _jump(monkeypatch, node, smooth.previous[node, 0], 1e-10)
+    r = run()
+    assert not r.converged and len(r.times) == 1 and r.stalled == {}
+    r = run(stall_tol=1e-4)
+    assert r.converged and len(r.times) == 2 and list(r.stalled) == [1]
+    assert 1e-6 < r.stalled[1] < 1e-4
+    np.testing.assert_allclose(r.coefficient("CL"), smooth.coefficient("CL"), rtol=1e-8)
+
+
+def test_gate_reports_stalled_steps(rans, monkeypatch, capsys):
+    """The gate names stalled time steps, and prints its table and the reason if one ends the integration."""
+    args = [str(rans[0]), "--drop", "1e-12", "--steps", "12", "--from-lfd", "3", "--modes", "pitch", "--skip-steady"]
+    x = rans[2].mesh.coords
+    node = int(np.argmin(np.linalg.norm(x - x.mean(axis=0), axis=1)))
+
+    def integrate(disc, U, motion, dt, steps, *a, **kw):
+        value = solve_bdf2(disc, U, motion, dt, 1, *a, **{**kw, "log": None}).U[node, 0]
+        with monkeypatch.context() as patch:
+            _jump(patch, node, value, 1e-10)
+            return solve_bdf2(disc, U, motion, dt, steps, *a, **kw)
+
+    monkeypatch.setattr(check, "solve_bdf2", integrate)
+    assert check.main(args) == 0
+    text = capsys.readouterr().out
+    assert "1 of 3 time steps stalled" in text and "\npassed" in text
+    assert check.main([*args, "--stall-tol", "0"]) == 1
+    text = capsys.readouterr().out
+    assert "FAILED: pitch, k = 0.3: time step 1 not converged (tolerance" in text
+    assert "largest difference in 1 BDF2 steps" in text
 
 
 def test_unsupported_discretizations(rans):

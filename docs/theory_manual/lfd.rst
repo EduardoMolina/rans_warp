@@ -105,3 +105,9 @@ the node positions. It is a verification tool, not a production solver. For :mat
 so the LFD solution with :math:`s=s_{\Delta t}` is the periodic solution of the BDF2 equations at small amplitude *for any time step*. The gate
 (``scripts/lfd_check.py``) uses this: it compares amplitude and phase to many digits with few steps per period. The difference
 between :math:`s_{\Delta t}` and :math:`i\omega` is the temporal error of the time integration, which LFD does not have.
+
+SA without :math:`f_{t2}` has a small step in its residual where :math:`\tilde\nu` changes sign at a cell center (:ref:`slope at zero <sec-sa-slope-jump>`).
+During a motion the solution crosses such places, and a time step that ends inside one stalls at the height of the step: Newton's method alternates between the two sides.
+With ``stall_tol`` the integration accepts such a time step if its residual has fallen by that factor, goes on, and lists it in ``BDF2Result.stalled``. It is off by
+default. The gate uses 1e-3 (``--stall-tol``), reports the stalled time steps, and still requires that the loads agree with LFD to 1e-3. A smaller amplitude avoids the
+crossings: on ONERA M6 no cell center changes sign below 2.7e-6 radians (:ref:`sec-results-lfd`).

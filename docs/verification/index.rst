@@ -2296,6 +2296,16 @@ On an L40S GPU (user run, 2026-12-26) pitch gives the same numbers in all printe
 frequency. The check was run there over six BDF2 steps, half a period, and the largest differences are those of the table. A time step took 31 s (three iterations on average, one
 factorization for all steps), so nine periods from the steady flow should take one to one and a half hours; they are still to be run.
 
+A run over the whole period stopped at step 12, whose residual stalled at 3.3e-10, 2.5e-5 of its first value. The loads of all twelve steps still follow LFD to 1.5e-4 of their
+amplitude, as far as the eight printed digits tell. The case has no :math:`f_{t2}` term, and the :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>` is the cause:
+
+* At an amplitude of 1e-5 radians :math:`\tilde\nu` passes zero at the centers of two cells. In one of them, 4 cm behind the trailing edge at 70 % of the span, it does so at a phase of 358 degrees, and the residual
+  jumps by 3.27e-10 there. Step 12 ends at 360 degrees. On the CPU it stalls at the same height, with the whole residual at the eight nodes of that cell.
+* The other cell jumps by 3.2e-9, 2.5e-4 of the first residual of a step.
+* Below an amplitude of 2.7e-6 no cell changes sign.
+
+``scripts/lfd_check.py`` now accepts such time steps and reports them (:ref:`sec-bdf2-reference`); for this case an amplitude of 1e-6 avoids them.
+
 **Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
 :cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
 

@@ -46,11 +46,13 @@ class BDF2Result:
     U, previous : numpy.ndarray
         Nodal unknowns ``(n_nodes, 6)`` at the last two time levels.
     converged : bool
-        Whether every step met its tolerance.
+        Whether every step met its tolerance or was accepted as stalled.
     residuals : list of float
         Final residual norm of every step.
     iterations, factorizations : int
         Newton iterations and matrices in total.
+    stalled : dict of int to float
+        Steps (from 1) accepted with ``stall_tol``, and their residual relative to that of the extrapolated state.
     """
 
     times: np.ndarray
@@ -61,6 +63,7 @@ class BDF2Result:
     residuals: list[float] = field(default_factory=list)
     iterations: int = 0
     factorizations: int = 0
+    stalled: dict[int, float] = field(default_factory=dict)
 
     def coefficient(self, name: str) -> np.ndarray:
         """History of one coefficient of :data:`rans_warp.post.forces.COEFFICIENTS`."""
@@ -111,7 +114,7 @@ def harmonic(values: np.ndarray, phase: np.ndarray, order: int = 1) -> complex:
 def solve_bdf2(disc, U: np.ndarray, motion: Callable[[float], np.ndarray], dt: float, steps: int,
                settings: LinearizedSettings | None = None, reference: ReferenceValues | None = None,
                moment_center: Callable[[float], np.ndarray] | None = None, previous: np.ndarray | None = None,
-               tol: float = 1e-8, atol: float = 0.0, max_iterations: int = 30, wall_distance=None,
+               tol: float = 1e-8, atol: float = 0.0, max_iterations: int = 30, stall_tol: float = 0.0, wall_distance=None,
                log: Callable[[str], None] | None = None) -> BDF2Result:
     """Advance the flow on a mesh with prescribed motion, from :math:`t = 0`.
 
@@ -139,6 +142,9 @@ def solve_bdf2(disc, U: np.ndarray, motion: Callable[[float], np.ndarray], dt: f
         A step is converged when the residual norm has fallen by ``tol`` from that of the extrapolated state, or below ``atol``.
     max_iterations : int, optional
         Largest number of Newton iterations per step.
+    stall_tol : float, optional
+        A step that misses ``tol`` is accepted, and listed in :attr:`BDF2Result.stalled`, if its residual has fallen by this
+        factor (default: never). SA without :math:`f_{t2}` has steps in its residual that no iteration gets below.
     wall_distance : callable, optional
         ``wall_distance(coords)`` for deforming meshes with a turbulence model (default: unchanged, right for rigid motion).
     log : callable, optional
@@ -193,13 +199,16 @@ def solve_bdf2(disc, U: np.ndarray, motion: Callable[[float], np.ndarray], dt: f
             fresh = False
             X, R, norm = Y, Rn, new
         out.converged = norm <= max(tol * first, atol) or norm <= 1e-13 * math.sqrt(X.size)
+        note = ""
+        if not out.converged and norm <= stall_tol * first:
+            out.converged, out.stalled[n + 1], note = True, norm / first, " (stalled)"
         out.iterations += its
         out.residuals.append(norm)
         r = ref if moment_center is None else replace(ref, moment_center=tuple(moment_center(t)))
         out.forces.append(moving_force_coefficients(disc, nodal_vector(disc, X), residual(X, strong=False), x2, r))
         times.append(t)
         f = out.forces[-1]
-        say(f"step {n + 1}: t {t:.4g}, {its} iterations, residual {first:.1e} -> {norm:.1e}, CL {f.CL:.8g}, "
+        say(f"step {n + 1}: t {t:.4g}, {its} iterations, residual {first:.1e} -> {norm:.1e}{note}, CL {f.CL:.8g}, "
             f"CD {f.CD:.8g}, CM {f.CM:.8g}")
         X0, X1, x0, x1 = X1, X, x1, x2
         if not out.converged:
