@@ -230,6 +230,14 @@ class DistributedDiscretization:
         """Distributed nodal unknowns from a global conservative state."""
         return self.from_global(self.parts[0].solver_state(U).numpy())
 
+    def apply_strong_conditions(self, U: np.ndarray, keep_pressure: bool = False) -> np.ndarray:
+        """Overwrite the values of a global host state that strong conditions determine (see the serial method)."""
+        for part, d in zip(self.pmesh.parts, self.parts):
+            if hasattr(d, "apply_strong_conditions"):
+                local = d.apply_strong_conditions(U[part.global_nodes], keep_pressure)
+                U[part.global_nodes[: part.n_owned]] = local[: part.n_owned]
+        return U
+
     def eddy_viscosity(self, X: DistributedVector) -> np.ndarray:
         """Global nodal eddy viscosity (RANS)."""
         return self.pmesh.gather([d.eddy_viscosity(x) for d, x in zip(self.parts, X.parts)])

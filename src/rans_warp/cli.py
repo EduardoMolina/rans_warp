@@ -3,10 +3,10 @@
 Commands
 --------
 ``mesh-info FILE``
-    Read a mesh (CGNS, SU2, UGRID or VTK) and print its size, markers and the
+    Read a mesh (CGNS, SU2, UGRID, ``.meshb`` or VTK) and print its size, markers and the
     orientation/boundary consistency checks.
 ``convert INPUT OUTPUT``
-    Convert a mesh between CGNS (``.cgns``), SU2 (``.su2``), UGRID (``.ugrid``) and VTK
+    Convert a mesh between CGNS (``.cgns``), SU2 (``.su2``), UGRID (``.ugrid``), GMF (``.meshb``) and VTK
     (``.vtu``); with ``--boundary FILE.vtp`` also write the boundary surface. A 2-D SU2
     file becomes one layer of cells with ``--width W``.
 ``run CASE.toml``
@@ -14,6 +14,9 @@ Commands
     the case's device; ``--restart FILE`` continues from a restart file (and
     ``--restart-cfl X`` sets the first CFL number), overriding ``[solver]
     restart`` and ``restart_cfl``.
+``adapt CASE.toml``
+    Repeat solve, remesh and interpolate for the sizes of section ``[adaptation]``
+    (:mod:`rans_warp.adaptation.loop`); ``--resume`` continues an interrupted loop or one with more sizes.
 ``adjoint CASE.toml``
     Adjoint solves about the converged state of a case and gradients of its
     force coefficients (:mod:`rans_warp.solver.adjoint`, section ``[adjoint]``);
@@ -90,6 +93,25 @@ def _cmd_run(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0 if result.solution.converged else 1
+
+
+def _cmd_adapt(args) -> int:
+    from dataclasses import replace
+
+    from rans_warp.adaptation.loop import run_adaptation
+    from rans_warp.adaptation.remesher import AdaptationError
+    from rans_warp.config.case import load_case
+    from rans_warp.io.restart import RestartError
+
+    case = load_case(args.case)
+    if args.device is not None:
+        case = replace(case, device=args.device)
+    try:
+        result = run_adaptation(case, resume=args.resume, verbose=not args.quiet)
+    except (AdaptationError, RestartError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0 if result.finished else 1
 
 
 def _cmd_adjoint(args) -> int:
@@ -211,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file")
     p.set_defaults(func=_cmd_mesh_info)
 
-    p = sub.add_parser("convert", help="convert a mesh between CGNS, SU2, UGRID and VTK")
+    p = sub.add_parser("convert", help="convert a mesh between CGNS, SU2, UGRID, GMF (.meshb) and VTK")
     p.add_argument("input")
     p.add_argument("output")
     p.add_argument("--boundary", help="also write the boundary surface to this .vtp file")
@@ -225,6 +247,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--restart-cfl", metavar="CFL", type=float,
                    help="CFL number of the first step of a restart (default: the saved one)")
     p.set_defaults(func=_cmd_run)
+
+    p = sub.add_parser("adapt", help="adapt the mesh of a case to its solution")
+    p.add_argument("case")
+    p.add_argument("--resume", action="store_true", help="continue the loop in the output directory of the case")
+    p.add_argument("--quiet", action="store_true", help="no progress output")
+    p.set_defaults(func=_cmd_adapt)
 
     p = sub.add_parser("adjoint", help="adjoint solves and gradients of the force coefficients of a finished run")
     p.add_argument("case")

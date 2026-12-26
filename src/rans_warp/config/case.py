@@ -125,6 +125,13 @@ the case (:mod:`rans_warp.solver.adjoint`)::
 ``rans-warp design CASE.toml`` optimizes the shape of the walls; its section ``[design]`` is described in
 :mod:`rans_warp.config.design`.
 
+``rans-warp adapt CASE.toml`` adapts the mesh to the solution (:mod:`rans_warp.adaptation.loop`; all keys in
+:mod:`rans_warp.config.adaptation`)::
+
+    [adaptation]
+    cells = [100000, 200000, 400000]     # cells wanted after each remeshing
+    remesher = "tucanos"                 # or "refine"
+
 Unknown sections and keys are errors, so typos do not pass silently.
 """
 
@@ -134,6 +141,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from rans_warp.config.adaptation import AdaptationConfig
 from rans_warp.config.aeroelastic import AeroelasticConfig, FlutterConfig
 from rans_warp.config.design import DesignConfig
 from rans_warp.discretization.euler import BCKind, EulerSettings
@@ -524,6 +532,8 @@ class CaseConfig:
         Structure and generalized forces (``None``: no ``[aeroelastic]`` section).
     flutter : FlutterConfig or None
         Flutter solution (``None``: no ``[flutter]`` section).
+    adaptation : AdaptationConfig or None
+        Mesh adaptation (``None``: no ``[adaptation]`` section).
     """
 
     mesh: MeshConfig
@@ -543,10 +553,11 @@ class CaseConfig:
     lfd: LFDConfig = field(default_factory=LFDConfig)
     aeroelastic: AeroelasticConfig | None = None
     flutter: FlutterConfig | None = None
+    adaptation: AdaptationConfig | None = None
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
-             "reference", "parallel", "adjoint", "design", "lfd", "aeroelastic", "flutter"}
+             "reference", "parallel", "adjoint", "design", "lfd", "aeroelastic", "flutter", "adaptation"}
 
 
 def _build(cls, data: dict, section: str, **overrides):
@@ -682,9 +693,14 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
             raise CaseError("[aeroelastic] needs a 'structure' file")
         aeroelastic = _build(AeroelasticConfig, adata, "aeroelastic", structure=(base / str(adata["structure"])).resolve())
     flutter = _build(FlutterConfig, data["flutter"], "flutter") if "flutter" in data else None
+    adaptation = None
+    if "adaptation" in data:
+        if "cells" not in data["adaptation"]:
+            raise CaseError("[adaptation] needs 'cells', the number of cells wanted after each remeshing")
+        adaptation = _build(AdaptationConfig, data["adaptation"], "adaptation")
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
                       reference, restart, parallel, adjoint, design, _build(LFDConfig, data.get("lfd", {}), "lfd"),
-                      aeroelastic, flutter)
+                      aeroelastic, flutter, adaptation)
 
 
 def load_case(path: str | Path) -> CaseConfig:

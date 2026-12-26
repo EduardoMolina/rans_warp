@@ -16,7 +16,7 @@
 # without), GMRES-limited above CFL ~1000; SER with the pressure switch stalls at CFL 2-5.
 # Without the reconstructed viscous strong residual: with it the tip cap fails within 3
 # steps (one-ring centroid patches of the C-H tip cap amplify the recovered flux 500-1400 times).
-# Run:  rans-warp run cases/onera_m6/turb_hexa.toml [--device cuda:0]
+# Run:  rans-warp [--device cuda:0] run cases/onera_m6/turb_hexa.toml
 
 [mesh]
 file = "mesh_ONERAM6_turb_hexa_43008.su2"

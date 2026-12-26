@@ -27,11 +27,28 @@ from rans_warp.physics.variables import to_conservative
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
 from rans_warp.runtime import enable_peer_access, initialize, select_devices
-from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
+from rans_warp.solver.ptc import PTCRestart, PTCResult, residual_norm, solve_ptc
 from rans_warp.types import vec6d
 
-__all__ = ["RunResult", "build_discretization", "build_distributed_discretization", "history_csv", "load_restart",
+__all__ = ["RunResult", "StartState", "build_discretization", "build_distributed_discretization", "history_csv", "load_restart",
            "partition_overlap", "run_case", "solution_fields", "write_history"]
+
+
+@dataclass
+class StartState:
+    """Nodal values that a run starts from, e.g. a solution interpolated from another mesh.
+
+    Attributes
+    ----------
+    conservative : numpy.ndarray
+        Conservative state ``(n_nodes, 6)`` in the node order of the mesh. The values that strong boundary conditions
+        determine are imposed, at the pressure of the state.
+    cfl : float
+        CFL number of the first step.
+    """
+
+    conservative: np.ndarray
+    cfl: float
 
 
 @dataclass
@@ -294,7 +311,8 @@ def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
     return fields
 
 
-def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bool = True) -> RunResult:
+def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bool = True,
+             start_state: StartState | None = None, stop=None) -> RunResult:
     """Run a steady case end to end.
 
     Parameters
@@ -305,6 +323,11 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         Use this mesh instead of reading ``case.mesh.file``.
     verbose : bool, optional
         Print progress.
+    start_state : StartState, optional
+        Start from these values instead of the free stream or ``[solver] restart``. ``rel_tol`` then refers to the residual
+        of the free stream on this mesh, so that a good start does not tighten the tolerance.
+    stop : callable, optional
+        ``stop(result) -> bool`` after every step (:func:`rans_warp.solver.ptc.solve_ptc`).
 
     Returns
     -------
@@ -348,7 +371,15 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         return None
 
     U0, start, previous = disc.freestream_state(), None, ""
-    if case.restart is not None:
+    if start_state is not None:
+        start = PTCRestart(0, start_state.cfl, residual_norm(disc, U0, solver))
+        C = np.array(start_state.conservative, dtype=np.float64)
+        if hasattr(disc, "apply_strong_conditions"):
+            C = disc.apply_strong_conditions(C, keep_pressure=True)
+        U0 = disc.solver_state(C)
+        if verbose:
+            print(f"start from given nodal values (CFL {start.cfl:.4g})", flush=True)
+    elif case.restart is not None:
         U0, start, previous = load_restart(case.restart.file, disc, case.flow.equations, case.restart.cfl)
         if verbose:
             print(f"restart from {case.restart.file} (step {start.iteration}, CFL {start.cfl:.4g})", flush=True)
@@ -369,7 +400,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         if interval and res.iteration % interval == 0:
             save(res)
 
-    result = solve_ptc(disc, U0, solver, callback=monitor, restart=start, checkpoint=checkpoint if interval else None)
+    result = solve_ptc(disc, U0, solver, callback=monitor, restart=start, checkpoint=checkpoint if interval else None,
+                       stop=stop)
     fields = solution_fields(case, disc, result.U)
     files = {"volume": write_volume(out / f"{case.output.name}.vtu", mesh, point_data=fields)}
     forces = None
@@ -380,8 +412,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     files["restart"] = save(result)
     seconds = time.perf_counter() - t0
     summary = {
-        "converged": bool(result.converged), "steps": len(result.history), "iteration": result.iteration,
-        "restarted_from": str(case.restart.file) if case.restart is not None else None,
+        "converged": bool(result.converged), "stopped": bool(result.stopped), "steps": len(result.history), "iteration": result.iteration,
+        "restarted_from": str(case.restart.file) if case.restart is not None and start_state is None else None,
         "initial_residual": result.initial_residual, "residual": result.residual, "seconds": seconds,
         "nodes": mesh.n_nodes, "equations": case.flow.equations,
         "turbulence_model": case.turbulence.name if case.turbulence is not None else None,
@@ -393,7 +425,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     files["summary"] = out / f"{case.output.name}_summary.json"
     files["summary"].write_text(json.dumps(summary, indent=2))
     if verbose:
-        state = "converged" if result.converged else "NOT converged"
+        state = "converged" if result.converged else "stopped" if result.stopped else "NOT converged"
         print(f"{state} in {len(result.history)} steps, residual {result.residual:.3e}, {seconds:.1f} s")
         if forces:
             print("  " + "  ".join(f"{k} {v:.6f}" for k, v in forces.as_dict().items()))

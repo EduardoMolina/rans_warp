@@ -26,4 +26,5 @@ The formulation follows the stabilized finite-element approach of
    design
    lfd
    aeroelasticity
+   adaptation
    parallelization

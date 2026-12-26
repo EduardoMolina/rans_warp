@@ -10,7 +10,7 @@ from rans_warp.io.mesh_io import read_mesh
 from rans_warp.mesh.elements import CellType
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "adaptation_check.py"
-#: Second grid of ``adaptation_check.py plate --cells 1500``: 884 nodes, made by Tucanos 0.5.0 (commit 18a817f).
+#: Second grid of ``adaptation_check.py plate --cells 2550``: 884 nodes, made by Tucanos 0.5.0 (commit 18a817f).
 GRID = Path(__file__).parent / "data" / "plate_adapted.lb8.ugrid"
 
 
@@ -47,7 +47,7 @@ def test_turbulent_plate_from_free_stream(script, cpu_device, capsys):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("case, cells, tol", [("wedge", "4000", 0.002), ("plate", "6000,9000", 0.05)])
+@pytest.mark.parametrize("case, cells, tol", [("wedge", "6800", 0.002), ("plate", "10200,15300", 0.05)])
 def test_loop(script, cpu_device, capsys, tmp_path, case, cells, tol):
     pytest.importorskip("pytucanos")
     assert script.main([case, "--cells", cells, "--out", str(tmp_path), "--device", str(cpu_device)]) == 0

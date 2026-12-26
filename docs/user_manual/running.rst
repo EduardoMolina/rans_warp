@@ -6,7 +6,7 @@ Running a case
    Steady inviscid (Euler, M3), laminar (Navier-Stokes, M5) and SA-neg RANS
    (M6) cases run with ``rans-warp run``, their adjoint gradients with
    ``rans-warp adjoint`` (M12), shape optimization with ``rans-warp design`` (M14) and the response to small oscillations with
-   ``rans-warp lfd`` (M15), and flutter with ``rans-warp gaf`` and ``rans-warp flutter`` (M16). Inputs for time-accurate runs and the SA
+   ``rans-warp lfd`` (M15), flutter with ``rans-warp gaf`` and ``rans-warp flutter`` (M16), and mesh adaptation with ``rans-warp adapt`` (M18). Inputs for time-accurate runs and the SA
    options (QCR2000, rotation and compressibility corrections) come in later
    milestones; unknown keys in a case file are reported as errors, so a case
    written for a later version fails clearly instead of being half-understood.
@@ -497,6 +497,7 @@ boundary layer and no layers to order them. The steady solver converges on them,
    [solver]
    preconditioner = "iluk"
    ilu_fill = 1
+   abs_tol = 1e-16                      # see below
    linear_tol = 1e-2
    linear_restart = 200
    linear_maxiter = 400
@@ -516,8 +517,65 @@ boundary layer and no layers to order them. The steady solver converges on them,
 * **Starting from the solution on another grid** with a shock, begin at a CFL number of about 10. From 100 the run can stall, because the
   interpolated shock does not fit the new cells.
 
-Measurements: :ref:`sec-results-adaptation`. The adaptation loop is not a command yet (milestone M18);
-``scripts/adaptation_check.py`` shows it on two simple cases.
+* **Tolerance.** The residual norm falls with the size of the cells, so that ``abs_tol`` (default 1e-13) can end a run before ``rel_tol`` does. On an
+  adapted plate with 2,465 nodes the free stream has a residual of 1.7e-6 and the run stopped at 6e-9 of it instead of 1e-9.
+
+Measurements: :ref:`sec-results-adaptation`.
+
+.. _sec-adapt:
+
+Adapting the mesh to the solution
+---------------------------------
+
+.. code-block:: bash
+
+   rans-warp adapt CASE.toml
+   rans-warp adapt CASE.toml --resume
+
+starts on the mesh of the case and repeats: converge the flow, remesh for the Mach number of the solution, interpolate, for each size in the section
+``[adaptation]``. The settings of the solver should be those of :ref:`sec-adapted-grids`.
+
+.. code-block:: toml
+
+   [adaptation]
+   cells = [100000, 200000, 200000, 400000]   # wanted after each remeshing; five or six cells per node in a volume
+   remesher = "tucanos"                 # or "refine"
+   norm = 4                             # p of the L^p norm of the interpolation error; smaller: more cells for weak features
+   h_min = 1e-6                         # smallest and largest edge, in the unit of the mesh (Tucanos only)
+   h_max = 10.0
+   gradation = 2.0                      # largest ratio of the sizes of neighbouring edges
+   restart_cfl = 10.0                   # first CFL number on every mesh but the first
+   retries = 1                          # attempts with a tenth of the CFL number if a run does not converge
+   require_convergence = true           # stop at a mesh whose flow does not converge
+   force_tol = 1e-5                     # optional: end a run when CL, CD and CM each stay within this range ...
+   force_window = 10                    # ... over so many steps ...
+   force_residual = 1e-4                # ... and the residual is below this part of the free stream's
+
+Only ``cells`` is required. ``cells`` may repeat a size: the mesh of a given size improves over two or three adaptations, because the first one is based on
+a solution that had not resolved the features. Expect up to 20 % more or fewer cells than asked for.
+
+**First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells, but its surface is the geometry of the whole loop: the
+remesher puts new nodes on the triangles of this surface, so that curved walls keep its facets. Curved walls from a separate, fine surface mesh are milestone M19.
+
+**Remeshers.** Neither is on PyPI. *Tucanos* (https://github.com/tucanos/tucanos, LGPL-2.1) needs Rust: ``pip install ./pytucanos`` in a clone. *refine*
+(https://github.com/nasa/refine, Apache-2.0) is the program ``ref``; ``refine_command`` gives its path if it is not on the ``PATH``.
+Both run on the host.
+
+**Output**, in the output directory of the case:
+
+* ``cycle_00``, ``cycle_01``, ...: per mesh, the mesh ``<name>.lb8.ugrid`` and the files of ``rans-warp run``;
+* ``<name>_adaptation.csv``: one line per mesh with nodes, cells, steps, residual, CL, CD, CM and times;
+* ``<name>_adaptation.json``: the state of the loop for ``--resume``.
+
+**Going on with one of the meshes**, for example with a restart or the adjoint: name it in ``[mesh] file`` of a copy of the case, with
+``reorder = "none"``. The meshes are stored in the order of the restart files; ``"rcm"`` would number them again, and the restart file is then refused.
+
+**Interrupted or extended loops.** ``--resume`` repeats the run that was interrupted from its start and goes on; the result is the same as without
+the interruption. It also continues a finished loop when sizes were added to the end of ``cells``, and one that ended at a flow that did not converge, with other
+settings in ``[solver]``. Without ``--resume`` the loop starts again and overwrites the files.
+
+The exit status is 0 if all flows converged, 1 if one did not and 2 for errors. The steps are described in :doc:`../theory_manual/adaptation`, results in
+:ref:`sec-results-adaptation-loop`.
 
 Gradients of the force coefficients
 -----------------------------------

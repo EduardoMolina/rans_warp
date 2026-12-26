@@ -2532,3 +2532,128 @@ by a quarter of the wall distance, 0.02 to 0.14 along the plate) instead of the 
 
 For the wedge the start matters. On the third grid of an earlier run (4,925 nodes), from the interpolated solution of the second, the first CFL number 10 gives convergence in 13 steps; with 100 the run stalls near 1e-4. From the free stream,
 on another adapted grid with 3,074 nodes, the pressure switch with matrix-free products from the first step takes 52 steps, and YZ\ :math:`\beta` had not converged after 80.
+
+.. _sec-results-adaptation-loop:
+
+Results: the adaptation loop (M18)
+----------------------------------
+
+``rans-warp adapt`` (:ref:`sec-adapt`) on the two cases above, with Tucanos 0.5.0 (commit 18a817f) and refine (commit 1563f71). Every flow converged at the first attempt. CPU device.
+
+**Wedge**, Tucanos. The drag of the ramp from the oblique-shock relation is 0.0078341:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Cells asked for
+     - Cells
+     - Nodes
+     - Steps
+     - :math:`C_D`
+     - Error
+   * - first mesh
+     - 1,728
+     - 650
+     - 15
+     - 0.007651
+     - -2.3 %
+   * - 10,200
+     - 9,756
+     - 2,916
+     - 13
+     - 0.007775
+     - -0.75 %
+   * - 20,400
+     - 20,559
+     - 4,976
+     - 13
+     - 0.007803
+     - -0.40 %
+   * - 40,800
+     - 42,400
+     - 9,043
+     - 14
+     - 0.007816
+     - -0.23 %
+
+refine gives 0.007768 (-0.85 %) with 5,344 cells after one adaptation.
+
+**Turbulent plate** from the grid without a boundary layer, with both remeshers. They share no code:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Remesher
+     - Cells asked for
+     - Cells
+     - Nodes
+     - Steps
+     - :math:`C_D`
+   * -
+     - first mesh
+     - 1,344
+     - 510
+     - 27
+     - 0.006333
+   * - Tucanos
+     - 10,200
+     - 9,264
+     - 2,465
+     - 25
+     - 0.004504
+   * -
+     - 15,300
+     - 15,813
+     - 3,769
+     - 24
+     - 0.002912
+   * -
+     - 23,800
+     - 25,709
+     - 6,059
+     - 18
+     - 0.002863
+   * - refine
+     - 6,000
+     - 5,044
+     - 1,462
+     - 25
+     - 0.004591
+   * -
+     - 9,000
+     - 8,521
+     - 2,219
+     - 23
+     - 0.002994
+   * -
+     - 14,000
+     - 14,146
+     - 3,602
+     - 20
+     - 0.002861
+
+The last drags agree to 0.1 %, and with the 0.00286 to 0.00287 of the finer grids of the prototype. The first four sizes of Tucanos above are those of the prototype, but the
+second grid differs from its by 2 nodes and 0.2 % in drag: round-off in the flow solution changes the remeshing.
+
+**The metric alone.** A Mach number with a layer of thickness 0.05 (a hyperbolic tangent) in the unit cube, starting from cells of 0.125. The :math:`L^4` norm of the interpolation
+error at the cell centers:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mesh
+     - Cells
+     - Error
+   * - Uniform
+     - 7,986
+     - 1.2e-2
+   * - Tucanos, after 1, 2, 3 adaptations
+     - 6,327, 6,810, 6,200
+     - 4.9e-3, 4.6e-4, 1.9e-4
+   * - refine, after 1, 2, 3 adaptations
+     - 3,303, 3,699, 3,354
+     - 4.1e-3, 2.3e-4, 5.2e-5
+
+The first adaptation gains a factor of 2 to 3 and the second 10 to 18, which is why a size should be repeated in ``cells``.
+
+**Resume.** A loop on the wedge killed during the second flow and continued with ``--resume`` gave the same third mesh and the same initial state on it, byte for byte, as an uninterrupted one.

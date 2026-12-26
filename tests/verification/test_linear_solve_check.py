@@ -86,7 +86,13 @@ def test_slopes_match_converged_runs(script, tmp_path, capsys):
         for r in rows:
             assert r[2] == "yes" and float(r[4]) <= 1.01e-8
             assert float(r[7]) == pytest.approx(fd, rel=1e-5)
+    assert script.main([*argv[:-1], "1", "--ordering", "mesh,multicolor"]) == 0
+    rows = _rows(capsys.readouterr().out)
+    assert [r[8] for r in rows] == ["mesh", "mesh", "multicolor", "multicolor"]
+    assert all(float(r[7]) == pytest.approx(fd, rel=1e-5) for r in rows)
     assert script.main([*argv, "--maxiter", "2"]) == 1
     assert restart.read_bytes() == before
     with pytest.raises(SystemExit):
         script.main([*argv[:2], str(tmp_path / "none.h5")])
+    with pytest.raises(SystemExit):
+        script.main([*argv, "--ordering", "nested"])

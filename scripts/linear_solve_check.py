@@ -16,6 +16,8 @@ Usage::
 
     python scripts/linear_solve_check.py cases/onera_m6/turb_hexa.toml \\
         --restart cases/onera_m6/output/onera_m6_turb_hexa_restart.h5 --fill 0,1,2
+    python scripts/linear_solve_check.py cases/onera_m6/case.toml --device cuda:0 \\
+        --restart cases/onera_m6/output/onera_m6_restart.h5 --fill 0,1,2 --ordering mesh,multicolor
     python scripts/linear_solve_check.py cases/DPW8-W1/case.toml --restart w1_L1_restart.h5 --partitions 4
 """
 
@@ -32,6 +34,7 @@ import numpy as np
 from rans_warp.config.case import CaseError, load_case
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.restart import RestartError
+from rans_warp.linalg.precond import ORDERINGS
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
 from rans_warp.post.forces import COEFFICIENTS, force_derivatives
 from rans_warp.runtime import initialize
@@ -69,6 +72,7 @@ def main(argv=None) -> int:
     ap.add_argument("case", type=Path)
     ap.add_argument("--restart", type=Path, required=True, help="restart file of a converged run of this case and mesh")
     ap.add_argument("--fill", default="1", help="comma-separated levels of fill of ILU(k) (default 1)")
+    ap.add_argument("--ordering", default="mesh", help=f"comma-separated orders of elimination, of {ORDERINGS} (default mesh)")
     ap.add_argument("--coefficient", default="CL_pressure", choices=COEFFICIENTS,
                     help="force coefficient of the transposed system (default CL_pressure)")
     ap.add_argument("--tol", type=float, default=1e-8)
@@ -83,6 +87,9 @@ def main(argv=None) -> int:
         fills = [int(k) for k in args.fill.split(",")]
     except ValueError:
         ap.error("--fill must be integers separated by commas")
+    orderings = args.ordering.split(",")
+    if not set(orderings) <= set(ORDERINGS):
+        ap.error(f"--ordering must be of {ORDERINGS}")
     if not args.restart.is_file():
         ap.error(f"no restart file {args.restart}")
     initialize()
@@ -108,11 +115,12 @@ def main(argv=None) -> int:
     C = case.solver.turbulence_scale
     print(f"{args.restart}: step {start.iteration}, {mesh.n_nodes} nodes, {case.parallel.partitions} partition(s), "
           f"|R| = {np.linalg.norm(disc.residual(X).numpy()):.2e}\n")
-    print(f"| fill | system | converged | vectors | residual | seconds | set-up (s) | d{args.coefficient}/dalpha per degree |")
-    print("|" + " --- |" * 8)
+    print(f"| fill | system | converged | vectors | residual | seconds | set-up (s) | d{args.coefficient}/dalpha per degree | order |")
+    print("|" + " --- |" * 9)
     ok = True
-    for k in fills:
+    for k, ordering in ((k, o) for k in fills for o in orderings):
         st = LinearizedSettings(linear_tol=args.tol, linear_restart=args.krylov, linear_maxiter=args.maxiter, ilu_fill=k,
+                                ilu_ordering=ordering,
                                 turbulence_scale=C, schwarz_overlap=case.solver.schwarz_overlap)
         s = LinearizedSolver(disc, X, st)
         slopes = []
@@ -126,8 +134,8 @@ def main(argv=None) -> int:
             slopes.append(float(np.sum(other * x.numpy())))
             ok &= r.converged
             print(f"| {k} | {name} | {'yes' if r.converged else 'NO'} | {r.iterations} | "
-                  f"{r.residual * args.tol / r.target:.1e} | {t2 - t1:.1f} | {t1 - t0:.1f} | {slopes[-1]:.10g} |", flush=True)
-        print(f"\nfill {k}: relative difference of the two slopes {abs(slopes[0] - slopes[1]) / abs(slopes[0]):.1e}\n", flush=True)
+                  f"{r.residual * args.tol / r.target:.1e} | {t2 - t1:.1f} | {t1 - t0:.1f} | {slopes[-1]:.10g} | {ordering} |", flush=True)
+        print(f"\nfill {k}, {ordering}: relative difference of the two slopes {abs(slopes[0] - slopes[1]) / abs(slopes[0]):.1e}\n", flush=True)
     return 0 if ok else 1
 
 

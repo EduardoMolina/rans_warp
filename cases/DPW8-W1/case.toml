@@ -17,7 +17,7 @@
 # floor near 1.1e-9, so rel_tol = 1e-10 is not reached on L1.
 # On L2 the same settings crawl (4 GPUs, step 290: CFL 292, every JFNK solve fails, 25 % updates):
 # the step is too large there. jfnk_norm = "scaled" with 1.5e-6 cures it on that state; full runs are to be done.
-# Run:  rans-warp run cases/DPW8-W1/case.toml [--device cuda:0]
+# Run:  rans-warp [--device cuda:0] run cases/DPW8-W1/case.toml
 # Scaling on several GPUs:  python scripts/gpu_scaling.py [--steps 30]
 
 [mesh]

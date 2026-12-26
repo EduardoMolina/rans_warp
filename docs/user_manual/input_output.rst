@@ -20,7 +20,7 @@ Reading a mesh
    print(inspect_mesh(mesh).text())       # orientation and boundary checks
 
 :func:`~rans_warp.io.mesh_io.read_mesh` chooses the reader from the
-extension (``.su2`` for SU2, ``.ugrid`` for UGRID, ``.vtu``/``.vtk`` for VTK) and
+extension (``.su2`` for SU2, ``.ugrid`` for UGRID, ``.meshb`` for GMF, ``.vtu``/``.vtk`` for VTK) and
 otherwise reads CGNS. By default it then:
 
 * reverses the node order of cells with negative volume (generators that use
@@ -132,6 +132,13 @@ set the marker's boundary-condition type; markers with other numbers must be
 listed in the case file. Without a ``.mapbc`` file the markers are named after
 the surface IDs, and ``[boundaries]`` uses these numbers as keys (``3 =
 "no_slip_adiabatic"``).
+
+GMF meshes (refine, Tucanos)
+----------------------------
+
+Binary ``.meshb`` files are read and written: vertices, all four cell types, triangles and quadrilaterals with a surface number. The names
+of the surfaces are kept in a ``.mapbc`` file next to the mesh, as for UGRID. ``rans-warp convert grid.cgns grid.meshb`` makes the input of
+refine. Values at the vertices (``.solb``) are read and written by :mod:`rans_warp.io.meshb`.
 
 VTK meshes
 ----------

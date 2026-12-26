@@ -68,9 +68,12 @@ documentation is built. The tests check each study on two small meshes
    python scripts/verify_scalar_supg.py --plot-only  # redraw figures from the CSV
    python scripts/verify_euler_mms.py                # M3 Euler MMS study (with and without shock capturing)
    python scripts/plot_onera_m6.py                   # ONERA M6 Cp sections (after rans-warp run)
-   python scripts/adaptation_check.py plate          # M17 adaptation loop: plate or wedge (needs Tucanos)
+   python scripts/adaptation_check.py plate          # M17, M18 adaptation loop: plate or wedge (needs Tucanos or refine)
 
 Plotting needs ``matplotlib`` (``pip install -e ".[docs]"``).
+
+The tests of the remeshers (``tests/adaptation``) are skipped where Tucanos or refine is not installed. refine is found as ``ref`` on the ``PATH`` or
+at the path in the environment variable ``RANS_WARP_REF``.
 
 GPU machines
 ------------

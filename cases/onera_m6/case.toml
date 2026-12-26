@@ -1,6 +1,6 @@
 # Inviscid ONERA M6 wing, M = 0.8395, alpha = 3.06 deg (transonic, lambda shock).
 # Grid: python scripts/download_onera_m6.py
-# Run:  rans-warp run cases/onera_m6/case.toml [--device cuda:0]
+# Run:  rans-warp [--device cuda:0] run cases/onera_m6/case.toml
 
 [mesh]
 file = "mesh_ONERAM6_inv_ffd.su2"

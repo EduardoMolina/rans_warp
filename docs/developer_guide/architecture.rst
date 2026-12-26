@@ -77,6 +77,8 @@ yet; the milestone that adds them is given in brackets.
      design/problem.py     flow and total gradients of a design
      design/sqp.py         trust-region SQP; design/ipopt.py: the same interface to IPOPT
      design/run.py         rans-warp design: optimization of a case, output files
+     adaptation/remesher.py  metric, new mesh and interpolation with Tucanos or refine
+     adaptation/loop.py    rans-warp adapt: the loop, its files and --resume
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)
      post/sections.py      sectional cuts of surface solutions (Cp at span stations)

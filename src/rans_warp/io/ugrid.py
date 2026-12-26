@@ -48,7 +48,8 @@ import numpy as np
 from rans_warp.mesh.elements import CELL_INFO, CellType, FaceType
 from rans_warp.mesh.mesh import Marker, UnstructuredMesh
 
-__all__ = ["MAPBC_TYPES", "UGRIDError", "find_mapbc", "read_mapbc", "read_ugrid", "write_ugrid"]
+__all__ = ["MAPBC_TYPES", "UGRIDError", "find_mapbc", "markers_from_ids", "read_mapbc", "read_ugrid", "write_mapbc",
+           "write_ugrid"]
 
 #: FUN3D boundary-condition numbers with a CGNS ``BCType_t`` equivalent.
 MAPBC_TYPES = {
@@ -141,8 +142,28 @@ def read_mapbc(path: str | Path) -> dict[int, tuple[int, str]]:
     return out
 
 
-def _markers(ids: np.ndarray, mapbc: dict[int, tuple[int, str]]) -> tuple[list[Marker], np.ndarray]:
-    """Markers of the surface IDs in use, and the marker index of every face."""
+def markers_from_ids(ids: np.ndarray, mapbc: dict[int, tuple[int, str]]) -> tuple[list[Marker], np.ndarray]:
+    """Markers of the surface IDs in use.
+
+    Parameters
+    ----------
+    ids : numpy.ndarray
+        Surface ID of every boundary face.
+    mapbc : dict of int to (int, str)
+        Boundary-condition number and name per surface ID (:func:`read_mapbc`); an ID without an entry is its own name.
+
+    Returns
+    -------
+    markers : list of Marker
+        One marker per name and condition.
+    index : numpy.ndarray
+        ``int32`` index in ``markers`` of every face.
+
+    Raises
+    ------
+    UGRIDError
+        If two markers would get the same name.
+    """
     tags, inverse = np.unique(ids, return_inverse=True)
     keys = [mapbc.get(int(t), (None, str(t))) for t in tags]  # (bc number, name)
     unique = list(dict.fromkeys(keys))
@@ -262,7 +283,7 @@ def read_ugrid(path: str | Path, mapbc: str | Path | None = None) -> Unstructure
         cells[ct] = conn[:, _PYR_ORDER] if ct == CellType.PYR else conn
 
     mapbc = find_mapbc(path) if mapbc is None else Path(mapbc)
-    markers, index = _markers(ids, {} if mapbc is None else read_mapbc(mapbc))
+    markers, index = markers_from_ids(ids, {} if mapbc is None else read_mapbc(mapbc))
     mesh = UnstructuredMesh(coords, cells, faces, {FaceType.TRI: index[:n_tri], FaceType.QUAD: index[n_tri:]},
                             markers)
     mesh.validate()
@@ -323,12 +344,25 @@ def write_ugrid(path: str | Path, mesh: UnstructuredMesh) -> None:
             for conn in (*faces, ids, *cells):
                 (conn + 1).astype(integer).tofile(f)
             mark(body)
+    write_mapbc(path.with_name(f"{base}.mapbc"), mesh)
+
+
+def write_mapbc(path: str | Path, mesh: UnstructuredMesh) -> None:
+    """Write the ``.mapbc`` file of a mesh: number, boundary-condition number and name of every marker.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Output file (overwritten).
+    mesh : UnstructuredMesh
+        The mesh.
+    """
     codes = {}
     for code, name in MAPBC_TYPES.items():
         codes.setdefault(name, code)
     codes["BCWallViscousHeatFlux"] = codes["BCWall"] = codes["BCWallViscous"]
     # the direction of a symmetry plane: the axis its nodes do not extend along
-    with open(path.with_name(f"{base}.mapbc"), "w") as f:
+    with open(path, "w") as f:
         f.write(f"{len(mesh.markers)}\n")
         for i, m in enumerate(mesh.markers):
             code = codes.get(m.bc_type, 0)

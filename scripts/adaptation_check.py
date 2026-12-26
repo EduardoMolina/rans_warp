@@ -1,4 +1,4 @@
-"""Exit gate of milestone M17: the solver on the stretched tetrahedra of a metric-based remesher.
+"""Exit gates of milestones M17 and M18: the solver on the stretched tetrahedra of metric-based remeshers.
 
 Runs the loop solve, metric from the Mach number, remesh, interpolate for two cases:
 
@@ -10,17 +10,19 @@ Runs the loop solve, metric from the Mach number, remesh, interpolate for two ca
 
 Every cycle converges the flow, from the free stream on the first grid and from the interpolated solution on the others,
 recovers the Hessian of the Mach number, scales it to the wanted number of cells (multiscale metric in the norm
-``--norm``, limited sizes and gradation) and remeshes with Tucanos (https://github.com/tucanos/tucanos, LGPL-2.1).
-Tucanos is not on PyPI: with Rust installed, ``pip install ./pytucanos`` in a clone of its repository.
+``--norm``, limited sizes and gradation) and remeshes with Tucanos or refine (:mod:`rans_warp.adaptation.remesher`, which
+says how to install them). ``rans-warp adapt`` runs the same loop for a case file; the script adds the reference values.
 
 With ``--mesh`` the script only runs the flow from the free stream on an existing grid of the case, once per level of
-fill of ILU(k), and does not need Tucanos.
+fill of ILU(k) and order of elimination, and needs no remesher.
 
 Usage::
 
     python scripts/adaptation_check.py plate --out results/adaptation_check
-    python scripts/adaptation_check.py wedge --cells 6000,12000 --out results/adaptation_check
+    python scripts/adaptation_check.py wedge --cells 10200,20400 --out results/adaptation_check
     python scripts/adaptation_check.py plate --mesh results/adaptation_check/plate_3.lb8.ugrid --fill 0,1,2
+    python scripts/adaptation_check.py plate --mesh results/adaptation_check/plate_3.lb8.ugrid --fill 1,2 \\
+        --ordering mesh,multicolor --device cuda:0
 """
 
 from __future__ import annotations
@@ -33,10 +35,13 @@ from pathlib import Path
 
 import numpy as np
 
+from rans_warp.adaptation.remesher import AdaptationError, mach_number, make_remesher
+from rans_warp.config.adaptation import REMESHERS, AdaptationConfig
 from rans_warp.discretization.euler import EulerDiscretization, EulerSettings
 from rans_warp.discretization.rans import RANSDiscretization
 from rans_warp.io.mesh_io import read_mesh, write_mesh
-from rans_warp.mesh.elements import CellType, FaceType
+from rans_warp.linalg.precond import ORDERINGS
+from rans_warp.mesh.elements import CellType
 from rans_warp.mesh.generators import flat_plate_mesh, ramp_mesh
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
@@ -51,7 +56,7 @@ class Plate:
     """Turbulent flat plate, Mach 0.2, Re = 5e6 per unit length."""
 
     value, reference = "Cf at 0.97", TMR_SA_CF_097
-    scale, h_min, cells = 1000.0, 1e-6, "6000,9000,14000,20000"
+    scale, h_min, cells = 1000.0, 1e-6, "10200,15300,23800,34000"
     solver, restart_cfl = dict(cfl_initial=10.0, turbulence_scale=1000.0), 100.0
     mach, reynolds = 0.2, 5e6
 
@@ -86,7 +91,7 @@ class Wedge:
     """Inviscid 10 degree ramp at Mach 2.5 with the pressure switch."""
 
     value, reference = "p2/p1", 1.86391  # oblique-shock relation, gamma = 1.4
-    scale, h_min, cells = 1.0, 1e-3, "6000,12000"
+    scale, h_min, cells = 1.0, 1e-3, "10200,20400"
     # the shock switch is frozen in the assembled Jacobian: matrix-free products from the first step
     solver, restart_cfl = dict(cfl_initial=5.0, jfnk_below=math.inf), 10.0  # from CFL 100 the finest grid stalls
 
@@ -112,7 +117,7 @@ class Wedge:
 CASES = {"plate": Plate, "wedge": Wedge}
 
 
-def solve(case, mesh, args, fill: int, start: np.ndarray | None = None):
+def solve(case, mesh, args, fill: int, ordering: str, start: np.ndarray | None = None):
     """Converge the flow from the free stream or from conservative nodal values.
 
     The target is relative to the residual of the free stream on the same grid, so that a good start does not tighten it.
@@ -123,7 +128,7 @@ def solve(case, mesh, args, fill: int, start: np.ndarray | None = None):
     free = disc.freestream_state()
     r_free = float(np.linalg.norm(disc.residual(free).numpy() / [1, 1, 1, 1, 1, case.scale]))
     st = dict(rel_tol=1e-300, abs_tol=args.tol * r_free, max_iterations=args.steps, preconditioner="iluk", ilu_fill=fill,
-              cfl_growth_min=1.3, cfl_floor_above=1e-9, line_search_residual="unsteady", cfl_omega_keep=0.1,
+              ilu_ordering=ordering, cfl_growth_min=1.3, cfl_floor_above=1e-9, line_search_residual="unsteady", cfl_omega_keep=0.1,
               linear_tol=1e-2, linear_restart=200, linear_maxiter=400, verbose=args.verbose) | case.solver
     if start is not None:
         st["cfl_initial"] = case.restart_cfl
@@ -138,47 +143,6 @@ def ordered(mesh: UnstructuredMesh, values: np.ndarray | None = None):
     return renumber_nodes(mesh, order), None if values is None else values[order]
 
 
-class Remesher:
-    """Tucanos with the surface of the first grid as the geometry (exact here: every side is plane)."""
-
-    def __init__(self, mesh: UnstructuredMesh):
-        try:
-            import pytucanos
-        except ImportError as exc:
-            raise SystemExit("remeshing needs Tucanos; the first lines of this script say how to install it") from exc
-        self.tuc = pytucanos
-        self.markers = mesh.markers
-        surface, _ = self._to_tucanos(mesh).boundary()
-        surface.fix()
-        self.geometry = pytucanos.LinearGeometry3d(surface)
-
-    def _to_tucanos(self, mesh: UnstructuredMesh):
-        idx, tets = self.tuc.Idx, mesh.cells[CellType.TET]
-        return self.tuc.Mesh3d(
-            np.ascontiguousarray(mesh.coords), tets.astype(idx), np.ones(len(tets), dtype=np.int16),
-            mesh.faces[FaceType.TRI].astype(idx), (mesh.face_markers[FaceType.TRI] + 1).astype(np.int16))
-
-    def __call__(self, mesh: UnstructuredMesh, U: np.ndarray, cells: int, h_min: float, args):
-        """New mesh for the Hessian of the Mach number, and ``U`` interpolated to it."""
-        aniso, t = self.tuc.Remesher3dAniso, self._to_tucanos(mesh)
-        rho, vel, p, _ = conservative_to_primitive(U)
-        mach = np.linalg.norm(vel, axis=1) / np.sqrt(GAMMA * p / rho)
-        m = aniso.hessian_to_metric(t, t.hessian_l2proj(np.ascontiguousarray(mach[:, None])), args.norm)
-        for _ in range(2):  # the gradation changes the number of cells
-            m = aniso.scale_metric(t, m, h_min=h_min, h_max=args.h_max, n_elems=cells)
-            m = aniso.apply_metric_gradation(t, m, beta=args.gradation, t=0.125, n_iter=10)
-        self.geometry.set_topo_map(t)
-        r = aniso(t, self.geometry, np.ascontiguousarray(m))
-        r.remesh(self.geometry, self.tuc.RemesherParams.default())
-        new = r.to_mesh()
-        tag = new.get_ftags().astype(np.int64)
-        out = UnstructuredMesh(
-            new.get_verts(), {CellType.TET: new.get_elems().astype(np.int32)},
-            {FaceType.TRI: new.get_faces()[tag > 0].astype(np.int32)},
-            {FaceType.TRI: (tag[tag > 0] - 1).astype(np.int32)}, self.markers)
-        return ordered(out, np.asarray(t.interpolate(np.ascontiguousarray(U), new.get_verts())))
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("case", choices=CASES)
@@ -187,6 +151,9 @@ def main(argv=None) -> int:
     ap.add_argument("--h-max", type=float, default=0.3)
     ap.add_argument("--gradation", type=float, default=2.0)
     ap.add_argument("--fill", default="1", help="level of fill of ILU(k); several with --mesh")
+    ap.add_argument("--ordering", default="mesh", help=f"order of elimination of ILU(k), of {ORDERINGS}; several with --mesh")
+    ap.add_argument("--remesher", choices=REMESHERS, default="tucanos")
+    ap.add_argument("--refine-command", default="ref", help="the ref program of refine")
     ap.add_argument("--mesh", type=Path, default=None, help="only run this grid of the case, from the free stream")
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--tol", type=float, default=1e-9, help="residual target relative to the free stream's (default 1e-9)")
@@ -196,33 +163,43 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     case = CASES[args.case]()
     fills, cells = [int(k) for k in args.fill.split(",")], [int(n) for n in (args.cells or case.cells).split(",")]
+    orderings = args.ordering.split(",")
+    if not set(orderings) <= set(ORDERINGS):
+        ap.error(f"--ordering must be of {ORDERINGS}")
     initialize(quiet=True)
-    print(f"| grid | nodes | ILU fill | steps | converged | residual / free stream | {case.value} | details | seconds |")
-    print("|" + " --- |" * 9, flush=True)
+    print(f"| grid | nodes | ILU fill | steps | converged | residual / free stream | {case.value} | details | seconds | "
+          "order | Krylov vectors |")
+    print("|" + " --- |" * 11, flush=True)
     ok = True
 
-    def run(name, mesh, fill, start=None):
+    def run(name, mesh, fill, ordering, start=None):
         nonlocal ok
-        disc, r, drop, dt = solve(case, mesh, args, fill, start)
+        disc, r, drop, dt = solve(case, mesh, args, fill, ordering, start)
         value, details = case.report(disc, r.U)
         ok &= r.converged
         print(f"| {name} | {mesh.n_nodes} | {fill} | {len(r.history)} | {'yes' if r.converged else 'NO'} | {drop:.1e} | "
-              f"{value:.6f} | {details} | {dt:.0f} |", flush=True)
+              f"{value:.6f} | {details} | {dt:.0f} | {ordering} | {sum(s.linear.iterations for s in r.history)} |", flush=True)
         return disc.conservative(r.U)
 
     if args.mesh is not None:
         mesh, _ = ordered(read_mesh(args.mesh))
-        for fill in fills:
-            run(args.mesh.name.split(".")[0], mesh, fill)
+        for ordering in orderings:
+            for fill in fills:
+                run(args.mesh.name.split(".")[0], mesh, fill, ordering)
     else:
         args.out.mkdir(parents=True, exist_ok=True)
         mesh, _ = ordered(case.first_mesh())
-        remesh, U = Remesher(mesh), None
+        settings = AdaptationConfig(tuple(cells), args.remesher, args.norm, case.h_min, args.h_max, args.gradation,
+                                    refine_command=args.refine_command)
+        try:
+            remesh, U = make_remesher(mesh, settings), None
+        except AdaptationError as exc:
+            raise SystemExit(str(exc)) from exc
         for c in range(len(cells) + 1):
             write_mesh(args.out / f"{args.case}_{c}.lb8.ugrid", mesh)
-            U = run(f"{args.case}_{c}", mesh, fills[0], U)
+            U = run(f"{args.case}_{c}", mesh, fills[0], orderings[0], U)
             if c < len(cells):
-                mesh, U = remesh(mesh, U, cells[c], case.h_min, args)
+                mesh, U = ordered(*remesh(mesh, U, mach_number(U), cells[c]))
     print(f"\nReference {case.value}: {case.reference}")
     return 0 if ok else 1
 

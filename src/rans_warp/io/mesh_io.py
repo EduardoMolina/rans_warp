@@ -5,6 +5,7 @@
 * ``.su2`` -- SU2 native ASCII;
 * ``.ugrid`` -- AFLR3/UGRID (ASCII or binary), with the marker names of a
   ``.mapbc`` file next to it;
+* ``.meshb`` -- GMF binary (refine, Tucanos), names as for UGRID;
 * ``.vtu``/``.vtk`` -- VTK unstructured grid (no boundary markers);
 * anything else -- CGNS (HDF5, or ADF converted to HDF5).
 
@@ -20,6 +21,7 @@ from pathlib import Path
 import pyvista as pv
 
 from rans_warp.io.cgns import read_cgns, write_cgns_hdf5
+from rans_warp.io.meshb import read_meshb, write_meshb
 from rans_warp.io.pyvista_io import from_pyvista, write_volume
 from rans_warp.io.su2 import read_su2, write_su2
 from rans_warp.io.ugrid import read_ugrid, write_ugrid
@@ -36,7 +38,7 @@ def read_mesh(path: str | Path, fix: bool = True, device=None, **kwargs) -> Unst
     Parameters
     ----------
     path : str or pathlib.Path
-        Mesh file (CGNS, SU2, UGRID or VTK unstructured grid).
+        Mesh file (CGNS, SU2, UGRID, ``.meshb`` or VTK unstructured grid).
     fix : bool, optional
         Reorient negative-volume cells and make boundary faces point outward
         (default ``True``).
@@ -44,7 +46,7 @@ def read_mesh(path: str | Path, fix: bool = True, device=None, **kwargs) -> Unst
         Device used for the orientation check.
     **kwargs
         Passed to the format reader (e.g. ``merge_zones`` for CGNS and SU2,
-        ``base`` for CGNS, ``mapbc`` for UGRID).
+        ``base`` for CGNS, ``mapbc`` for UGRID and ``.meshb``).
 
     Returns
     -------
@@ -57,6 +59,8 @@ def read_mesh(path: str | Path, fix: bool = True, device=None, **kwargs) -> Unst
         mesh = read_su2(path, **kwargs)
     elif suffix == ".ugrid":
         mesh = read_ugrid(path, **kwargs)
+    elif suffix == ".meshb":
+        mesh = read_meshb(path, **kwargs)
     elif suffix in (".vtu", ".vtk"):
         mesh = from_pyvista(pv.read(path))
     else:
@@ -75,7 +79,7 @@ def write_mesh(path: str | Path, mesh: UnstructuredMesh, **kwargs) -> Path:
     ----------
     path : str or pathlib.Path
         ``.cgns`` (CGNS/HDF5), ``.su2``, ``.ugrid`` (e.g. ``grid.lb8.ugrid``;
-        also writes ``grid.mapbc``) or ``.vtu``.
+        also writes ``grid.mapbc``), ``.meshb`` (also with ``.mapbc``) or ``.vtu``.
     mesh : UnstructuredMesh
         Mesh to write.
     **kwargs
@@ -100,10 +104,12 @@ def write_mesh(path: str | Path, mesh: UnstructuredMesh, **kwargs) -> Path:
         write_su2(path, mesh)
     elif suffix == ".ugrid":
         write_ugrid(path, mesh)
+    elif suffix == ".meshb":
+        write_meshb(path, mesh)
     elif suffix == ".vtu":
         write_volume(path, mesh)
     else:
-        raise ValueError(f"Cannot write meshes with extension {suffix!r} (use .cgns, .su2, .ugrid or .vtu).")
+        raise ValueError(f"Cannot write meshes with extension {suffix!r} (use .cgns, .su2, .ugrid, .meshb or .vtu).")
     return path
 
 

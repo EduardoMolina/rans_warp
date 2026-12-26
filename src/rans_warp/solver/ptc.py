@@ -124,7 +124,7 @@ from rans_warp.solver.backend import make_backend
 from rans_warp.types import mat66d, vec6d
 
 __all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCRestart", "PTCResult", "PTCSettings", "PTCStep",
-           "cubic_minimum", "next_cfl", "next_cfl_ahrabi", "solve_ptc"]
+           "cubic_minimum", "next_cfl", "next_cfl_ahrabi", "residual_norm", "solve_ptc"]
 
 #: Accepted values of :attr:`PTCSettings.controller`.
 CONTROLLERS = ("ser", "ahrabi")
@@ -467,6 +467,8 @@ class PTCResult:
         are numbered from ``first_iteration + 1``.
     cfl : float
         CFL number of the next step (what a restart continues with).
+    stopped : bool
+        Whether ``stop`` of :func:`solve_ptc` ended the run before the tolerance was met.
     """
 
     U: wp.array
@@ -476,6 +478,7 @@ class PTCResult:
     start_residual: float | None = None
     first_iteration: int = 0
     cfl: float = math.nan
+    stopped: bool = False
 
     @property
     def residual(self) -> float:
@@ -856,8 +859,29 @@ def cubic_minimum(omegas, values) -> float:
     return float(cand[np.argmin(np.polyval(c, cand))])
 
 
+def residual_norm(disc, U, settings: PTCSettings | None = None) -> float:
+    """Norm of the steady residual that :func:`solve_ptc` prints and tests.
+
+    Parameters
+    ----------
+    disc : EulerDiscretization or DistributedDiscretization
+        The discretization.
+    U : warp.array or DistributedVector
+        State in the unknowns of ``disc``.
+    settings : PTCSettings, optional
+        Solver controls (:attr:`PTCSettings.turbulence_scale` weights the turbulence equation).
+
+    Returns
+    -------
+    float
+        :math:`\\|D^{-1}R(U)\\|`.
+    """
+    st = settings or PTCSettings()
+    return _Scaling(st.turbulence_scale, make_backend(disc, U), U).norm(disc.residual(U))
+
+
 def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=None,
-              restart: PTCRestart | None = None, checkpoint=None) -> PTCResult:
+              restart: PTCRestart | None = None, checkpoint=None, stop=None) -> PTCResult:
     """Drive the steady residual of a discretization to zero with PTC Newton-Krylov.
 
     Parameters
@@ -881,6 +905,8 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         ``checkpoint(result)`` after every step, with :attr:`PTCResult.U` the
         current state and :attr:`PTCResult.cfl` the CFL number of the next step
         (e.g. to write a restart file; :meth:`PTCResult.restart_state`).
+    stop : callable, optional
+        ``stop(result) -> bool`` after every step: ``True`` ends the run (:attr:`PTCResult.stopped`).
 
     Returns
     -------
@@ -1028,12 +1054,15 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if any(not a.accepted for a in attempts):
                 for a in attempts:
                     print(_attempt_line(a, disc.mesh.coords), flush=True)
-        stop = not accepted and cfl <= st.cfl_min
+        failed = not accepted and cfl <= st.cfl_min
         cfl = new_cfl
         result.U, result.cfl = U, cfl
         if checkpoint is not None:
             checkpoint(result)
-        if stop:
+        if failed:
+            break
+        if stop is not None and r > target and stop(result):
+            result.stopped = True
             break
     else:
         result.converged = r <= target

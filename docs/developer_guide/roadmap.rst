@@ -131,7 +131,8 @@ repository root; this page tracks status.
    * - M18
      - Adaptation loop
      - Start from another mesh, stopping on forces, ``rans-warp adapt`` with a Mach metric and Tucanos (refine as a check)
-     - Planned; prototype in ``scripts/adaptation_check.py``
+     - Done on the CPU: ``rans-warp adapt`` (:ref:`sec-adapt`), wedge and turbulent plate with both remeshers
+       (:ref:`sec-results-adaptation-loop`). GPU runs to do
    * - M19
      - Adapted ONERA M6
      - Curved walls from a fine surface mesh, first mesh without a boundary layer
