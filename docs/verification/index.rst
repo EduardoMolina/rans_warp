@@ -644,7 +644,9 @@ The zero-pressure-gradient plate of the NASA Turbulence Modeling Resource
 behind a symmetry plane of length 0.33, hexahedra (12 cells upstream, 48
 along the plate, 48 across with a geometric wall spacing of
 :math:`2\times10^{-6}`, 5978 nodes). The run converges to :math:`10^{-9}`
-relative in 102 PTC steps (33 minutes on the CPU device). The skin friction at
+relative in 147 PTC steps (25 minutes on the CPU device). The number of steps
+depends on round-off: seven runs that differ in the last digit of a state or in
+the form of the GMRES update took 105 to 147. The skin friction at
 :math:`x = 0.97` is 0.002669, 1.5 % below the TMR SA value of about 0.00271 on
 its finest grids, with :math:`y^+ = 0.37` at the first node. Between
 :math:`x = 0.3` and 1.9 the skin friction is 6–9 % below the correlation
@@ -660,7 +662,11 @@ its finest grids, with :math:`y^+ = 0.37` at the first node. Between
    :alt: Skin friction along the turbulent flat plate, slightly below the
          turbulent correlation and on top of the TMR SA value at x = 0.97.
 
-Two solver settings were needed:
+With the ILU factors in single precision (:ref:`sec-single-factors`) it takes 131
+steps and 22,251 Krylov vectors instead of 25,528, to the same skin friction and drag
+in nine and eight digits.
+
+Three solver settings were needed:
 
 * **CFL ramp through the transient**: the residual rises by more than an order of
   magnitude while the turbulent boundary layer develops. With the default
@@ -674,6 +680,10 @@ Two solver settings were needed:
   :math:`10^{-5}`–:math:`10^{-6}` in 200–300 steps. Reverse Cuthill-McKee
   ordering (:func:`~rans_warp.mesh.ordering.rcm_order`) with ILU(0) and
   GMRES(80) converges.
+* **No JFNK** (``jfnk = false``): with the default ``jfnk_epsilon`` the matrix-free
+  solves fail from about step 47 on (450 to 950 times above their tolerance
+  after 400 vectors at the three states checked), and every step is then repeated with
+  the assembled Jacobian. The result is the same, but the run took 2.3 to 3 hours.
 
 Airfoil and wing cases (DPW-8 OAT15A, W1)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
