@@ -110,7 +110,7 @@ repository root; this page tracks status.
      - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
      - Done on the CPU: ``rans-warp design`` (:doc:`../theory_manual/design`), own SQP optimizer or IPOPT;
        gradients checked on NACA 0012 and ONERA M6, lift-constrained drag minimization of airfoils
-       (:ref:`sec-results-design`). Optimization of ONERA M6 on a GPU to do
+       (:ref:`sec-results-design`) and, on a GPU, of ONERA M6. RAE 2822 to convergence to do
    * - M15
      - Linearized frequency domain
      - Consistent SUPG mass matrix, ALE terms, complex GMRES

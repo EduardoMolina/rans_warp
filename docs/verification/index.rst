@@ -2100,8 +2100,78 @@ random direction in all 52 variables, flows converged to 1e-10:
      - 1.7e-08 / 4.5e-09
      - 4.02
 
-A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core. The optimization of
-``cases/onera_m6/turb_hexa.toml`` is left for a GPU.
+A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core.
+
+The optimization of ``cases/onera_m6/turb_hexa.toml`` (drag at constant lift, volume not smaller, thickness at least 95 % at twelve points) was run on an L40S GPU (user run,
+2026-12-26). It converged after 17 flow and 34 adjoint solutions in 48 minutes:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - :math:`C_D`
+     - :math:`C_L`
+     - :math:`C_M`
+     - :math:`\alpha`
+     - Volume
+     - Thickness ratios
+   * - start
+     - 0.0182939
+     - 0.271668
+     - −0.0905684
+     - 3.060°
+     - 1
+     - 1
+   * - design
+     - 0.0149015
+     - 0.271666
+     - −0.117284
+     - 2.487°
+     - 1
+     - 0.962 to 1.033
+
+Drag falls by 34 counts (18.5 %). The volume stays at its limit, no thickness limit is active: the wing gets thinner inboard, most at mid-chord, and thicker near the tip. The pitching
+moment, which nothing constrains here, becomes 30 % more negative, so part of the gain would be lost in trim.
+
+The gradients at this design agree with converged flows along two random directions in all 52 variables:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Direction
+     - Adjoint
+     - Converged flows, :math:`h = 5\times10^{-6}`
+     - Relative difference, :math:`2h` / :math:`h`
+     - Ratio of the remainders
+   * - :math:`C_D`
+     - 1
+     - 0.00618862657
+     - 0.00618862658
+     - 1.9e-09 / 1.1e-09
+     - 3.99
+   * - :math:`C_L`
+     - 1
+     - 0.123182488
+     - 0.123182488
+     - 4.5e-09 / 1.4e-09
+     - 4.40
+   * - :math:`C_D`
+     - 2
+     - 0.0100163836
+     - 0.0100163837
+     - 8.6e-09 / 9.3e-09
+     - 4.00
+   * - :math:`C_L`
+     - 2
+     - 0.204314987
+     - 0.204314988
+     - 2.7e-09 / 6.6e-09
+     - 3.83
+
+The optimizer stopped because its quadratic model promised less than 1e-4 of the first drag (0.02 counts) for the next step. The two steps before had gained 0.12 and 0.19 counts, and the
+optimality measure was 1.5e-2, so a small further reduction is possible. Such a stop can be checked with ``--start``, which continues from the design with a new model. For the
+NACA 0012 above, which stopped in the same way at an optimality of 0.14, three trial designs were then rejected and the fourth gained 0.02 counts.
 
 **RAE 2822, turbulent**, :math:`M = 0.729`, :math:`\alpha = 2.31^\circ`, :math:`Re = 6.5\times10^6` (``cases/rae2822``; 16 control points and the angle of attack;
 lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). The optimization was stopped
