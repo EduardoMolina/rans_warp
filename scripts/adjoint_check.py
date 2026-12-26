@@ -118,7 +118,8 @@ def main(argv=None) -> int:
     log = lambda s: print(s, flush=True)  # noqa: E731
     log("base state")
     base = solve_newton(disc, X.numpy(), target, st, log=log)
-    ok, U = base.converged, base.U
+    U = base.U
+    problems = [] if base.converged else ["base state not converged"]
     X = nodal_vector(disc, U)
     names = list(adj.coefficients)
     C0 = force_coefficients(disc, X, case.reference).as_dict()
@@ -127,7 +128,7 @@ def main(argv=None) -> int:
     lam = solve_adjoint(disc, X, names, case.reference, replace(st, linear_tol=adj.linear_tol), lambda a: log(
         f"adjoint of {a.coefficient}: {'converged' if a.linear.converged else 'NOT converged'}, "
         f"{a.linear.iterations} vectors, {a.seconds:.0f} s"))
-    ok &= all(a.linear.converged for a in lam.values())
+    problems += [f"adjoint of {k} not converged" for k, a in lam.items() if not a.linear.converged]
     grad = {k: {p: dC[k][p] - np.sum(a.field * dR[p]) for p in flow} for k, a in lam.items()}
     if len(flow) < len(steps):
         t0 = time.perf_counter()
@@ -155,7 +156,8 @@ def main(argv=None) -> int:
                 d = (build_distributed_discretization(c, m, w) if distributed
                      else build_discretization(c, m, wall_distance=w))
                 V = solve_newton(d, U, target, st, log=log)
-                ok &= V.converged
+                if not V.converged:
+                    problems.append(f"flow at {p} {s:+g} not converged")
                 C[s] = force_coefficients(d, nodal_vector(d, V.U), case.reference).as_dict()
                 log("    " + ", ".join(f"{k} = {C[s][k]:.12g}" for k in names))
             for k in names:
@@ -168,8 +170,9 @@ def main(argv=None) -> int:
         log(f"| {k} | {p} | {h:g} | {g:.9g} | {fd:.9g} | {f'{e:.1e}' if e else '-'} | {t:.2e} |")
     # the smallest step of each parameter decides
     best = {(r[0], r[1]): r[5] for r in sorted(table, key=lambda r: -r[2])}
-    ok &= all(e <= args.tol for e in best.values())
-    log(f"\n{'passed' if ok else 'FAILED'} (tolerance {args.tol:g} at the smallest step, all states and solves converged)")
+    problems += [f"{k}/{p} differs by {e:.1e} at the smallest step" for (k, p), e in best.items() if not e <= args.tol]
+    ok = not problems
+    log(f"\n{'passed' if ok else 'FAILED: ' + '; '.join(problems)} (tolerance {args.tol:g} at the smallest step)")
     return 0 if ok else 1
 
 

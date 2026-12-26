@@ -1941,6 +1941,9 @@ Results: mesh derivatives, shape gradients and mesh motion (M13)
   All twist and bump gradients of the three coefficients take one sweep each, 30 s in total. A first run with bumps of
   :math:`\pm 10^{-5}` chords had one shape whose residual stalled at 4e-6 of the initial one, on the
   :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>`; the smaller steps of the table do not meet it.
+
+  On an L40S GPU (user run, 2026-12-26) the six gradients equal those of the CPU in all printed digits. With twist steps of 0.002 and 0.001 degrees and bumps of 1e-5 and
+  5e-6 chords the converged runs differ from them by at most 6.1e-7 at the smaller step, and the remainders fall by 4.0 to 4.3. The bump of -1e-5 chords stalled as it had on the CPU.
 * **Mesh motion on the ONERA M6 grid** (first cells 8e-6 high): no inverted cells in any case, and the distance of the
   first nodes from the wall changes by
 
