@@ -1,5 +1,8 @@
 """Tests for :mod:`rans_warp.runtime`."""
 
+import warnings
+from types import SimpleNamespace
+
 import pytest
 import warp as wp
 
@@ -12,6 +15,7 @@ from rans_warp.runtime import (
     initialize,
     runtime_info,
     select_devices,
+    warn_shared_gpus,
 )
 
 
@@ -90,6 +94,20 @@ def test_assign_partitions_round_robin():
 def test_assign_partitions_invalid(n, devs):
     with pytest.raises(ValueError):
         assign_partitions_to_devices(n, devs)
+
+
+def test_warn_shared_gpus():
+    """Only for more partitions than GPUs; the CPU is shared on purpose."""
+    gpu, cpu = SimpleNamespace(is_cuda=True), wp.get_device("cpu")
+    with pytest.warns(RuntimeWarning, match="4 partitions share 1 GPU, "):
+        warn_shared_gpus(4, [gpu])
+    with pytest.warns(RuntimeWarning, match="4 partitions share 3 GPUs, "):
+        warn_shared_gpus(4, [gpu] * 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        warn_shared_gpus(4, [gpu] * 4)
+        warn_shared_gpus(2, [gpu] * 4)
+        warn_shared_gpus(4, [cpu])
 
 
 def test_enable_peer_access_cpu_only():

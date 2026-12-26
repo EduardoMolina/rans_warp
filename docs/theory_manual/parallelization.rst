@@ -17,7 +17,9 @@ mesh partitions. Data move between GPUs with direct peer-to-peer copies when
 the hardware supports them (:func:`rans_warp.runtime.enable_peer_access`);
 otherwise Warp stages copies through host memory. Several partitions can share
 a device (:func:`rans_warp.runtime.assign_partitions_to_devices`): the full
-partitioned algorithm then runs on a CPU-only machine.
+partitioned algorithm then runs on a CPU-only machine. If partitions have to share a GPU,
+because the run sees fewer GPUs than partitions, it warns: the memory of all partitions must then
+fit on those GPUs.
 
 Partitioning
 ------------

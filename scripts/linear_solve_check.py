@@ -106,7 +106,8 @@ def main(argv=None) -> int:
     U = X.numpy()
     b, c = alpha_rhs(build, case, mesh, U), lift_rhs(disc, case, U, args.coefficient)
     C = case.solver.turbulence_scale
-    print(f"{args.restart}: step {start.iteration}, {mesh.n_nodes} nodes, {case.parallel.partitions} partition(s), "
+    devices = ", ".join(dict.fromkeys(str(d) for d in (disc.layout.devices if case.parallel.partitions > 1 else [disc.device])))
+    print(f"{args.restart}: step {start.iteration}, {mesh.n_nodes} nodes, {case.parallel.partitions} partition(s) on {devices}, "
           f"|R| = {np.linalg.norm(disc.residual(X).numpy()):.2e}\n")
     print(f"| fill | system | converged | vectors | residual | seconds | set-up (s) | d{args.coefficient}/dalpha per degree |")
     print("|" + " --- |" * 8)
