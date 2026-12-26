@@ -406,7 +406,9 @@ Sections
           the ILU(0) of the dual-CFL matrix: the ILUB preconditioner of Ahrabi
           and Mavriplis with a single block), ``"iluk"`` (block ILU(k) with
           ``ilu_fill`` levels of fill, default 1: fewer iterations at high CFL
-          for about twice the memory of the factors on hexahedra),
+          for about twice the memory of the factors on hexahedra; on GPUs try
+          ``ilu_ordering = "multicolor"``, a few dozen levels instead of
+          thousands for more iterations, see :ref:`sec-iluk`),
           ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.

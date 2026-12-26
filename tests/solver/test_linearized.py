@@ -152,7 +152,7 @@ def test_wide_stencil(plate, cpu_device):
 
 
 def test_settings_are_checked():
-    for bad in (dict(preconditioner="nope"), dict(turbulence_scale=0.0), dict(ilu_fill=-1)):
+    for bad in (dict(preconditioner="nope"), dict(turbulence_scale=0.0), dict(ilu_fill=-1), dict(ilu_ordering="nope")):
         with pytest.raises(ValueError):
             LinearizedSettings(**bad)
     with pytest.raises(ValueError, match="ilu_fill"):

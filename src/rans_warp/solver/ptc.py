@@ -118,6 +118,7 @@ import warp as wp
 from rans_warp.discretization.smoothing import ResidualSmoothing
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
+from rans_warp.linalg.precond import ORDERINGS
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.solver.backend import make_backend
 from rans_warp.types import mat66d, vec6d
@@ -235,6 +236,9 @@ class PTCSettings:
         Richardson damping :math:`\\omega_L` of ``"ilub"``.
     ilu_fill : int
         Level of fill :math:`k` of ``"iluk"``.
+    ilu_ordering : {"mesh", "multicolor"}
+        Order of elimination of ``"iluk"``. ``"multicolor"`` has a few dozen levels
+        instead of thousands, for GPUs, and needs more iterations.
     schwarz_overlap : int
         Partitioned runs: node levels of overlap of the additive-Schwarz
         preconditioner (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`;
@@ -286,6 +290,7 @@ class PTCSettings:
     ilub_sweeps: int = 20
     ilub_relaxation: float = 0.4
     ilu_fill: int = 1
+    ilu_ordering: str = "mesh"
     schwarz_overlap: int = 1
     irs_coefficient: float = 0.0
     verbose: bool = False
@@ -317,6 +322,8 @@ class PTCSettings:
             raise ValueError("irs_coefficient must be non-negative")
         if self.ilu_fill < 0:
             raise ValueError("ilu_fill must be non-negative")
+        if self.ilu_ordering not in ORDERINGS:
+            raise ValueError(f"ilu_ordering must be one of {ORDERINGS}, got {self.ilu_ordering!r}")
         if self.schwarz_overlap < 0:
             raise ValueError("schwarz_overlap must be non-negative")
 

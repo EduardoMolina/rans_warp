@@ -26,15 +26,15 @@ from warp.optim.linear import LinearOperator, preconditioner
 from rans_warp.linalg.krylov import mark_linear
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
-from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
+from rans_warp.linalg.precond.iluk import ORDERINGS, BlockILUK, fill_pattern, multicolor_order
 from rans_warp.linalg.precond.line import LinePreconditioner
 from rans_warp.linalg.precond.staged import StagedMatrix, copy_blocks
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.lines import LineSet, build_lines
 from rans_warp.types import mat66d
 
-__all__ = ["KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
-           "StagedMatrix", "fill_pattern", "level_schedule"]
+__all__ = ["KINDS", "ORDERINGS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
+           "StagedMatrix", "fill_pattern", "level_schedule", "multicolor_order"]
 
 #: Accepted preconditioner names and what they build.
 KINDS: dict[str, str] = {
@@ -78,6 +78,8 @@ class Preconditioner:
         Richardson damping of ``"ilub"``.
     ilu_fill : int, optional
         Level of fill of ``"iluk"``.
+    ilu_ordering : str, optional
+        Order of elimination of ``"iluk"``, one of :data:`~rans_warp.linalg.precond.iluk.ORDERINGS`.
     source : warp.array, optional
         For matrices on a larger pattern (additive Schwarz): ``int32`` index in
         their blocks of every block of ``pattern``.
@@ -91,7 +93,7 @@ class Preconditioner:
     def __init__(self, kind: str, pattern: SparsityPattern, sweeps: int = 3, trisolve_sweeps: int = 3,
                  coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
                  ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1,
-                 source: wp.array | None = None):
+                 ilu_ordering: str = "mesh", source: wp.array | None = None):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
         self.kind = kind
@@ -111,7 +113,7 @@ class Preconditioner:
         elif kind == "ilu0":
             self.ilu = BlockILU0(pattern, "levels", "levels")
         elif kind == "iluk":
-            self.ilu = BlockILUK(pattern, ilu_fill)
+            self.ilu = BlockILUK(pattern, ilu_fill, ilu_ordering)
         elif kind == "ilub":
             self.ilub = BlockILUSmoother(pattern, ilub_sweeps, ilub_relaxation)
         elif kind == "ilu0_iterative":

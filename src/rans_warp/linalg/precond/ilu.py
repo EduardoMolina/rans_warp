@@ -47,8 +47,9 @@ The quality of ILU(0) depends on the node ordering.
 The upper factor is stored row-scaled, :math:`U_{ii}^{-1}U_{ij}`, so that the
 backward solve, like the forward one, updates the six components of a row
 independently: on a GPU the level-scheduled solves use six threads per row
-(one per row on the CPU device, where that is faster), and the level loops
-are captured and replayed as graphs (:mod:`rans_warp.linalg.graph`).
+and the level loops are captured and replayed as graphs
+(:mod:`rans_warp.linalg.graph`). On the CPU device one thread takes all rows in
+order instead, which saves the launches and gives the same result.
 """
 
 from __future__ import annotations
@@ -170,11 +171,9 @@ def level_schedule(offsets: np.ndarray, columns: np.ndarray) -> LevelSchedule:
 # ----------------------------------------------------------------------------
 # Kernels
 # ----------------------------------------------------------------------------
-@wp.kernel
-def _ilu_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
-                     columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
-                     LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d)):
-    i = rows[start + wp.tid()]
+@wp.func
+def _factor_row(i: int, offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                diag: wp.array(dtype=wp.int32), LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d)):
     ei = offsets[i + 1]
     for p in range(offsets[i], diag[i]):
         k = columns[p]
@@ -196,6 +195,13 @@ def _ilu_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.arr
             else:
                 qk += 1
     Dinv[i] = inverse_qr(LU[diag[i]])
+
+
+@wp.kernel
+def _ilu_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
+                     columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
+                     LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d)):
+    _factor_row(rows[start + wp.tid()], offsets, columns, diag, LU, Dinv)
 
 
 @wp.kernel
@@ -293,10 +299,9 @@ def _backward_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: w
     x[i, k] = s
 
 
-# One thread per row on the CPU device, where Warp runs the threads of a launch
-# one after the other and six threads per row only add indexing (30 % slower).
+# One thread per block row, for comparison with the six threads above.
 @wp.kernel
-def _forward_rows_cpu_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
+def _forward_block_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
                              columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
                              LU: wp.array(dtype=mat66d), b: wp.array(dtype=vec6d), y: wp.array(dtype=vec6d)):
     i = rows[start + wp.tid()]
@@ -307,7 +312,7 @@ def _forward_rows_cpu_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets
 
 
 @wp.kernel
-def _backward_rows_cpu_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
+def _backward_block_rows_kernel(rows: wp.array(dtype=wp.int32), start: int, offsets: wp.array(dtype=wp.int32),
                               columns: wp.array(dtype=wp.int32), diag: wp.array(dtype=wp.int32),
                               LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d), y: wp.array(dtype=vec6d),
                               x: wp.array(dtype=vec6d)):
@@ -316,6 +321,33 @@ def _backward_rows_cpu_kernel(rows: wp.array(dtype=wp.int32), start: int, offset
     for p in range(diag[i] + 1, offsets[i + 1]):  # scaled upper blocks U_ii^{-1} U_ij
         s = s - LU[p] * x[columns[p]]
     x[i] = s
+
+
+# On the CPU device Warp runs the threads of a launch one after the other: levels bring nothing there, and one launch
+# per level costs more than its rows. One thread takes all rows in order, with the operations of the level-scheduled
+# kernels, so the results are the same to the last bit.
+@wp.kernel
+def _ilu_sequential_kernel(n: int, offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                           diag: wp.array(dtype=wp.int32), LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d)):
+    for i in range(n):
+        _factor_row(i, offsets, columns, diag, LU, Dinv)
+
+
+@wp.kernel
+def _solve_sequential_kernel(n: int, offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                             diag: wp.array(dtype=wp.int32), LU: wp.array(dtype=mat66d), Dinv: wp.array(dtype=mat66d),
+                             b: wp.array(dtype=vec6d), y: wp.array(dtype=vec6d), x: wp.array(dtype=vec6d)):
+    for i in range(n):
+        s = b[i]
+        for p in range(offsets[i], diag[i]):
+            s = s - LU[p] * y[columns[p]]
+        y[i] = s
+    for t in range(n):
+        i = n - 1 - t
+        s = Dinv[i] * y[i]
+        for p in range(diag[i] + 1, offsets[i + 1]):  # scaled upper blocks U_ii^{-1} U_ij
+            s = s - LU[p] * x[columns[p]]
+        x[i] = s
 
 
 @wp.kernel
@@ -398,6 +430,10 @@ class BlockILU0:
     component_threads : bool or None, optional
         Level-scheduled solves with six threads per row (one per component)
         instead of one; ``None``: on CUDA devices. Same result either way.
+    sequential : bool or None, optional
+        One thread takes all rows in order instead of a launch per level; ``None``: on the CPU device, where the
+        threads of a launch run one after the other anyway, unless ``component_threads`` is given. Same result as
+        with one thread per row, to the last bit.
 
     Attributes
     ----------
@@ -413,6 +449,8 @@ class BlockILU0:
         Inverses of the diagonal blocks of :math:`U`.
     component_threads : bool
         Whether the level-scheduled solves use six threads per row.
+    sequential : bool
+        Whether the factorization and the solves are one launch of one thread each.
 
     Raises
     ------
@@ -422,7 +460,7 @@ class BlockILU0:
 
     def __init__(self, pattern: SparsityPattern, factorization: str = "levels", trisolve: str = "levels",
                  sweeps: int = 3, trisolve_sweeps: int = 3, capture: bool | None = None,
-                 component_threads: bool | None = None):
+                 component_threads: bool | None = None, sequential: bool | None = None):
         if factorization not in ("levels", "iterative"):
             raise ValueError(f"factorization must be 'levels' or 'iterative', got {factorization!r}")
         if trisolve not in ("levels", "jacobi"):
@@ -433,12 +471,14 @@ class BlockILU0:
         # where the blocks of a matrix go in LU (None: same order), and how many there are
         self._target: wp.array | None = None
         self._n_blocks = pattern.nnz
+        self._matrix_diag: wp.array | None = None  # diagonal block in LU of every matrix row (None: same row order)
         self.factorization = factorization
         self.trisolve = trisolve
         self.sweeps = int(sweeps)
         self.trisolve_sweeps = int(trisolve_sweeps)
         dev = self.device = pattern.device
         self.component_threads = dev.is_cuda if component_threads is None else bool(component_threads)
+        self.sequential = dev.is_cpu and component_threads is None if sequential is None else bool(sequential)
         n, nnz = pattern.n_rows, pattern.nnz
         self.diag = pattern.diagonal_blocks()
         if n and int(self.diag.numpy().min()) < 0:
@@ -529,7 +569,8 @@ class BlockILU0:
         if self._target is not None:  # blocks of the fill
             self.LU.zero_()
         copy_blocks(self.LU, A.values, self._n_blocks, source, self._target)
-        return StagedMatrix(self.LU, self.diag, self.pattern.n_rows, self._n_blocks, source, self._target)
+        diag = self.diag if self._matrix_diag is None else self._matrix_diag
+        return StagedMatrix(self.LU, diag, self.pattern.n_rows, self._n_blocks, source, self._target)
 
     def factorize_loaded(self) -> BlockILU0:
         """Factor the matrix that :meth:`load` put into :attr:`LU`, in place.
@@ -544,7 +585,10 @@ class BlockILU0:
 
     def _factor_body(self) -> None:
         p, dev = self.pattern, self.device
-        if self.factorization == "levels":
+        if self.factorization == "levels" and self.sequential:
+            wp.launch(_ilu_sequential_kernel, dim=1, inputs=[p.n_rows, p.offsets, p.columns, self.diag],
+                      outputs=[self.LU, self.Dinv], device=dev)
+        elif self.factorization == "levels":
             for start, size in self._lower_sizes:
                 wp.launch(_ilu_rows_kernel, dim=size,
                           inputs=[self._lower_rows, start, p.offsets, p.columns, self.diag],
@@ -595,13 +639,17 @@ class BlockILU0:
         """
         p, dev, n = self.pattern, self.device, self.pattern.n_rows
         y = self._y
+        if self.trisolve == "levels" and self.sequential:
+            wp.launch(_solve_sequential_kernel, dim=1,
+                      inputs=[n, p.offsets, p.columns, self.diag, self.LU, self.Dinv, b], outputs=[y, x], device=dev)
+            return
         if self.trisolve == "levels" and not self.component_threads:
             for start, size in self._lower_sizes:
-                wp.launch(_forward_rows_cpu_kernel, dim=size,
+                wp.launch(_forward_block_rows_kernel, dim=size,
                           inputs=[self._lower_rows, start, p.offsets, p.columns, self.diag, self.LU, b],
                           outputs=[y], device=dev)
             for start, size in self._upper_sizes:
-                wp.launch(_backward_rows_cpu_kernel, dim=size,
+                wp.launch(_backward_block_rows_kernel, dim=size,
                           inputs=[self._upper_rows, start, p.offsets, p.columns, self.diag, self.LU, self.Dinv, y],
                           outputs=[x], device=dev)
             return

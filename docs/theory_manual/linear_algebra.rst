@@ -301,6 +301,75 @@ nodes, RCM order):
      - 4.0
      - 3239
 
+**Order of elimination.** The levels follow each other, so their number bounds the speed on a GPU: the time of a level is
+that of starting it as long as its rows do not fill the device. In the order of the mesh (RCM) the number grows with the mesh and with :math:`k`. With
+:attr:`~rans_warp.solver.ptc.PTCSettings.ilu_ordering` ``= "multicolor"`` the nodes are eliminated color by color, where nodes of one color are more than
+:math:`k+1` edges apart (:func:`~rans_warp.linalg.precond.iluk.multicolor_order`). No path of the fill rule then joins two of them, and there are at most
+as many levels as colors, on a mesh of any size. The matrix and the vectors keep their order; only the factors are renumbered. An adapted
+tetrahedral mesh of the HLPW-6 case TC1 with 211,322 nodes:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`k`
+     - Order
+     - Blocks per row
+     - Levels, forward + backward
+     - Rows per level
+   * - 0
+     - mesh (RCM)
+     - 14.2
+     - 718 + 718
+     - 294
+   * - 1
+     - mesh (RCM)
+     - 29.4
+     - 2699 + 2699
+     - 78
+   * - 1
+     - multicolor
+     - 33.1
+     - 50 + 50
+     - 4226
+   * - 2
+     - mesh (RCM)
+     - 56.8
+     - 5827 + 5827
+     - 36
+   * - 2
+     - multicolor
+     - 61.5
+     - 144 + 144
+     - 1468
+
+The price is a weaker preconditioner, because elimination by colors carries information over a few edges only. Krylov vectors to 1e-6 without the time
+term, at converged states of the adapted plate grids of :ref:`sec-results-adaptation` (CPU):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Nodes
+     - ILU(0), mesh
+     - ILU(1), mesh
+     - ILU(1), multicolor
+     - ILU(2), multicolor
+   * - 3,717
+     - 151
+     - 50
+     - 146
+     - 78
+   * - 6,128
+     - 269
+     - 132
+     - 231
+     - 140
+
+These are counts, not times: no GPU run has been made with ``"multicolor"``.
+
+**CPU device.** Warp runs the threads of a launch one after the other there, so ILU(0) and ILU(k) use one thread that takes all rows in order. The
+operations are those of the levels with one thread per row and the results are the same to the last bit. On 9,319 nodes an application of ILU(1) takes
+15 ms instead of 90 ms.
+
 .. _sec-ilub:
 
 Block-ILU smoothing with a dual-CFL matrix (ILUB)

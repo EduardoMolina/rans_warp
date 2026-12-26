@@ -6,7 +6,7 @@ import warp as wp
 
 from rans_warp.linalg.bsr_tools import BlockTranspose
 from rans_warp.linalg.krylov import fgmres
-from rans_warp.linalg.precond import BlockILU0, BlockILUK, Preconditioner, fill_pattern
+from rans_warp.linalg.precond import BlockILU0, BlockILUK, Preconditioner, fill_pattern, multicolor_order
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.types import mat66d, vec6d
@@ -127,3 +127,83 @@ def test_rejects_bad_input(cpu_device):
         BlockTranspose(pat)
     with pytest.raises(ValueError, match="non-negative"):
         fill_pattern(_pattern(np.eye(3, dtype=bool), cpu_device), -1)
+
+
+@pytest.mark.parametrize("distance", [1, 2, 3])
+def test_multicolor_order(distance, device):
+    pat = _pattern(_random_symmetric_mask(60, 0.03, 5), device)
+    order, color = multicolor_order(pat, distance)
+    near = np.linalg.matrix_power(_mask(pat).astype(int), distance) > 0
+    np.fill_diagonal(near, False)
+    assert not np.any(near & (color[:, None] == color[None, :]))
+    np.testing.assert_array_equal(np.sort(order), np.arange(60))
+    assert np.all(np.diff(color[order]) >= 0)
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_multicolor_factors(level, device):
+    """The factors are those of the renumbered matrix, with at most one level per color."""
+    pat = build_sparsity(box_mesh("mixed", 4).to_device(device))
+    A, vals = _random_matrix(pat, dominance=14.0)
+    ilu = BlockILUK(pat, level, "multicolor").factorize(A)
+    order, color = multicolor_order(pat, level + 1)
+    assert max(ilu.schedule.n_lower, ilu.schedule.n_upper) <= color.max() + 1 < BlockILUK(pat, level).schedule.n_lower
+    n = pat.n_rows
+    blocks = _dense(pat, vals).reshape(n, 6, n, 6)[order][:, :, order]
+    renumbered = _pattern(_mask(pat)[np.ix_(order, order)], device)
+    B = renumbered.make_matrix(mat66d)
+    r, c = np.repeat(np.arange(n), renumbered.row_lengths()), renumbered.columns.numpy()
+    B.values.assign(blocks[r, :, c])
+    ref = BlockILUK(renumbered, level).factorize(B)
+    np.testing.assert_array_equal(ilu.LU.numpy(), ref.LU.numpy())
+    b = np.random.default_rng(3).standard_normal((n, 6))
+    x, y = (wp.zeros(n, dtype=vec6d, device=device) for _ in range(2))
+    ilu.apply(wp.array(b, dtype=vec6d, device=device), x)
+    ref.apply(wp.array(b[order], dtype=vec6d, device=device), y)
+    np.testing.assert_array_equal(x.numpy()[order], y.numpy())
+
+
+def test_multicolor_staged_matrix(device):
+    """Changes to the staged copy reach the right blocks."""
+    pat = build_sparsity(box_mesh("tet", 3).to_device(device))
+    A, vals = _random_matrix(pat)
+    B, vb = _random_matrix(pat, seed=1, dominance=2.0)
+    diag = pat.diagonal_blocks().numpy()
+    C = pat.make_matrix(mat66d)
+    shift = np.arange(1.0, pat.n_rows + 1.0)[:, None, None] * np.eye(6)
+    vc = vals + 0.5 * vb
+    vc[diag] += shift
+    C.values.assign(vc)
+    ref = BlockILUK(pat, 1, "multicolor").factorize(C)
+    pre = Preconditioner("iluk", pat, ilu_ordering="multicolor")
+    P = pre.stage(A)
+    P.add(B, 0.5)
+    v, d = P.values.numpy(), P.diag.numpy()
+    v[d] += shift
+    P.values.assign(v)
+    pre.update(A, P)
+    np.testing.assert_allclose(pre.ilu.LU.numpy(), ref.LU.numpy(), rtol=1e-12, atol=1e-12)
+
+
+def test_rejects_unknown_ordering(cpu_device):
+    pat = build_sparsity(box_mesh("tet", 1).to_device(cpu_device))
+    with pytest.raises(ValueError, match="ordering"):
+        BlockILUK(pat, 1, "nope")
+
+
+@pytest.mark.parametrize("level", [0, 1])
+def test_sequential_sweeps_are_the_levels(level, cpu_device):
+    """One thread over all rows gives the level-scheduled factors and solution bit by bit."""
+    pat = build_sparsity(box_mesh("mixed", 4).to_device(cpu_device))
+    A, _ = _random_matrix(pat)
+    b = wp.array(np.random.default_rng(3).standard_normal((pat.n_rows, 6)), dtype=vec6d, device=cpu_device)
+    out = []
+    for sequential in (False, True):
+        ilu = BlockILUK(pat, level, sequential=sequential, component_threads=False).factorize(A)
+        x = wp.zeros_like(b)
+        ilu.apply(b, x)
+        out.append((ilu.LU.numpy(), ilu.Dinv.numpy(), x.numpy()))
+    assert BlockILUK(pat, level).sequential
+    assert not BlockILUK(pat, level, component_threads=True).sequential  # the kernels of the GPU, tested on the CPU
+    for levels, one in zip(*out):
+        np.testing.assert_array_equal(levels, one)

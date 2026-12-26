@@ -38,7 +38,7 @@ from rans_warp.discretization.unsteady import mass_matrix
 from rans_warp.linalg.bsr_tools import BlockTranspose
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.linalg.krylov import KrylovResult
-from rans_warp.linalg.precond import KINDS
+from rans_warp.linalg.precond import KINDS, ORDERINGS
 from rans_warp.solver.backend import make_backend
 from rans_warp.solver.ptc import _cw_scale_kernel, _Scaling
 from rans_warp.types import mat66d, vec6d
@@ -89,6 +89,8 @@ class LinearizedSettings:
         One of :data:`rans_warp.linalg.precond.KINDS`.
     ilu_fill : int
         Level of fill of ``"iluk"``.
+    ilu_ordering : str
+        Order of elimination of ``"iluk"``, as in :class:`rans_warp.solver.ptc.PTCSettings`.
     turbulence_scale : float
         Scale :math:`C` of the turbulence unknown, as
         :attr:`rans_warp.solver.ptc.PTCSettings.turbulence_scale`: the solver works on
@@ -113,6 +115,7 @@ class LinearizedSettings:
     line_sweeps: int = 1
     ilub_sweeps: int = 20
     ilub_relaxation: float = 0.4
+    ilu_ordering: str = "mesh"
 
     def __post_init__(self):
         if self.preconditioner not in KINDS:
@@ -121,6 +124,8 @@ class LinearizedSettings:
             raise ValueError("turbulence_scale must be positive")
         if self.ilu_fill < 0 or self.schwarz_overlap < 0:
             raise ValueError("ilu_fill and schwarz_overlap must be non-negative")
+        if self.ilu_ordering not in ORDERINGS:
+            raise ValueError(f"ilu_ordering must be one of {ORDERINGS}, got {self.ilu_ordering!r}")
 
 
 class LinearizedSolver:

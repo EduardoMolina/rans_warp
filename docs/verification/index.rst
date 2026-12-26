@@ -2487,8 +2487,7 @@ the free stream on the same grid:
      - 0.002708
      - 0.002869
 
-The skin friction reaches the reference on the grid of 6,085 nodes, within the rounding of the reference, and stays there on the last one. The cost grows faster than the grid: the flow took 161 s on 6,085 nodes and
-802 s on 9,319 (one CPU thread), with about the same number of steps. The structured hexahedral grid above gives 0.002669 with 5978 nodes.
+The skin friction reaches the reference on the grid of 6,085 nodes, within the rounding of the reference, and stays there on the last one. Most of the time goes to the assembly of the Jacobian on this device. The structured hexahedral grid above gives 0.002669 with 5978 nodes.
 
 **Supersonic wedge**, 10 degrees at Mach 2.5, inviscid, with ``sc_method = "pressure"``. The exact pressure ratio is 1.8639:
 

@@ -15,6 +15,11 @@ with fewer rows each, but the preconditioner no longer relies on the
 pseudo-time term. That matters for the linear solves without that term (adjoint,
 linearized frequency domain; :mod:`rans_warp.solver.linearized`), where ILU(0)
 needs about twice the iterations or does not converge.
+
+The number of levels limits the speed on a GPU, because the levels follow each other
+however many threads there are. In the order of the mesh it grows with the mesh and with
+:math:`k`. ``ordering="multicolor"`` eliminates the nodes color by color instead: a few
+dozen levels on any mesh, for a weaker preconditioner (:ref:`sec-iluk`).
 """
 
 from __future__ import annotations
@@ -24,8 +29,12 @@ import warp as wp
 
 from rans_warp.linalg.precond.ilu import BlockILU0
 from rans_warp.mesh.connectivity import SparsityPattern
+from rans_warp.types import vec6d
 
-__all__ = ["BlockILUK", "fill_pattern"]
+__all__ = ["ORDERINGS", "BlockILUK", "fill_pattern", "multicolor_order"]
+
+#: Orders of elimination of :class:`BlockILUK`.
+ORDERINGS = ("mesh", "multicolor")
 
 
 @wp.kernel
@@ -121,6 +130,96 @@ def fill_pattern(pattern: SparsityPattern, level: int) -> tuple[SparsityPattern,
     return filled, wp.array(np.searchsorted(full, keys).astype(np.int32), dtype=wp.int32, device=dev)
 
 
+@wp.kernel
+def _color_kernel(offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32), depth: int,
+                  mark: wp.array(dtype=wp.int32), queue: wp.array(dtype=wp.int32),
+                  used: wp.array(dtype=wp.int32), color: wp.array(dtype=wp.int32)):
+    # sequential (one thread, CPU device): every node takes the first color not used within ``depth`` edges
+    for i in range(color.shape[0]):
+        mark[i] = i
+        queue[0] = i
+        head = int(0)
+        tail = int(1)
+        for _d in range(depth):
+            end = tail
+            while head < end:
+                v = queue[head]
+                head += 1
+                for p in range(offsets[v], offsets[v + 1]):
+                    j = columns[p]
+                    if mark[j] != i:
+                        mark[j] = i
+                        queue[tail] = j
+                        tail += 1
+                        if color[j] >= 0:
+                            used[color[j]] = i
+        c = int(0)
+        while used[c] == i:
+            c += 1
+        color[i] = c
+
+
+def multicolor_order(pattern: SparsityPattern, distance: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    """Node order by colors: nodes of one color are more than ``distance`` edges apart.
+
+    With ``distance = k + 1`` no path of ILU(k) joins two nodes of a color, so the
+    rows of a color do not depend on each other and there are at most as many levels
+    as colors, whatever the size of the mesh.
+
+    Parameters
+    ----------
+    pattern : SparsityPattern
+        Structurally symmetric pattern.
+    distance : int, optional
+        Distance in the graph of the pattern within which colors differ.
+
+    Returns
+    -------
+    order : numpy.ndarray
+        Row of ``pattern`` at every place of the new order; rows of a color keep their order.
+    color : numpy.ndarray
+        Color of every row (greedy: the first one free, in the order of the rows).
+    """
+    n, cpu = pattern.n_rows, wp.get_device("cpu")
+    color = wp.full(n, -1, dtype=wp.int32, device=cpu)
+    wp.launch(_color_kernel, dim=1,
+              inputs=[wp.array(pattern.offsets.numpy()[: n + 1], dtype=wp.int32, device=cpu),
+                      wp.array(pattern.columns.numpy()[: pattern.nnz], dtype=wp.int32, device=cpu), int(distance),
+                      wp.full(n, -1, dtype=wp.int32, device=cpu), wp.empty(max(n, 1), dtype=wp.int32, device=cpu),
+                      wp.full(n + 1, -1, dtype=wp.int32, device=cpu)], outputs=[color], device=cpu)
+    c = color.numpy()
+    return np.argsort(c, kind="stable"), c
+
+
+def _permuted(pattern: SparsityPattern, order: np.ndarray) -> tuple[SparsityPattern, np.ndarray, np.ndarray]:
+    """The pattern in another order, the place of every row and the place of every block in it."""
+    n, nnz, dev = pattern.n_rows, pattern.nnz, pattern.device
+    place = np.empty(n, dtype=np.int64)
+    place[order] = np.arange(n)
+    row = place[np.repeat(np.arange(n), np.diff(pattern.offsets.numpy()[: n + 1]))]
+    col = place[pattern.columns.numpy()[:nnz]]
+    by_row = np.argsort(row * n + col, kind="stable")
+    off = np.zeros(n + 1, dtype=np.int32)
+    np.cumsum(np.bincount(row, minlength=n), out=off[1:])
+    blocks = np.empty(nnz, dtype=np.int64)
+    blocks[by_row] = np.arange(nnz)
+    out = SparsityPattern(n, nnz, wp.array(off, dtype=wp.int32, device=dev),
+                          wp.array(col[by_row].astype(np.int32), dtype=wp.int32, device=dev), {}, dev)
+    return out, place, blocks
+
+
+@wp.kernel
+def _gather_kernel(order: wp.array(dtype=wp.int32), a: wp.array(dtype=vec6d), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = a[order[i]]
+
+
+@wp.kernel
+def _scatter_kernel(order: wp.array(dtype=wp.int32), a: wp.array(dtype=vec6d), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[order[i]] = a[i]
+
+
 class BlockILUK(BlockILU0):
     """Block ILU(k) preconditioner for ``mat66d`` matrices on a fixed pattern.
 
@@ -133,25 +232,68 @@ class BlockILUK(BlockILU0):
         Pattern of the matrices to factorize (structurally symmetric).
     level : int, optional
         Level of fill :math:`k` (0: ILU(0)).
+    ordering : {"mesh", "multicolor"}, optional
+        Order in which the rows are eliminated: that of the matrix, or by colors
+        (:func:`multicolor_order` with distance :math:`k + 1`). The matrix and the
+        vectors keep their order.
     **options
-        ``capture`` and ``component_threads`` of :class:`BlockILU0`.
+        ``capture``, ``component_threads`` and ``sequential`` of :class:`BlockILU0`.
 
     Attributes
     ----------
     level : int
         Level of fill.
+    ordering : str
+        Order of elimination.
     matrix_pattern : SparsityPattern
-        Pattern of the matrix; :attr:`pattern` is the one of the factors.
+        Pattern of the matrix; :attr:`pattern` is the one of the factors, in the order of elimination.
+
+    Raises
+    ------
+    ValueError
+        For an unknown ``ordering``.
     """
 
-    def __init__(self, pattern: SparsityPattern, level: int = 1, **options):
-        filled, blocks = fill_pattern(pattern, level)
-        super().__init__(filled, "levels", "levels", **options)
-        self._target, self._n_blocks = blocks, pattern.nnz
+    def __init__(self, pattern: SparsityPattern, level: int = 1, ordering: str = "mesh", **options):
+        if ordering not in ORDERINGS:
+            raise ValueError(f"ordering must be one of {ORDERINGS}, got {ordering!r}")
+        dev = pattern.device
+        self._order: wp.array | None = None
+        if ordering == "mesh":
+            filled, target = fill_pattern(pattern, level)
+            super().__init__(filled, "levels", "levels", **options)
+        else:
+            order, _ = multicolor_order(pattern, level + 1)
+            permuted, place, blocks = _permuted(pattern, order)
+            filled, target = fill_pattern(permuted, level)
+            target = wp.array(target.numpy()[blocks], dtype=wp.int32, device=dev)
+            super().__init__(filled, "levels", "levels", **options)
+            self._order = wp.array(order.astype(np.int32), dtype=wp.int32, device=dev)
+            self._matrix_diag = wp.array(self.diag.numpy()[place], dtype=wp.int32, device=dev)
+            self._b_order = wp.zeros(pattern.n_rows, dtype=vec6d, device=dev)
+            self._x_order = wp.zeros(pattern.n_rows, dtype=vec6d, device=dev)
+        self._target, self._n_blocks = target, pattern.nnz
         self.level = int(level)
+        self.ordering = ordering
         self.matrix_pattern = pattern
 
     @property
     def fill_ratio(self) -> float:
         """float: Stored blocks of the factors over those of the matrix."""
         return self.pattern.nnz / max(self.matrix_pattern.nnz, 1)
+
+    def solve(self, b: wp.array, x: wp.array) -> None:
+        """Launch the triangular solves directly, with ``b`` and ``x`` in the order of the matrix.
+
+        Parameters
+        ----------
+        b, x : warp.array
+            Right-hand side and output (see :meth:`BlockILU0.solve`).
+        """
+        if self._order is None:
+            super().solve(b, x)
+            return
+        n, dev = self.pattern.n_rows, self.device
+        wp.launch(_gather_kernel, dim=n, inputs=[self._order, b], outputs=[self._b_order], device=dev)
+        super().solve(self._b_order, self._x_order)
+        wp.launch(_scatter_kernel, dim=n, inputs=[self._order, self._x_order], outputs=[x], device=dev)
