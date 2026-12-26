@@ -97,14 +97,14 @@ repository root; this page tracks status.
      - Euler and RANS-SA adjoint for lift, drag and moment
      - Done on the CPU: ``rans-warp adjoint`` (:mod:`rans_warp.solver.adjoint`),
        gradients in :math:`\alpha`, :math:`\beta`, Mach and Reynolds number;
-       gate passed on ONERA M6 (:ref:`sec-results-adjoint`). GPU runs and W1 to do
+       gate passed on ONERA M6 (:ref:`sec-results-adjoint`), on a GPU too. W1 to do
    * - M13
      - Mesh derivatives and motion
      - Residual derivatives with respect to the node positions, mesh motion
        and its transpose (shared by M14 and M15)
      - Done on the CPU: exact transposed product, forward product by differences, shape gradients
        (``rans-warp adjoint --shape``) and mesh motion (:doc:`../theory_manual/mesh_derivatives`);
-       gate passed on ONERA M6 (:ref:`sec-results-shape`). GPU runs and W1 to do
+       gate passed on ONERA M6 (:ref:`sec-results-shape`), on a GPU too. W1 to do
    * - M14
      - Shape design
      - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
@@ -115,7 +115,8 @@ repository root; this page tracks status.
      - Linearized frequency domain
      - Consistent SUPG mass matrix, ALE terms, complex GMRES
      - Done on the CPU: ``rans-warp lfd`` (:doc:`../theory_manual/lfd`), pitch and plunge or any mode shape;
-       gate against BDF2 passed on small cases, a transonic NACA 0012 and ONERA M6 (:ref:`sec-results-lfd`). GPU runs to do
+       gate against BDF2 passed on small cases, a transonic NACA 0012 and ONERA M6 (:ref:`sec-results-lfd`), the last on a GPU too.
+       BDF2 over full periods on ONERA M6 to do
    * - M16
      - Aeroelasticity
      - Modal mapping, generalized aerodynamic forces, p-k flutter

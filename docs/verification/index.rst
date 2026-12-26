@@ -1867,9 +1867,8 @@ step is halved.
   transonic case.
 
   On an L40S GPU (user run, 2026-12-26) the gradients equal those of the CPU in all nine printed digits, and the adjoint of lift takes the same
-  402 vectors, in 43 s. The converged runs there had twice the steps of the table and more (:math:`\alpha` 0.004 and 0.002 degrees, :math:`M_\infty` 4e-4 and 2e-4):
-  the remainders fall by 4.0 to 4.3, but the central differences in the Mach number are off by 1.1e-5 to 2.1e-5 at the smaller step, just above the limit of 1e-5 of the
-  script. A run with the steps of the table is to be done.
+  402 vectors, in 43 s. With the Mach steps of the table the converged runs give the same differences as on the CPU, at most 5.7e-6 at the smaller step, and the check passes. With
+  steps of 4e-4 and 2e-4 the remainders still fall by 4, but the central differences are off by 1.1e-5 to 2.1e-5, just above the limit of 1e-5 of the script.
 
 DPW-8 W1 is still to be measured.
 
@@ -1942,8 +1941,8 @@ Results: mesh derivatives, shape gradients and mesh motion (M13)
   :math:`\pm 10^{-5}` chords had one shape whose residual stalled at 4e-6 of the initial one, on the
   :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>`; the smaller steps of the table do not meet it.
 
-  On an L40S GPU (user run, 2026-12-26) the six gradients equal those of the CPU in all printed digits. With twist steps of 0.002 and 0.001 degrees and bumps of 1e-5 and
-  5e-6 chords the converged runs differ from them by at most 6.1e-7 at the smaller step, and the remainders fall by 4.0 to 4.3. The bump of -1e-5 chords stalled as it had on the CPU.
+  On an L40S GPU (user run, 2026-12-26) the six gradients equal those of the CPU in all printed digits. With the steps of the table the check passes, and the converged runs differ
+  from the gradients as on the CPU, by at most 6.1e-7 at the smaller step. A bump of -1e-5 chords stalled as it had on the CPU.
 * **Mesh motion on the ONERA M6 grid** (first cells 8e-6 high): no inverted cells in any case, and the distance of the
   first nodes from the wall changes by
 
@@ -2292,6 +2291,10 @@ take hours on a CPU:
 
 The complex solves at :math:`i\omega` take 394 (pitch) and 352 (plunge) Krylov vectors, 7.5 and 9 minutes on one CPU core; the real one at zero
 frequency 448 vectors and 7 minutes.
+
+On an L40S GPU (user run, 2026-12-26) pitch gives the same numbers in all printed digits, here and at zero frequency, with the same Krylov vectors: 93 s at :math:`i\omega`, 49 s at zero
+frequency. The check was run there over six BDF2 steps, half a period, and the largest differences are those of the table. A time step took 31 s (three iterations on average, one
+factorization for all steps), so nine periods from the steady flow should take one to one and a half hours; they are still to be run.
 
 **Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
 :cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
