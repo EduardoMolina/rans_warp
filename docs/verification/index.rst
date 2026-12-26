@@ -2174,8 +2174,8 @@ optimality measure was 1.5e-2, so a small further reduction is possible. Such a 
 NACA 0012 above, which stopped in the same way at an optimality of 0.14, three trial designs were then rejected and the fourth gained 0.02 counts.
 
 **RAE 2822, turbulent**, :math:`M = 0.729`, :math:`\alpha = 2.31^\circ`, :math:`Re = 6.5\times10^6` (``cases/rae2822``; 16 control points and the angle of attack;
-lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). The optimization was stopped
-by its time limit *before it had converged*; the best design:
+lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). On one CPU core the optimization was stopped
+by its time limit before it had converged. On an L40S GPU (user run, 2026-12-26) it converged after 24 flow and 60 adjoint solutions in 18 minutes:
 
 .. list-table::
    :header-rows: 1
@@ -2196,7 +2196,7 @@ by its time limit *before it had converged*; the best design:
      - −0.09933
      - 2.310°
      - 1
-   * - best design
+   * - CPU, not converged
      - 0.010273
      - 0.004525
      - 0.005748
@@ -2204,6 +2204,20 @@ by its time limit *before it had converged*; the best design:
      - −0.09934
      - 2.262°
      - 0.985
+   * - GPU, converged
+     - 0.010193
+     -
+     -
+     - 0.756203
+     - −0.09748
+     - 2.268°
+     - 0.988
+
+Drag falls by 33.8 counts (24.9 %). The volume stays at its limit, the limits of the moment and of the thickness are not active. The last four steps gained 0.09, 0.07, 0.04 and 0.02 counts,
+and the optimality measure fell to 2.8e-2. A flow took 13 to 16 s in these steps, the three adjoints 13 s.
+
+The figure and the rest of this paragraph are about the CPU design, which is 0.8 counts from the converged one.
+
 .. image:: figures/rae2822_design_light.png
    :class: only-light
    :alt: Pressure coefficient and section of the RAE 2822 before and after the optimization; the shock at 53 % of the
@@ -2215,8 +2229,7 @@ by its time limit *before it had converged*; the best design:
          upper side gives way to a gradual recompression.
 
 Drag falls by 24 %, all of it pressure drag: the shock on the upper side gives way to a gradual recompression. A second run from the undeformed flow to
-this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.28, so a further reduction is
-likely. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
+this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.28. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
 falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core. The gradients of this case were not
 compared with converged flows separately.
 
