@@ -192,7 +192,10 @@ phase of the loads with a BDF2 integration of the same small motion (:ref:`sec-b
 
 .. code-block:: bash
 
-   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --periods 3 --steps 24
+   python scripts/lfd_check.py cases/naca0012/case.toml --frequencies 0.1 --periods 9 --steps 12      # from the steady flow
+   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --steps 12 --from-lfd 12   # from the predicted states
+
+From the steady flow the initial transient has to die out first: at a reduced frequency of 0.1, three periods are not enough (:ref:`sec-results-lfd`).
 
 ``scripts/agard_445_6.py`` is the exit gate of M16: grid, steady flow, generalized forces and flutter point of the AGARD wing 445.6 at the
 Mach numbers of the experiment (:ref:`sec-results-aeroelastic`). Finished parts are used again.

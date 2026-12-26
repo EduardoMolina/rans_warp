@@ -18,8 +18,8 @@ largest difference of any coefficient from its prediction at any step, relative 
 
 Usage::
 
-    python scripts/lfd_check.py cases/naca0012/case.toml --frequencies 0.1 --periods 3 --steps 24
-    python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --steps 12 --from-lfd 6
+    python scripts/lfd_check.py cases/naca0012/case.toml --frequencies 0.1 --periods 9 --steps 12
+    python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --steps 12 --from-lfd 12
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def main(argv=None) -> int:
     ap.add_argument("--steps", type=int, default=24, help="time steps per period")
     ap.add_argument("--from-lfd", type=int, default=0, metavar="N", help="N steps from the predicted states instead")
     ap.add_argument("--skip-steady", action="store_true", help="no check at zero frequency")
-    ap.add_argument("--amplitude", type=float, default=1e-4, help="radians or reference lengths (default 1e-4)")
+    ap.add_argument("--amplitude", type=float, default=1e-5, help="radians or reference lengths (default 1e-5)")
     ap.add_argument("--drop", type=float, default=1e-10, help="residual of the steady state, relative to the start")
     ap.add_argument("--tol", type=float, default=1e-3, help="largest relative difference accepted (default 1e-3)")
     ap.add_argument("--partitions", type=int, default=None, help="default: the case's")
