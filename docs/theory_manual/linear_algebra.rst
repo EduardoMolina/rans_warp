@@ -68,9 +68,22 @@ update needs no stored directions:
 
 The solver then keeps the basis :math:`V` alone, half the memory, and applies the
 preconditioner once more at the end of each cycle. Within a cycle the operations are
-the same as with stored directions, so the iterations are too; the solutions differ
-by round-off. This holds for ``ilu0``, ``iluk``, ``ilu0_iterative``, ``line``,
-``line_gs`` and the Jacobi kinds, on one partition and with additive Schwarz.
+the same as with stored directions, so the residual estimates are too. This holds for
+``ilu0``, ``iluk``, ``ilu0_iterative``, ``line``, ``line_gs`` and the Jacobi kinds, on
+one partition and with additive Schwarz.
+
+In floating point the two sides differ by about :math:`\epsilon\,\|M^{-1}\|\,\|y\|` with
+:math:`\epsilon` the machine precision. That is negligible unless the factors are unstable:
+ILU(0) of the turbulent plate with a first cell of 2e-6 amplifies some basis vectors by
+up to :math:`7\times 10^{14}` at a few steps of the start-up. With stored directions these errors do not
+matter, because :math:`A z_j` is computed from the same :math:`z_j`; with
+:math:`M^{-1}(V_m y)` a cycle there ended at 13 times the residual of the estimate.
+The true residual at the end of the cycle shows the loss. If it exceeds the estimate by
+more than 1 % (:data:`rans_warp.linalg.krylov.ONE_SET_SLACK`), or misses a tolerance that
+the estimate meets, the solver goes back to :math:`x_0` (kept in the last basis vector,
+which is free by then), and forms the sum by applying the preconditioner to every
+:math:`v_j` again. The result is that of stored directions, without their memory, for one
+more application of the preconditioner per iteration of that cycle.
 
 ``ilub`` stops its inner iterations when they diverge, so it is not a fixed matrix
 and keeps both sets. An operator says that it is one with

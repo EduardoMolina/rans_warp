@@ -70,9 +70,10 @@ def _as_operator(A) -> LinearOperator:
 def mark_linear(M):
     """Declare that a preconditioner is the same linear map at every application.
 
-    :func:`fgmres_core` then keeps one set of Krylov vectors instead of two. Do not
-    mark an operator that depends on its input in another way (inner iterations
-    with a stopping test) or changes during a solve: the solution would be wrong.
+    :func:`fgmres_core` then keeps one set of Krylov vectors instead of two, and checks
+    that this costs no accuracy. Do not mark an operator that depends on its input in
+    another way (inner iterations with a stopping test) or changes during a solve: the
+    solver would recompute updates in vain, and the solution could be wrong.
 
     Parameters
     ----------
@@ -229,8 +230,21 @@ class ComplexSpace(VectorSpace):
             self.real.axpy(x.re, y.im, alpha.imag, 1.0)
 
 
+#: One set of Krylov vectors: the update of a cycle is recomputed vector by vector if its residual exceeds
+#: that of the least-squares problem by this factor.
+ONE_SET_SLACK = 1.01
+
+
 def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int, space: VectorSpace) -> KrylovResult:
     """Restarted flexible GMRES on any vector space (see :func:`fgmres`).
+
+    With a preconditioner marked by :func:`mark_linear` the update of a cycle is
+    :math:`M(Vy)` instead of :math:`\\sum_j y_j M v_j`, whose terms are then not stored. In
+    floating point the two differ if :math:`M` amplifies some vectors strongly (an
+    unstable incomplete factorization). The true residual shows it: if it exceeds the one of
+    the least-squares problem by :data:`ONE_SET_SLACK`, or misses a tolerance that one
+    meets, the sum is formed by applying :math:`M` to every :math:`v_j` again, which
+    gives the result of two sets for one more preconditioner application per vector.
 
     Parameters
     ----------
@@ -311,7 +325,8 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
         y = np.zeros(k, dtype=scalar)
         for i in range(k - 1, -1, -1):
             y[i] = (g[i] - H[i, i + 1:k] @ y[i + 1:]) / H[i, i] if H[i, i] != 0.0 else 0.0
-        if single:  # Z y = M (V y); r is free until the residual is computed again
+        if single:  # Z y = M (V y); r and V[k] are free now
+            space.copy(V[k], x)
             for i in range(k):
                 space.axpy(V[i], r, y[i], 0.0 if i == 0 else 1.0)
             M.matvec(r, z, z, 1.0, 0.0)
@@ -321,6 +336,15 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
                 space.axpy(Z[i], x, y[i], 1.0)
         op.matvec(x, b, r, -1.0, 1.0)
         new_beta = space.norm(r)
+        expected = abs(g[k])  # by the least-squares problem, in which the errors of M v_j cancel
+        if single and new_beta > target and (expected <= target or new_beta > ONE_SET_SLACK * expected):
+            # M amplifies so much that M (V y) is not sum_j y_j M v_j to the accuracy needed: form the sum itself
+            space.copy(x, V[k])
+            for i in range(k):
+                M.matvec(V[i], z, z, 1.0, 0.0)
+                space.axpy(z, x, y[i], 1.0)
+            op.matvec(x, b, r, -1.0, 1.0)
+            new_beta = space.norm(r)
         if new_beta >= beta:
             beta = new_beta
             break  # no progress over a whole cycle: stagnation

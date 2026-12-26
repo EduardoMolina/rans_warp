@@ -1,4 +1,4 @@
-"""Which preconditioners are fixed linear maps (:func:`rans_warp.linalg.krylov.mark_linear`).
+r"""Which preconditioners are fixed linear maps (:func:`rans_warp.linalg.krylov.mark_linear`).
 
 GMRES stores one set of vectors instead of two for the marked ones, which is
 right only if they are linear and do not change between applications:
@@ -7,7 +7,9 @@ right only if they are linear and do not change between applications:
   to round-off with bitwise repeatable applications;
 * GMRES with one and with two sets of vectors takes the same iterations to the
   same solution and the same true residual;
-* ``ilub`` is marked only without its stopping tests.
+* ``ilub`` is marked only without its stopping tests;
+* where the preconditioner amplifies so much that :math:`M(Vy)` loses the accuracy
+  of :math:`\sum_j y_j M v_j`, GMRES notices and gives the result of two sets.
 """
 
 from types import SimpleNamespace
@@ -18,8 +20,17 @@ import warp as wp
 
 from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.discretization.euler import EulerDiscretization
+from rans_warp.linalg import krylov
 from rans_warp.linalg.distributed import AdditiveSchwarz, distributed_fgmres
-from rans_warp.linalg.krylov import fgmres, is_linear
+from rans_warp.linalg.krylov import (
+    LOCAL_SPACE,
+    ComplexSpace,
+    ComplexVector,
+    fgmres,
+    fgmres_core,
+    is_linear,
+    mark_linear,
+)
 from rans_warp.linalg.precond import KINDS, BlockILUSmoother, Preconditioner
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.partition import partition_mesh
@@ -96,3 +107,62 @@ def test_ilub_is_linear_without_stopping_tests(mesh, device):
                             ({"check_divergence": False, "tol": 1e-2}, False)):
         smoother = BlockILUSmoother(pattern, **options)
         assert smoother.is_linear == linear and is_linear(smoother.as_operator()) == linear
+
+
+@pytest.mark.parametrize("amplification", [1.0, 1e13])
+def test_amplifying_preconditioner(device, amplification):
+    """One cycle with M = I + s p q^T: its residual is that of two sets, even where M (V y) is not accurate."""
+    n, restart = 120, 30
+    rng = np.random.default_rng(1)
+    A = np.diag(np.linspace(1.0, 30.0, n)) + 0.3 * rng.normal(size=(n, n))
+    p, q = (v / np.linalg.norm(v) for v in rng.normal(size=(2, n)))
+    b = wp.array(rng.normal(size=(n // 6, 6)), dtype=vec6d, device=device)
+
+    def operator(f):
+        def matvec(x, y, z, alpha, beta):
+            op.count += 1
+            r = alpha * f(x.numpy().ravel()).reshape(-1, 6)
+            z.assign(r if beta == 0.0 else r + beta * y.numpy())
+        op = SimpleNamespace(matvec=matvec, count=0)
+        return op
+
+    res, count = [], []
+    for mark in (lambda M: M, mark_linear):
+        M = mark(operator(lambda v: v + amplification * p * (q @ v)))
+        x = wp.zeros_like(b)
+        res.append(fgmres_core(operator(lambda v: A @ v), b, x, M, 1e-9, 0.0, restart, restart, LOCAL_SPACE).residual)
+        count.append(M.count)
+    assert res[1] <= 1.02 * res[0]
+    assert count == [restart, restart + 1 if amplification == 1.0 else 2 * restart + 1]
+
+
+@pytest.mark.parametrize("parts,scalar", [(1, float), (3, float), (1, complex), (3, complex)])
+def test_recomputed_update_is_that_of_two_sets(mesh, device, parts, scalar, monkeypatch):
+    A, vec, _, make = _system(mesh, device, parts)
+    M = make("ilu0").update(A)
+    space = LOCAL_SPACE if parts == 1 else A.layout
+    b = np.random.default_rng(5).normal(size=(2, mesh.n_nodes, 6))
+    op = SimpleNamespace(matvec=krylov._as_operator(A).matvec if parts == 1 else A.matvec)
+    if scalar is complex:
+        space = ComplexSpace(space)
+
+    def real_and_imaginary(f):
+        def matvec(x, y, z, alpha, beta):
+            f(x.re, y.re, z.re, alpha, beta)
+            f(x.im, y.im, z.im, alpha, beta)
+        return SimpleNamespace(matvec=matvec)
+
+    monkeypatch.setattr(krylov, "ONE_SET_SLACK", 0.0)  # recompute the update of every cycle
+    out = []
+    for linear in (False, True):
+        P = SimpleNamespace(matvec=M.matvec)
+        x, rhs = vec(np.zeros_like(b[0])), vec(b[0])
+        A_, x_, rhs_ = op, x, rhs
+        if scalar is complex:
+            P, A_ = real_and_imaginary(P.matvec), real_and_imaginary(op.matvec)
+            x_, rhs_ = ComplexVector(x, vec(np.zeros_like(b[1]))), ComplexVector(rhs, vec(b[1]))
+        r = fgmres_core(A_, rhs_, x_, mark_linear(P) if linear else P, 1e-14, 0.0, 3, 6, space)
+        assert r.iterations == 6 and not r.converged
+        out.append((r.residual, *(v.numpy() for v in ((x_.re, x_.im) if scalar is complex else (x_,)))))
+    for two, one in zip(*out):
+        np.testing.assert_array_equal(one, two)
