@@ -19,7 +19,7 @@ from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
 from rans_warp.types import vec6d
 
-__all__ = ["NewtonResult", "nodal_vector", "solve_newton"]
+__all__ = ["NewtonResult", "nodal_vector", "residual_norm", "solve_newton"]
 
 _ROUNDOFF_FACTOR = 10.0  # converged states of RAE 2822 (SA-neg, y+ < 1) stop at 1.1 times the change by the last digits
 
@@ -72,10 +72,28 @@ def nodal_vector(disc, values: np.ndarray):
     return wp.array(values, dtype=vec6d, device=disc.device)
 
 
-def _stop_at_roundoff(disc, out: NewtonResult, R: np.ndarray, w: np.ndarray, say) -> bool:
+def residual_norm(R: np.ndarray, turbulence_scale: float = 1.0) -> float:
+    """Norm of a residual as :func:`~rans_warp.solver.ptc.solve_ptc` measures it, for comparison with its first residual.
+
+    Parameters
+    ----------
+    R : numpy.ndarray
+        ``(n_nodes, 6)``.
+    turbulence_scale : float, optional
+        The turbulence equation is divided by it.
+
+    Returns
+    -------
+    float
+        The norm.
+    """
+    return float(np.linalg.norm(R * np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0 / turbulence_scale])))
+
+
+def _stop_at_roundoff(disc, out: NewtonResult, R: np.ndarray, scale: float, say) -> bool:
     """Accept a state whose residual is similar to its change if every value of the state changes within its last digit."""
     V = out.U * (1.0 + np.finfo(float).eps * np.random.default_rng(0).uniform(-1.0, 1.0, out.U.shape))
-    noise = float(np.linalg.norm((disc.residual(nodal_vector(disc, V)).numpy() - R) * w))
+    noise = residual_norm(disc.residual(nodal_vector(disc, V)).numpy() - R, scale)
     if out.residual <= _ROUNDOFF_FACTOR * noise:
         say(f"    round-off reached: residual {out.residual:.2e}, last digits of the state {noise:.2e}")
         out.converged = out.roundoff = True
@@ -119,15 +137,14 @@ def solve_newton(disc, U: np.ndarray, target: float, settings: LinearizedSetting
     """
     st = settings or LinearizedSettings()
     say = log or (lambda s: None)
-    w = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0 / st.turbulence_scale])
     U, R = U.copy(), disc.residual(nodal_vector(disc, U)).numpy()
-    norm = float(np.linalg.norm(R * w))
+    norm = residual_norm(R, st.turbulence_scale)
     out, stagnant = NewtonResult(U, norm, False), False
     for k in range(max_steps + 1):
         out.converged = out.residual <= target
         if out.converged or not np.isfinite(out.residual):
             break
-        if (stagnant and _stop_at_roundoff(disc, out, R, w, say)) or k == max_steps:
+        if (stagnant and _stop_at_roundoff(disc, out, R, st.turbulence_scale, say)) or k == max_steps:
             break
         t0 = time.perf_counter()
         x, r = LinearizedSolver(disc, nodal_vector(disc, out.U), st).solve(nodal_vector(disc, -R))
@@ -136,12 +153,12 @@ def solve_newton(disc, U: np.ndarray, target: float, settings: LinearizedSetting
         while True:  # the residual must fall
             V = out.U + a * x
             Rn = disc.residual(nodal_vector(disc, V)).numpy()
-            norm = float(np.linalg.norm(Rn * w))
+            norm = residual_norm(Rn, st.turbulence_scale)
             if norm < out.residual:
                 break
             a *= 0.5
             if a < min_relaxation:
-                if not _stop_at_roundoff(disc, out, R, w, say):
+                if not _stop_at_roundoff(disc, out, R, st.turbulence_scale, say):
                     say(f"    step {k + 1}: no decrease from {out.residual:.2e}")
                 return out
         say(f"    step {k + 1}: residual {out.residual:.2e} -> {norm:.2e}, {r.iterations} vectors, "

@@ -1299,6 +1299,8 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   :math:`C_L` = 0.466816, :math:`C_D` = 0.021067, :math:`C_M` = -0.065321 for the
   switched run and 0.466820, 0.021067, -0.065321 for the assembled one.
 
+.. _sec-results-jfnk-step:
+
 * **Finite-difference step of the JFNK products.** ``scripts/jfnk_step_check.py``
   repeated one step at CFL 985 from the last state of the switched run (step 300,
   4 GPUs, at most 100 vectors, tolerance 1e-3):
@@ -2687,6 +2689,13 @@ between 1e-5 and 1e-6 with both controllers tried at 0.499, and the residual the
 trailing-edge corner of the tip hold half of the square of the residual. These two flows were therefore run with ``--rel-tol 2e-5``. At :math:`M = 0.499`
 the forces about this flow and about one at 1.7e-6 agree to 1e-4 at :math:`k = 0` and 0.207, and the speed index to 5e-6; the same check was not made at 1.072.
 
-**Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
+**Benchmark Supercritical Wing** (``cases/bscw``, 2,968,550 nodes) :cite:p:`heeg2015`. A first run of the steady flow on GPUs (user run, 2026-12-27) did not reach the tolerance
+of the case. In the steps seen, 167 to 174, the residual norm stays between 3.4e-6 and 3.6e-6 and the coefficients are constant to six digits: :math:`C_L` = 0.184306,
+:math:`C_D` = 0.0138443, :math:`C_M` = −0.0410781. The CFL number goes up to 1.9e5. Every JFNK solve uses its 100 vectors and ends at a true linear residual between 0.6 and 23, so the
+steps are taken with the assembled Jacobian. They reduce the pseudo-transient residual by a factor of 2 to 10 and leave the steady one unchanged. The JFNK solves of W1 Level 2 failed
+in the same way with :ref:`the same finite-difference step <sec-results-jfnk-step>`, and ``jfnk_norm = "scaled"`` cured it there. The case file now has this setting and a largest CFL number of 1e4; the run with
+both is to be done.
+
+With strip theory in place of the flow solver, the structure and the
 settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
 gave 168.8 lbf/ft² and 4.30 Hz. The test gas was R-12 with :math:`\gamma = 1.136`; the code has :math:`\gamma = 1.4`.

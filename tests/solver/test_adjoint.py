@@ -259,6 +259,11 @@ def test_newton_measures_the_residual_like_the_flow_solver(rans):
     plain = solve_newton(res.discretization, U, np.inf)
     assert plain.residual > 1.1 * r.residual
 
+    # the commands that start from the restart file report the drop of the run
+    from rans_warp.solver.lfd import open_state
+
+    assert open_state(case)[3] == pytest.approx(res.solution.residual / res.solution.initial_residual, rel=1e-6)
+
 
 @pytest.mark.parametrize("flow", ["laminar", "rans"])
 def test_newton_stops_at_roundoff(flow, request):

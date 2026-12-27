@@ -45,7 +45,7 @@ from rans_warp.post.forces import (
 from rans_warp.runtime import initialize
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
 from rans_warp.solver.linearized import LinearizedSettings, LinearizedSolver
-from rans_warp.solver.newton import nodal_vector
+from rans_warp.solver.newton import nodal_vector, residual_norm
 
 __all__ = ["PARAMETERS", "AdjointRun", "AdjointSolution", "adjoint_fields", "flow_partials", "run_adjoint",
            "solve_adjoint", "weak_multipliers"]
@@ -317,7 +317,7 @@ def run_adjoint(case: CaseConfig, state: str | Path | None = None, mesh: Unstruc
     path = Path(state) if state is not None else case.output.restart_file
     X, start, _ = load_restart(path, disc, case.flow.equations)
     U = X.numpy()
-    residual = float(np.linalg.norm(disc.residual(X).numpy()))
+    residual = residual_norm(disc.residual(X).numpy(), case.solver.turbulence_scale)
     drop = residual / start.initial_residual if start.initial_residual > 0 else 0.0
     values = force_coefficients(disc, X, case.reference).as_dict()
     say(f"state {path}: step {start.iteration}, {mesh.n_nodes} nodes, residual {residual:.3e} "
