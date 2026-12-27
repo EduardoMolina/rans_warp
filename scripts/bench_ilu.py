@@ -31,6 +31,7 @@ from rans_warp.linalg.precond import BlockILU0, BlockILUSmoother
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
 from rans_warp.runtime import initialize
 from rans_warp.solver import ptc
+from rans_warp.solver.backend import make_backend
 from rans_warp.solver.driver import build_discretization
 from rans_warp.types import mat66d, vec6d
 
@@ -68,10 +69,12 @@ def main() -> None:
     co = disc.coefficients(X)
     A = disc.pattern.make_matrix(mat66d)
     disc.jacobian(X, co, out=A)
+    bk = make_backend(disc, X)
     Tm = disc.time_matrix(X) if getattr(disc, "variables", "") == "primitive" else None
     mask = getattr(disc, "pseudo_time_mask", None)
-    ptc._add_pseudo_time_matrix(disc, disc.pattern.diagonal_blocks(), disc.nodal_time_scale(co), args.cfl, mask,
-                                Tm, A, n, dev)
+    if Tm is not None and mask is None:
+        mask = bk.ones_mask()
+    ptc._add_pseudo_time_matrix(bk, bk.diagonal_blocks(), disc.nodal_time_scale(co), args.cfl, mask, Tm, A)
     b = wp.array(np.random.default_rng(0).normal(size=(n, 6)), dtype=vec6d, device=dev)
 
     results = {}

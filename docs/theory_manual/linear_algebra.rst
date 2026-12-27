@@ -386,12 +386,38 @@ Only the stored numbers are rounded, by a relative :math:`6\times10^{-8}`:
 
 What can change is the number of Krylov vectors. On ordinary cases it does by one or
 two (:doc:`../verification/index`). Where the factors amplify strongly, it depends on
-round-off in double precision too, and rounding to single precision moves it by more:
-on four matrices of the turbulent flat plate at CFL numbers above :math:`10^4`,
-where double precision takes 79 to 150 vectors, different roundings of the
-same factors take between 68 and 318, fewer than double precision in one
-matrix, about as many in two and more in one. If the linear solves of a case
-reach ``linear_maxiter`` only in single precision, use the default.
+round-off in double precision too, and rounding to single precision moves it by more.
+Vectors of GMRES(80) to a tolerance of :math:`10^{-3}` with ILU(0), for four matrices of
+the turbulent flat plate (first cell :math:`2\times10^{-6}`), with the factors in double
+precision, in single precision, and in single precision with five random roundings:
+
+.. list-table::
+   :header-rows: 1
+
+   * - CFL number
+     - double
+     - single
+     - random roundings
+   * - :math:`6.7\times10^3`
+     - 150
+     - 150
+     - 68, 70, 72, 73, 77
+   * - :math:`9.0\times10^3`
+     - 79
+     - 133
+     - 80, 141, 143, 160, 318
+   * - :math:`1.2\times10^4`
+     - 146
+     - 141
+     - 146, 149, 152, 227, 230
+   * - :math:`1.3\times10^4`
+     - 139
+     - 145
+     - 80, 137, 144, 145, 148
+
+Single precision can thus cost vectors in a single solve of such a case. Over the whole
+flat plate run it did not (:doc:`../verification/index`). If the linear solves of
+a case reach ``linear_maxiter`` only in single precision, use the default.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).

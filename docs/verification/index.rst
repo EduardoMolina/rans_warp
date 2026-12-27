@@ -645,8 +645,8 @@ behind a symmetry plane of length 0.33, hexahedra (12 cells upstream, 48
 along the plate, 48 across with a geometric wall spacing of
 :math:`2\times10^{-6}`, 5978 nodes). The run converges to :math:`10^{-9}`
 relative in 147 PTC steps (25 minutes on the CPU device). The number of steps
-depends on round-off: seven runs that differ in the last digit of a state or in
-the form of the GMRES update took 105 to 147. The skin friction at
+depends on round-off: seven runs that differ in the last digit of a state, the
+form of the GMRES update or the use of JFNK took 105 to 147. The skin friction at
 :math:`x = 0.97` is 0.002669, 1.5 % below the TMR SA value of about 0.00271 on
 its finest grids, with :math:`y^+ = 0.37` at the first node. Between
 :math:`x = 0.3` and 1.9 the skin friction is 6–9 % below the correlation
