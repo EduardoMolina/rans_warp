@@ -289,7 +289,7 @@ class DesignProblem:
                 dt *= 1.5
                 if steps >= _NEWTON_BUDGET and t < 0.5:  # pseudo-time stepping will be cheaper than the rest
                     return None, r.residual, method
-            elif steps >= _NEWTON_BUDGET or dt < 1.0 / 16.0:
+            elif steps >= _NEWTON_BUDGET or dt < 1.0 / 16.0 or np.array_equal(a, d):
                 return None, r.residual, method
             else:
                 dt *= 0.5

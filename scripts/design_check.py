@@ -28,6 +28,7 @@ import numpy as np
 
 from rans_warp.config.case import CaseError, load_case
 from rans_warp.design.problem import DesignProblem
+from rans_warp.design.sqp import EvaluationError
 from rans_warp.io.mesh_io import read_mesh
 from rans_warp.io.restart import RestartError
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
@@ -46,12 +47,21 @@ def main(argv=None) -> int:
     ap.add_argument("--random", type=int, default=2, metavar="N", help="random directions to check (default 2)")
     ap.add_argument("--steps", default="2e-5,1e-5", metavar="H1,H2")
     ap.add_argument("--tol", type=float, default=1e-4, help="largest relative difference at the smallest step (default 1e-4)")
-    ap.add_argument("--flow-tol", type=float, default=1e-10, help="residual of the flows, relative to the first (default 1e-10)")
+    ap.add_argument("--flow-tol", type=float, default=1e-12,
+                    help="residual of the flows, relative to the first; round-off may stop them earlier (default 1e-12)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None)
     args = ap.parse_args(argv)
-    log = lambda s: print(s, flush=True)  # noqa: E731
     initialize()
+    try:
+        return check(args, ap)
+    except EvaluationError as exc:
+        print(f"\nFAILED: {exc}")
+        return 1
+
+
+def check(args, ap) -> int:
+    log = lambda s: print(s, flush=True)  # noqa: E731
     try:
         case = load_case(args.case)
         if case.design is None:

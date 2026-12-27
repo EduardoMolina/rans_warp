@@ -260,6 +260,44 @@ def test_correction_estimates_the_convergence_error(laminar):
         assert a.correction == pytest.approx(after[k] - before[k], rel=5e-3)
 
 
+def test_newton_measures_the_residual_like_the_flow_solver(rans):
+    """A flow that ``solve_ptc`` calls converged needs no Newton step at the same tolerance."""
+    from rans_warp.solver.newton import solve_newton
+
+    _, case, res = rans
+    U, st = res.solution.U.numpy(), LinearizedSettings(turbulence_scale=case.solver.turbulence_scale)
+    r = solve_newton(res.discretization, U, 1.001 * res.solution.residual, st)
+    assert r.converged and r.steps == 0
+    assert r.residual == pytest.approx(res.solution.residual, rel=1e-6)
+    plain = solve_newton(res.discretization, U, np.inf)
+    assert plain.residual > 1.1 * r.residual
+
+    # the commands that start from the restart file report the drop of the run
+    from rans_warp.solver.lfd import open_state
+
+    assert open_state(case)[3] == pytest.approx(res.solution.residual / res.solution.initial_residual, rel=1e-6)
+
+
+@pytest.mark.parametrize("flow", ["laminar", "rans"])
+def test_newton_stops_at_roundoff(flow, request):
+    """A target that cannot be reached: the steps end where the last digits of the state decide, and the state counts as converged."""
+    from rans_warp.solver.newton import solve_newton
+
+    _, case, res = request.getfixturevalue(flow)
+    disc, U = res.discretization, res.solution.U.numpy()
+    st = LinearizedSettings(linear_tol=1e-4, turbulence_scale=case.solver.turbulence_scale)
+    text = []
+    r = solve_newton(disc, U * (1.0 + 1e-7 * np.random.default_rng(1).normal(size=U.shape)), 0.0, st, log=text.append)
+    assert r.converged and r.roundoff and 2 <= r.steps <= 6
+    assert "round-off reached" in text[-1]
+    # stopped too early, these states would differ by more
+    again = solve_newton(disc, U, 0.0, st)
+    np.testing.assert_allclose(r.U[:, :5], again.U[:, :5], rtol=1e-9, atol=1e-9)
+    # a residual far above round-off is not accepted
+    short = solve_newton(disc, U * (1.0 + 1e-4), 0.0, st, max_steps=1)
+    assert not short.converged and not short.roundoff
+
+
 def test_wall_values_of_the_fields(rans):
     """Momentum added next to the wall ends up in the wall force: the plotted adjoint is continuous there (first node at y+ = 1)."""
     _, case, res = rans

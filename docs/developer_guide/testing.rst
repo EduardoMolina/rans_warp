@@ -174,8 +174,8 @@ remainder, which must fall with the square of the step:
 
 .. code-block:: bash
 
-   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
-   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=1e-5,5e-6
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.002,0.001 mach=1e-4,5e-5
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=4e-6,2e-6
 
 ``scripts/design_check.py`` is the exit gate of M14. It compares the total gradients of a ``[design]`` section, at a shape away
 from the undeformed one, with central differences of converged flows, for single variables and random directions:
@@ -185,6 +185,13 @@ from the undeformed one, with central differences of converged flows, for single
    python scripts/design_check.py cases/naca0012/case.toml --variables alpha,shape_4_0_1 --random 1
    python scripts/design_check.py CASE --design results/case_design.json --random 2
 
+Both scripts converge the flows to round-off: their tolerance (``--drop``, ``--flow-tol``) is 1e-12 of the first residual, and
+:func:`~rans_warp.solver.newton.solve_newton` accepts a residual above it if the last step did not halve it and a change of the state in its last
+digit changes it by a similar amount. A looser tolerance spoils the comparison. The flows on both sides of the design then stop after the same
+inexact Newton step, and their error is proportional to the step of the difference, so that smaller steps do not remove it. On RAE 2822 a
+tolerance of 1e-9 left up to 1.4 % in the drag derivative of the variables whose flows stopped after one Newton step. Converged to round-off, two random
+directions in all variables agree to 7e-6.
+
 ``tests/design/test_sqp.py`` compares both optimizers on a standard problem if ``cyipopt`` is installed.
 
 ``scripts/lfd_check.py`` is the exit gate of M15. It compares pitch at zero frequency with the derivative in the angle of attack, and amplitude and
@@ -192,7 +199,13 @@ phase of the loads with a BDF2 integration of the same small motion (:ref:`sec-b
 
 .. code-block:: bash
 
-   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --periods 3 --steps 24
+   python scripts/lfd_check.py cases/naca0012/case.toml --frequencies 0.1 --periods 9 --steps 12      # from the steady flow
+   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --steps 12 --from-lfd 12   # from the predicted states
+
+The last line says ``passed``, or ``FAILED`` with every reason. Time steps that stall on the :ref:`jump of SA without ft2 <sec-sa-slope-jump>` are accepted
+below ``--stall-tol`` (1e-3) and reported.
+
+From the steady flow the initial transient has to die out first: at a reduced frequency of 0.1, three periods are not enough (:ref:`sec-results-lfd`).
 
 ``scripts/agard_445_6.py`` is the exit gate of M16: grid, steady flow, generalized forces and flutter point of the AGARD wing 445.6 at the
 Mach numbers of the experiment (:ref:`sec-results-aeroelastic`). Finished parts are used again.

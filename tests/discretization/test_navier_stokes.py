@@ -164,7 +164,8 @@ def test_rest_jacobian_matches_warp_fem_stokes(kind, device):
     eu = EulerDiscretization(m, rest, bcs, GALERKIN, device=device)
     U = wp.array(np.tile(primitive_to_conservative(rho, [0.0, 0.0, 0.0], p), (m.n_nodes, 1)), dtype=vec6d,
                  device=device)
-    Jv = _dense_jacobian(ns.jacobian(U), m.n_nodes) - _dense_jacobian(eu.jacobian(U), m.n_nodes)
+    Je = _dense_jacobian(eu.jacobian(U), m.n_nodes)
+    Jv = _dense_jacobian(ns.jacobian(U), m.n_nodes) - Je
     n = m.n_nodes
     mom = (6 * np.arange(n)[:, None] + 1 + np.arange(3)).ravel()
     ours = Jv[np.ix_(mom, mom)]
@@ -182,8 +183,8 @@ def test_rest_jacobian_matches_warp_fem_stokes(kind, device):
                          shape=(3 * A.nrow, 3 * A.ncol)).toarray()
     assert ref.shape == ours.shape
     np.testing.assert_allclose(ours, ref, rtol=0.0, atol=1e-12 * np.abs(ref).max())
-    # no viscous mass flux
-    assert np.abs(Jv[0::6]).max() == 0.0
+    # no viscous mass flux (a GPU adds the cells in any order: round-off of the inviscid entries is left)
+    assert np.abs(Jv[0::6]).max() <= (0.0 if device.is_cpu else 1e-14 * np.abs(Je[0::6]).max())
 
 
 def test_constant_viscous_flux_is_consistent(cpu_device):
@@ -198,8 +199,9 @@ def test_constant_viscous_flux_is_consistent(cpu_device):
     vel = np.stack([0.2 + 0.3 * x[:, 1] - 0.1 * x[:, 2], 0.1 * x[:, 0], 0.05 + 0.2 * x[:, 0] + 0.1 * x[:, 1]], 1)
     U0 = primitive_to_conservative(np.full(len(x), 1.1), vel, 1.0 / GAMMA)
     U = wp.array(U0, dtype=vec6d, device=cpu_device)
-    Rv = ns.residual(U).numpy() - eu.residual(U).numpy()
-    assert np.abs(Rv[:, 0]).max() == 0.0
+    Re = eu.residual(U).numpy()
+    Rv = ns.residual(U).numpy() - Re
+    assert np.abs(Rv[:, 0]).max() <= (0.0 if cpu_device.is_cpu else 1e-14 * np.abs(Re[:, 0]).max())
     assert np.abs(Rv[:, 1:4]).max() < 1e-14
     # without the boundary term the boundary nodes would see the stress
     no_bt = NavierStokesDiscretization(m, FS, gas, {mk.name: "slip_wall" for mk in m.markers}, GALERKIN,

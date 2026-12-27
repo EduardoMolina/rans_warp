@@ -1320,6 +1320,8 @@ Partitioned PTC (``tests/solver/test_ptc_distributed.py``):
   :math:`C_L` = 0.466816, :math:`C_D` = 0.021067, :math:`C_M` = -0.065321 for the
   switched run and 0.466820, 0.021067, -0.065321 for the assembled one.
 
+.. _sec-results-jfnk-step:
+
 * **Finite-difference step of the JFNK products.** ``scripts/jfnk_step_check.py``
   repeated one step at CFL 985 from the last state of the switched run (step 300,
   4 GPUs, at most 100 vectors, tolerance 1e-3):
@@ -1610,6 +1612,48 @@ relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver
 
   Up to three such runs shared the machine, so the times are indicative.
 
+  The same on L40S GPUs (user run, 2026-12-26; four on one node). The steady flow was converged there too, in 61 steps and 690 s, to the same
+  :math:`C_L` 0.271668 and :math:`C_D` 0.0182939. Every solve takes the same number of vectors as on the CPU, and the slopes agree with
+  each other to 1e-8:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - GPUs
+       - Vectors, :math:`J` / :math:`J^T`
+       - Time [s], :math:`J` / :math:`J^T`
+       - Time per vector [ms]
+       - Difference of the slopes
+     * - ILU(0)
+       - 1
+       - 674 / 744
+       - 22.1 / 25.0
+       - 33 / 34
+       - 3.0e-9
+     * - ILU(1)
+       - 1
+       - 366 / 398
+       - 38.8 / 42.1
+       - 106 / 106
+       - 3.2e-9
+     * - ILU(2)
+       - 1
+       - 263 / 294
+       - 78.4 / 86.8
+       - 298 / 295
+       - 6.1e-9
+     * - ILU(1), overlap 1
+       - 4
+       - 821 / 895
+       - 88.0 / 97.8
+       - 107 / 109
+       - 3.2e-9
+
+  The order of the preconditioners is the reverse of that on the CPU: ILU(0) needs the most vectors but is the fastest, because the factors with fill have 2.4 and 4.6
+  times as many levels (:ref:`sec-iluk`), which a GPU works off one after the other. ILU(1) remains the default, because ILU(0) fails on the flat plate above.
+  Four GPUs take more than twice as long as one on this small grid: the time per vector does not fall, and the Schwarz preconditioner needs 2.2 times the vectors.
+
   All solves give a pressure lift slope of 0.0925181 per degree. Converged runs at
   :math:`\alpha \pm 0.002` degrees give the same number to 4.5e-7 (central difference, fixed force
   directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure
@@ -1845,7 +1889,80 @@ step is halved.
   to 1e-3 (:ref:`sec-results-linearized`): the range in which the coefficients are smooth is small on this
   transonic case.
 
-DPW-8 W1 and GPUs are still to be measured.
+  On an L40S GPU (user run, 2026-12-26) the gradients equal those of the CPU in all nine printed digits, and the adjoint of lift takes the same
+  402 vectors, in 43 s. With the Mach steps of the table the converged runs give the same differences as on the CPU, at most 5.7e-6 at the smaller step, and the check passes. With
+  steps of 4e-4 and 2e-4 the remainders still fall by 4, but the central differences are off by 1.1e-5 to 2.1e-5, just above the limit of 1e-5 of the script.
+
+* **RAE 2822 airfoil, turbulent** (27,874 nodes, ``cases/rae2822``, undeformed), all flows converged to round-off. Steps of 1e-3 and 3e-4 degrees
+  and of 5e-6 and 2e-6 in the Mach number:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Adjoint
+       - Relative difference, larger / smaller step
+     * - :math:`C_L` / :math:`\alpha` (degrees)
+       - 0.191658259
+       - 1.5e-06 / 1.3e-07
+     * - :math:`C_D` / :math:`\alpha` (degrees)
+       - 0.00691231875
+       - 2.9e-06 / 2.6e-07
+     * - :math:`C_M` / :math:`\alpha` (degrees)
+       - −0.00258291545
+       - 3.1e-05 / 2.8e-06
+     * - :math:`C_L` / :math:`M_\infty`
+       - 1.27586821
+       - 2.1e-05 / 3.3e-06
+     * - :math:`C_D` / :math:`M_\infty`
+       - 0.348499282
+       - 3.1e-06 / 5.0e-07
+     * - :math:`C_M` / :math:`M_\infty`
+       - −0.692033026
+       - 8.2e-06 / 1.3e-06
+
+  Larger Mach steps do not work on this airfoil: the differences are 5e-5 to 3.3e-3 with steps between 1e-4 and 2e-5 and do not fall steadily, because
+  switches change branch within the step (see the limits in :doc:`/theory_manual/adjoint`). From 1e-5 downwards they fall with the square of the step.
+
+* **DPW-8 W1, Level 1, turbulent** (150,292 nodes, ``cases/DPW8-W1``, user run, 2026-12-26). The check **did not pass** and has to be
+  repeated:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Steps
+       - Adjoint
+       - Relative difference, larger / smaller step
+     * - :math:`C_L` / :math:`\alpha` (degrees)
+       - 0.002, 0.001
+       - 0.128368496
+       - 7.2e-05 / 1.5e-05
+     * - :math:`C_D` / :math:`\alpha` (degrees)
+       - 0.002, 0.001
+       - 0.00730118471
+       - 5.6e-05 / 1.4e-05
+     * - :math:`C_M` / :math:`\alpha` (degrees)
+       - 0.002, 0.001
+       - 0.00190500977
+       - 1.5e-03 / 2.7e-04
+     * - :math:`C_L` / :math:`M_\infty`
+       - 1e-4, 5e-5
+       - 0.982429887
+       - 5.0e-03 / 1.6e-03
+     * - :math:`C_D` / :math:`M_\infty`
+       - 1e-4, 5e-5
+       - 0.106497722
+       - 1.6e-03 / 5.5e-04
+     * - :math:`C_M` / :math:`M_\infty`
+       - 1e-4, 5e-5
+       - −0.19346173
+       - 9.5e-03 / 3.1e-03
+
+  The differences fall with the step, by 3 to 5.5 when it is halved, so most of them is the error of the finite differences, and the steps are too large for
+  the limit of 1e-5. The script also reported the flows as not converged. Their residuals had stopped falling at 5e-9. This fits two faults that RAE 2822 showed at
+  the same time and that are corrected since: the script measured the turbulence equation without ``turbulence_scale``, a factor of 1000 more strictly than the
+  flow solver, and it did not recognize round-off.
 
 .. _sec-results-shape:
 
@@ -1915,6 +2032,9 @@ Results: mesh derivatives, shape gradients and mesh motion (M13)
   All twist and bump gradients of the three coefficients take one sweep each, 30 s in total. A first run with bumps of
   :math:`\pm 10^{-5}` chords had one shape whose residual stalled at 4e-6 of the initial one, on the
   :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>`; the smaller steps of the table do not meet it.
+
+  On an L40S GPU (user run, 2026-12-26) the six gradients equal those of the CPU in all printed digits. With the steps of the table the check passes, and the converged runs differ
+  from the gradients as on the CPU, by at most 6.1e-7 at the smaller step. A bump of -1e-5 chords stalled as it had on the CPU.
 * **Mesh motion on the ONERA M6 grid** (first cells 8e-6 high): no inverted cells in any case, and the distance of the
   first nodes from the wall changes by
 
@@ -2072,12 +2192,82 @@ random direction in all 52 variables, flows converged to 1e-10:
      - 1.7e-08 / 4.5e-09
      - 4.02
 
-A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core. The optimization of
-``cases/onera_m6/turb_hexa.toml`` is left for a GPU.
+A flow of a design takes 4 to 6 Newton steps of about 160 Krylov vectors, two to three minutes per step on one CPU core.
+
+The optimization of ``cases/onera_m6/turb_hexa.toml`` (drag at constant lift, volume not smaller, thickness at least 95 % at twelve points) was run on an L40S GPU (user run,
+2026-12-26). It converged after 17 flow and 34 adjoint solutions in 48 minutes:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - :math:`C_D`
+     - :math:`C_L`
+     - :math:`C_M`
+     - :math:`\alpha`
+     - Volume
+     - Thickness ratios
+   * - start
+     - 0.0182939
+     - 0.271668
+     - −0.0905684
+     - 3.060°
+     - 1
+     - 1
+   * - design
+     - 0.0149015
+     - 0.271666
+     - −0.117284
+     - 2.487°
+     - 1
+     - 0.962 to 1.033
+
+Drag falls by 34 counts (18.5 %). The volume stays at its limit, no thickness limit is active: the wing gets thinner inboard, most at mid-chord, and thicker near the tip. The pitching
+moment, which nothing constrains here, becomes 30 % more negative, so part of the gain would be lost in trim.
+
+The gradients at this design agree with converged flows along two random directions in all 52 variables:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Direction
+     - Adjoint
+     - Converged flows, :math:`h = 5\times10^{-6}`
+     - Relative difference, :math:`2h` / :math:`h`
+     - Ratio of the remainders
+   * - :math:`C_D`
+     - 1
+     - 0.00618862657
+     - 0.00618862658
+     - 1.9e-09 / 1.1e-09
+     - 3.99
+   * - :math:`C_L`
+     - 1
+     - 0.123182488
+     - 0.123182488
+     - 4.5e-09 / 1.4e-09
+     - 4.40
+   * - :math:`C_D`
+     - 2
+     - 0.0100163836
+     - 0.0100163837
+     - 8.6e-09 / 9.3e-09
+     - 4.00
+   * - :math:`C_L`
+     - 2
+     - 0.204314987
+     - 0.204314988
+     - 2.7e-09 / 6.6e-09
+     - 3.83
+
+The optimizer stopped because its quadratic model promised less than 1e-4 of the first drag (0.02 counts) for the next step. The two steps before had gained 0.12 and 0.19 counts, and the
+optimality measure was 1.5e-2, so a small further reduction is possible. Such a stop can be checked with ``--start``, which continues from the design with a new model. For the
+NACA 0012 above, which stopped in the same way at an optimality of 0.14, three trial designs were then rejected and the fourth gained 0.02 counts.
 
 **RAE 2822, turbulent**, :math:`M = 0.729`, :math:`\alpha = 2.31^\circ`, :math:`Re = 6.5\times10^6` (``cases/rae2822``; 16 control points and the angle of attack;
-lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). The optimization was stopped
-by its time limit *before it had converged*; the best design:
+lift constant, pitching moment not more negative, volume not smaller, thickness at five stations at least 90 %). On one CPU core the optimization was stopped
+by its time limit before it had converged. On an L40S GPU (user run, 2026-12-26) it converged after 24 flow and 60 adjoint solutions in 18 minutes:
 
 .. list-table::
    :header-rows: 1
@@ -2098,7 +2288,7 @@ by its time limit *before it had converged*; the best design:
      - −0.09933
      - 2.310°
      - 1
-   * - best design
+   * - CPU, not converged
      - 0.010273
      - 0.004525
      - 0.005748
@@ -2106,6 +2296,20 @@ by its time limit *before it had converged*; the best design:
      - −0.09934
      - 2.262°
      - 0.985
+   * - GPU, converged
+     - 0.010193
+     -
+     -
+     - 0.756203
+     - −0.09748
+     - 2.268°
+     - 0.988
+
+Drag falls by 33.8 counts (24.9 %). The volume stays at its limit, the limits of the moment and of the thickness are not active. The last four steps gained 0.09, 0.07, 0.04 and 0.02 counts,
+and the optimality measure fell to 2.8e-2. A flow took 13 to 16 s in these steps, the three adjoints 13 s.
+
+The figure and the rest of this paragraph are about the CPU design, which is 0.8 counts from the converged one.
+
 .. image:: figures/rae2822_design_light.png
    :class: only-light
    :alt: Pressure coefficient and section of the RAE 2822 before and after the optimization; the shock at 53 % of the
@@ -2117,10 +2321,53 @@ by its time limit *before it had converged*; the best design:
          upper side gives way to a gradual recompression.
 
 Drag falls by 24 %, all of it pressure drag: the shock on the upper side gives way to a gradual recompression. A second run from the undeformed flow to
-this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.28, so a further reduction is
-likely. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
-falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core. The gradients of this case were not
-compared with converged flows separately.
+this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.14. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
+falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core.
+
+The gradients at the CPU design agree with converged flows (``scripts/design_check.py``, two random directions in all 17 scaled variables, steps of 1e-5 and 5e-6,
+flows converged to round-off):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Direction
+     - Adjoint
+     - Converged flows, smaller step
+     - Relative difference, larger / smaller step
+   * - :math:`C_D`
+     - 1
+     - −0.000937967193
+     - −0.000937966715
+     - 5.8e-07 / 5.1e-07
+   * - :math:`C_L`
+     - 1
+     - −0.0940917962
+     - −0.0940918193
+     - 3.3e-08 / 2.4e-07
+   * - :math:`C_M`
+     - 1
+     - 0.0268020999
+     - 0.0268021002
+     - 7.0e-08 / 1.3e-08
+   * - :math:`C_D`
+     - 2
+     - −9.60221166e-05
+     - −9.6022312e-05
+     - 5.0e-06 / 2.0e-06
+   * - :math:`C_L`
+     - 2
+     - −0.00340892954
+     - −0.00340890531
+     - 2.7e-06 / 7.1e-06
+   * - :math:`C_M`
+     - 2
+     - −0.0214436871
+     - −0.0214436898
+     - 3.1e-09 / 1.3e-07
+
+These differences are round-off of the coefficients. With flows converged to only 1e-9 of the first residual the check failed: the drag derivative in the second direction was
+off by 0.65 % at every step size, although the adjoint was the same.
 
 .. _sec-results-lfd:
 
@@ -2264,6 +2511,22 @@ take hours on a CPU:
 The complex solves at :math:`i\omega` take 394 (pitch) and 352 (plunge) Krylov vectors, 7.5 and 9 minutes on one CPU core; the real one at zero
 frequency 448 vectors and 7 minutes.
 
+On an L40S GPU (user run, 2026-12-26) pitch gives the same numbers in all printed digits, here and at zero frequency, with the same Krylov vectors: 93 s at :math:`i\omega`, 49 s at zero
+frequency. The check was run there over six BDF2 steps, half a period, and the largest differences are those of the table. A time step took 31 s (three iterations on average, one
+factorization for all steps), so nine periods from the steady flow should take one to one and a half hours; they are still to be run.
+
+A run over the whole period stopped at step 12, whose residual stalled at 3.3e-10, 2.5e-5 of its first value. The loads of all twelve steps still follow LFD to 1.5e-4 of their
+amplitude, as far as the eight printed digits tell. The case has no :math:`f_{t2}` term, and the :ref:`jump of the SA model without ft2 <sec-sa-slope-jump>` is the cause:
+
+* At an amplitude of 1e-5 radians :math:`\tilde\nu` passes zero at the centers of two cells. In one of them, 4 cm behind the trailing edge at 70 % of the span, it does so at a phase of 358 degrees, and the residual
+  jumps by 3.27e-10 there. Step 12 ends at 360 degrees. On the CPU it stalls at the same height, with the whole residual at the eight nodes of that cell.
+* The other cell jumps by 3.2e-9, 2.5e-4 of the first residual of a step.
+* Below an amplitude of 2.7e-6 no cell changes sign.
+
+With an amplitude of 1e-6 all twelve steps converge in two or three iterations (CPU; two runs of six steps, each from the predicted states), and the loads differ from LFD by at most
+8.5e-6 of their amplitude, about ten times less than with 1e-5: what is left is the nonlinearity of the flow. ``scripts/lfd_check.py`` now also accepts stalled
+time steps and reports them (:ref:`sec-bdf2-reference`).
+
 **Comparison with thin-airfoil theory.** Lift of NACA profiles in inviscid flow at :math:`M = 0.2`, divided by the steady slope, against the incompressible solution of
 :cite:t:`theodorsen1935` for a flat plate (pitch about the quarter chord):
 
@@ -2310,6 +2573,36 @@ the difference of the 12 % profile. Compressibility, which the theory leaves out
      - 241
      - 159
      - 135
+
+**Memory.** The matrices and the stored Krylov vectors take most of it: three matrices, the factors, and four nodal arrays per vector. The first three columns are for pitch
+of the turbulent ONERA M6 at :math:`k = 0.05` to 1e-5, on four partitions (CPU). The last one is computed for the grid of the Benchmark Supercritical Wing (2,968,550 nodes, 57.7 million blocks,
+16.8 GB per matrix; ILU(1) has 2.23 times the entries of the matrix, from a sample of 4,000 rows), without the discretization and the overlap of the partitions, which add an estimated 10 %:
+
+.. list-table::
+   :header-rows: 1
+
+   * - ILU fill
+     - Vectors kept (``linear_restart``)
+     - Krylov vectors
+     - Matrices and vectors on the Benchmark Supercritical Wing
+   * - 1
+     - 200
+     - 522
+     - 202 GB
+   * - 1
+     - 80
+     - 608
+     - 134 GB
+   * - 1
+     - 60
+     - 680
+     - 122 GB
+   * - 0
+     - 80
+     - 1072
+     - 113 GB
+
+The derivatives of lift, drag and moment agree between the four runs to 2e-5 of their magnitude.
 
 .. _sec-results-aeroelastic:
 
@@ -2447,6 +2740,13 @@ between 1e-5 and 1e-6 with both controllers tried at 0.499, and the residual the
 trailing-edge corner of the tip hold half of the square of the residual. These two flows were therefore run with ``--rel-tol 2e-5``. At :math:`M = 0.499`
 the forces about this flow and about one at 1.7e-6 agree to 1e-4 at :math:`k = 0` and 0.207, and the speed index to 5e-6; the same check was not made at 1.072.
 
-**Benchmark Supercritical Wing** (``cases/bscw``) :cite:p:`heeg2015`. The flow has not been run. With strip theory in place of the flow solver, the structure and the
+**Benchmark Supercritical Wing** (``cases/bscw``, 2,968,550 nodes) :cite:p:`heeg2015`. A first run of the steady flow on GPUs (user run, 2026-12-27) did not reach the tolerance
+of the case. In the steps seen, 167 to 174, the residual norm stays between 3.4e-6 and 3.6e-6, 1.8e-6 of the first one (1.9707), and the coefficients are constant to six digits: :math:`C_L` = 0.184306,
+:math:`C_D` = 0.0138443, :math:`C_M` = −0.0410781. The CFL number goes up to 1.9e5. Every JFNK solve uses its 100 vectors and ends at a true linear residual between 0.6 and 23, so the
+steps are taken with the assembled Jacobian. They reduce the pseudo-transient residual by a factor of 2 to 10 and leave the steady one unchanged. The JFNK solves of W1 Level 2 failed
+in the same way with :ref:`the same finite-difference step <sec-results-jfnk-step>`, and ``jfnk_norm = "scaled"`` cured it there. The case file now has this setting and a largest CFL number of 1e4; the run with
+both is to be done.
+
+With strip theory in place of the flow solver, the structure and the
 settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
 gave 168.8 lbf/ft² and 4.30 Hz. The test gas was R-12 with :math:`\gamma = 1.136`; the code has :math:`\gamma = 1.4`.

@@ -448,8 +448,8 @@ term, and the tolerance is much tighter than in a Newton step.
   :math:`D = \operatorname{diag}(1,1,1,1,1,C)`, as in the steady solver, and on its transpose
   :math:`D J^T D^{-1}`. The tolerance applies to the scaled residual.
 * **Preconditioner.** ILU(k), by default with :math:`k = 1`. ILU(0) does not converge on the
-  turbulent flat plate and takes almost twice the vectors on the ONERA M6 wing
-  (:ref:`sec-results-linearized`).
+  turbulent flat plate and takes almost twice the vectors on the ONERA M6 wing, where it is nevertheless the
+  fastest on a GPU (:ref:`sec-results-linearized`).
 
 For matching right-hand sides :math:`c \cdot x = b \cdot y`: a sensitivity computed both ways
 shows the error of the linear solves, because the two systems share no Krylov

@@ -91,31 +91,32 @@ repository root; this page tracks status.
        (:mod:`rans_warp.discretization.linearization`) and solves with
        :math:`J` and :math:`J^T` (:mod:`rans_warp.solver.linearized`) and
        force derivatives (:func:`rans_warp.post.forces.force_derivatives`)
-       done, checked on ONERA M6; W1 to do
+       done, checked on ONERA M6, the solves on GPUs too; W1 to do
    * - M12
      - Steady adjoint
      - Euler and RANS-SA adjoint for lift, drag and moment
      - Done on the CPU: ``rans-warp adjoint`` (:mod:`rans_warp.solver.adjoint`),
        gradients in :math:`\alpha`, :math:`\beta`, Mach and Reynolds number;
-       gate passed on ONERA M6 (:ref:`sec-results-adjoint`). GPU runs and W1 to do
+       gate passed on ONERA M6 (:ref:`sec-results-adjoint`), on a GPU too. W1 to do
    * - M13
      - Mesh derivatives and motion
      - Residual derivatives with respect to the node positions, mesh motion
        and its transpose (shared by M14 and M15)
      - Done on the CPU: exact transposed product, forward product by differences, shape gradients
        (``rans-warp adjoint --shape``) and mesh motion (:doc:`../theory_manual/mesh_derivatives`);
-       gate passed on ONERA M6 (:ref:`sec-results-shape`). GPU runs and W1 to do
+       gate passed on ONERA M6 (:ref:`sec-results-shape`), on a GPU too. W1 to do
    * - M14
      - Shape design
      - FFD, geometric constraints, optimizer; airfoils, then ONERA M6
      - Done on the CPU: ``rans-warp design`` (:doc:`../theory_manual/design`), own SQP optimizer or IPOPT;
        gradients checked on NACA 0012 and ONERA M6, lift-constrained drag minimization of airfoils
-       (:ref:`sec-results-design`). Optimization of ONERA M6 on a GPU to do
+       (:ref:`sec-results-design`) and, on a GPU, of ONERA M6
    * - M15
      - Linearized frequency domain
      - Consistent SUPG mass matrix, ALE terms, complex GMRES
      - Done on the CPU: ``rans-warp lfd`` (:doc:`../theory_manual/lfd`), pitch and plunge or any mode shape;
-       gate against BDF2 passed on small cases, a transonic NACA 0012 and ONERA M6 (:ref:`sec-results-lfd`). GPU runs to do
+       gate against BDF2 passed on small cases, a transonic NACA 0012 and ONERA M6 (:ref:`sec-results-lfd`), the last on a GPU too.
+       BDF2 over full periods on ONERA M6 to do
    * - M16
      - Aeroelasticity
      - Modal mapping, generalized aerodynamic forces, p-k flutter

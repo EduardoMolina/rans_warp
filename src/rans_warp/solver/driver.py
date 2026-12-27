@@ -26,7 +26,7 @@ from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.variables import to_conservative
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
-from rans_warp.runtime import enable_peer_access, initialize, select_devices
+from rans_warp.runtime import enable_peer_access, initialize, select_devices, warn_shared_gpus
 from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
 from rans_warp.types import vec6d
 
@@ -250,6 +250,8 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, w
     """
     par = case.parallel
     devices = select_devices(par.devices)
+    if not isinstance(par.devices, (list, tuple)):  # devices named one by one are shared on purpose
+        warn_shared_gpus(par.partitions, devices)
     enable_peer_access(devices)
     pmesh = partition_mesh(mesh, par.partitions, overlap=partition_overlap(case), method=par.method)
     wd = wall_distance

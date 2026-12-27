@@ -5,7 +5,9 @@
 # Reynolds number, the velocity and the density are those of the test. The flutter solution is about the undeformed wing.
 # Grid: python scripts/download_bscw.py (coarse mixed-element grid of the workshop, inches; 3.0 million nodes: for GPUs)
 # Run:  rans-warp --device cuda:0 run cases/bscw/case.toml, then the same with gaf and flutter instead of run.
-# Status (2026-12-24): files checked on a CPU (grid, boundaries, structure); the flow has not been run. With strip theory instead of
+# Status (2026-12-27, user, GPUs): without jfnk_norm = "scaled" and cfl_max the residual stayed at 3.4e-6 to 3.6e-6 (1.8e-6 of the first; steps
+# 167 to 174, CFL up to 1.9e5) with CL 0.184306, CD 0.0138443 and CM -0.0410781 constant: every JFNK solve ended at a linear residual of 0.6 to 23. The same
+# happened on W1 Level 2 and was cured there by jfnk_norm. Not yet run here with both settings. With strip theory instead of
 # the flow solver, this structure and [flutter] give 154 lbf/ft2 (incompressible) and 206 (aspect ratio 4, Prandtl-Glauert), both 4.17 Hz.
 
 [mesh]
@@ -61,6 +63,7 @@ viscous_strong_residual = false
 controller = "ahrabi"
 cfl_initial = 1.0
 cfl_beta = 1.5
+cfl_max = 1e4                          # above 2.5e4 the linear solves end at 0.1 to 0.8 after 100 vectors
 omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
@@ -70,12 +73,16 @@ preconditioner = "ilu0"
 cfl_cap = 1000.0
 jfnk_below = 1e-3
 jfnk_epsilon = 1.5e-6
+jfnk_norm = "scaled"                   # needed with this step on fine grids, see cases/DPW8-W1/case.toml
 max_iterations = 300
 rel_tol = 1e-8
 turbulence_scale = 1000.0
 
-[lfd]
+[lfd]                                  # memory on this grid, all GPUs together, estimated: about 150 GB; 225 GB with the default restart of 200
 linear_tol = 1e-5
+linear_restart = 80                    # ONERA M6 on four partitions: 608 vectors instead of 522, same forces
+linear_maxiter = 5000
+# ilu_fill = 0                         # if the memory is still too small: 21 GB less, and 1.8 times the vectors on ONERA M6
 
 [aeroelastic]
 structure = "structure.json"

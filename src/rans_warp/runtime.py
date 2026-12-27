@@ -19,6 +19,7 @@ Design notes
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -32,6 +33,7 @@ __all__ = [
     "initialize",
     "runtime_info",
     "select_devices",
+    "warn_shared_gpus",
 ]
 
 
@@ -280,6 +282,28 @@ def assign_partitions_to_devices(
     if len(devices) == 0:
         raise ValueError("At least one device is required.")
     return [devices[p % len(devices)] for p in range(n_partitions)]
+
+
+def warn_shared_gpus(n_partitions: int, devices: Sequence[wp.context.Device]) -> None:
+    """Warn if several mesh partitions have to share a GPU.
+
+    The results are the same, but the memory of all partitions has to fit on fewer GPUs
+    than meant, and times say nothing about the scaling. The usual cause is a session or
+    batch job that sees only some of the GPUs of the node. No warning on the CPU, where
+    sharing is how the partitioned solver is tested.
+
+    Parameters
+    ----------
+    n_partitions : int
+        Number of mesh partitions.
+    devices : sequence of warp.context.Device
+        Devices returned by :func:`select_devices`.
+    """
+    n = len(devices)
+    if n_partitions > n and all(d.is_cuda for d in devices):
+        warnings.warn(f"{n_partitions} partitions share {n} GPU{'s' if n > 1 else ''}, the only one{'s' if n > 1 else ''} in use: "
+                      f"all their memory has to fit there. If the node has more GPUs, check CUDA_VISIBLE_DEVICES, the GPUs "
+                      f"requested from the batch system and [parallel] devices", RuntimeWarning, stacklevel=3)
 
 
 def enable_peer_access(devices: Sequence[wp.context.Device]) -> list[list[bool]]:
