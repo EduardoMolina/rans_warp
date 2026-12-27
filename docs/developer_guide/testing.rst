@@ -150,6 +150,18 @@ rejected (``--failures``: against the CFL number). Use it to compare solver sett
 
    python scripts/compare_histories.py results/gpu_scaling/*/p4
 
+``scripts/memory_check.py`` measures the peak memory of a case on every GPU with two nonlinear steps, one with the
+assembled Jacobian and one with matrix-free products, instead of a full run:
+
+.. code-block:: bash
+
+   python scripts/memory_check.py cases/HLPW6-TC1/case.toml                            # the partitions of the case
+   python scripts/memory_check.py cases/HLPW6-TC1/case.toml --ilu-precision single
+   PYTHONPATH=../other_version/src python scripts/memory_check.py cases/HLPW6-TC1/case.toml   # another version of the code
+
+It prints the largest use of Warp's memory pool and, for the whole card, what is in use at the end. On the CPU the turbulent ONERA M6 case
+(46,417 nodes, ``ilub``, 100 stored vectors) peaks at 1.325 GB, and at 1.146 GB with ``ilu_precision = "single"``.
+
 ``scripts/jfnk_step_check.py`` repeats one step from a restart file with several
 finite-difference steps of the JFNK products (``jfnk_epsilon``) and tabulates the true
 linear residuals. Use it when JFNK linear solves fail:
