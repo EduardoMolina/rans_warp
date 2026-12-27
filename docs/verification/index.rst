@@ -2553,6 +2553,32 @@ the difference of the 12 % profile. Compressibility, which the theory leaves out
      - 159
      - 135
 
+**Memory.** The matrices and the stored Krylov vectors take most of it: three matrices, the factors, and four nodal arrays per vector. The first three columns are for pitch
+of the turbulent ONERA M6 at :math:`k = 0.05` to 1e-5, on four partitions (CPU). The last one is computed for the grid of the Benchmark Supercritical Wing (2,968,550 nodes, 57.7 million blocks,
+16.8 GB per matrix; ILU(1) has 2.23 times the entries of the matrix, from a sample of 4,000 rows), without the discretization and the overlap of the partitions, which add an estimated 10 %:
+
+.. list-table::
+   :header-rows: 1
+
+   * - ILU fill
+     - Vectors kept (``linear_restart``)
+     - Krylov vectors
+     - Matrices and vectors on the Benchmark Supercritical Wing
+   * - 1
+     - 200
+     - 522
+     - 202 GB
+   * - 1
+     - 80
+     - 608
+     - 134 GB
+   * - 0
+     - 80
+     - 1072
+     - 113 GB
+
+The derivatives of lift, drag and moment agree between the three runs to 2e-5 of their magnitude.
+
 .. _sec-results-aeroelastic:
 
 Results: aeroelasticity (M16)
