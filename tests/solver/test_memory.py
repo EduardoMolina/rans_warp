@@ -187,10 +187,11 @@ def test_absent_source_takes_one_element(mesh, cpu_device):
     for ct, conn in disc.dmesh.cells.items():
         assert disc._source_q[ct].shape == disc._source_zero[ct].shape and disc._source_c[ct].shape == (conn.shape[0],)
         assert not np.any(disc._source_q[ct].numpy())
+    atol = 0.0 if cpu_device.is_cpu else 1e-13 * np.abs(R).max()  # a GPU adds the cells in any order
     disc.set_source(lambda x: np.zeros((len(x), 6)))  # the same source, stored
     assert not any(stored()[: 2 * len(disc.dmesh.cells)])
-    np.testing.assert_array_equal(disc.residual(U).numpy(), R)
+    np.testing.assert_allclose(disc.residual(U).numpy(), R, rtol=0.0, atol=atol)
     disc.set_source(lambda x: np.ones((len(x), 6)))
     assert np.any(disc.residual(U).numpy() != R)
     disc.set_source(None)
-    np.testing.assert_array_equal(disc.residual(U).numpy(), R)
+    np.testing.assert_allclose(disc.residual(U).numpy(), R, rtol=0.0, atol=atol)

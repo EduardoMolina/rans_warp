@@ -100,7 +100,8 @@ def test_staged_subdomain_matrices(mesh, cpu_device, kind, overlap):
     dd = DistributedDiscretization(partition_mesh(mesh, 3, overlap=2), lambda p, dev: _euler(p.mesh, dev), [cpu_device])
     U = dd.from_global(_state(mesh))
     J, P = dd.jacobian(U), dd.jacobian(U)
-    for M, pat in zip(P.mats, dd.patterns):
+    for M, Mj, pat in zip(P.mats, J.mats, dd.patterns):
+        wp.copy(M.values, Mj.values)  # two assemblies differ by round-off on a GPU
         _shift_diagonal(M.values, pat.diagonal_blocks(), 4.0)
     b = dd.from_global(np.random.default_rng(1).normal(size=(mesh.n_nodes, 6)))
     new = lambda: AdditiveSchwarz(kind, dd.patterns, dd.layout, overlap=overlap, ilub_sweeps=1)  # noqa: E731
