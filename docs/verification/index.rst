@@ -2572,12 +2572,16 @@ of the turbulent ONERA M6 at :math:`k = 0.05` to 1e-5, on four partitions (CPU).
      - 80
      - 608
      - 134 GB
+   * - 1
+     - 60
+     - 680
+     - 122 GB
    * - 0
      - 80
      - 1072
      - 113 GB
 
-The derivatives of lift, drag and moment agree between the three runs to 2e-5 of their magnitude.
+The derivatives of lift, drag and moment agree between the four runs to 2e-5 of their magnitude.
 
 .. _sec-results-aeroelastic:
 
