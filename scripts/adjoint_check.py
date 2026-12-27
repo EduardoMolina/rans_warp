@@ -85,7 +85,8 @@ def main(argv=None) -> int:
     ap.add_argument("case", type=Path)
     ap.add_argument("--state", type=Path, default=None, help="restart file of a converged run (default: the case's)")
     ap.add_argument("--steps", nargs="+", default=["alpha=0.002,0.001", "mach=1e-4,5e-5"], metavar="PARAMETER=H1,H2")
-    ap.add_argument("--drop", type=float, default=1e-10, help="residual of the converged states, relative to the start")
+    ap.add_argument("--drop", type=float, default=1e-12,
+                    help="residual of the converged states, relative to the start; round-off may stop them earlier (default 1e-12)")
     ap.add_argument("--tol", type=float, default=1e-5, help="largest relative difference accepted (default 1e-5)")
     ap.add_argument("--partitions", type=int, default=None, help="default: the case's")
     ap.add_argument("--device", default=None)

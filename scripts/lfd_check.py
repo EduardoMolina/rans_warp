@@ -62,7 +62,8 @@ def main(argv=None) -> int:
     ap.add_argument("--from-lfd", type=int, default=0, metavar="N", help="N steps from the predicted states instead")
     ap.add_argument("--skip-steady", action="store_true", help="no check at zero frequency")
     ap.add_argument("--amplitude", type=float, default=1e-5, help="radians or reference lengths (default 1e-5)")
-    ap.add_argument("--drop", type=float, default=1e-10, help="residual of the steady state, relative to the start")
+    ap.add_argument("--drop", type=float, default=1e-12,
+                    help="residual of the steady state, relative to the start; round-off may stop it earlier (default 1e-12)")
     ap.add_argument("--tol", type=float, default=1e-3, help="largest relative difference accepted (default 1e-3)")
     ap.add_argument("--stall-tol", type=float, default=1e-3,
                     help="accept a stalled time step if its residual has fallen by this factor (default 1e-3)")

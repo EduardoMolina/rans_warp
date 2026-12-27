@@ -185,6 +185,13 @@ from the undeformed one, with central differences of converged flows, for single
    python scripts/design_check.py cases/naca0012/case.toml --variables alpha,shape_4_0_1 --random 1
    python scripts/design_check.py CASE --design results/case_design.json --random 2
 
+Both scripts converge the flows to round-off: their tolerance (``--drop``, ``--flow-tol``) is 1e-12 of the first residual, and
+:func:`~rans_warp.solver.newton.solve_newton` accepts a residual above it if the last step did not halve it and a change of the state in its last
+digit changes it by a similar amount. A looser tolerance spoils the comparison. The flows on both sides of the design then stop after the same
+inexact Newton step, and their error is proportional to the step of the difference, so that smaller steps do not remove it. On RAE 2822 a
+tolerance of 1e-9 left up to 1.4 % in the drag derivative of the variables whose flows stopped after one Newton step. Converged to round-off, two random
+directions in all variables agree to 7e-6.
+
 ``tests/design/test_sqp.py`` compares both optimizers on a standard problem if ``cyipopt`` is installed.
 
 ``scripts/lfd_check.py`` is the exit gate of M15. It compares pitch at zero frequency with the derivative in the angle of attack, and amplitude and

@@ -1870,7 +1870,76 @@ step is halved.
   402 vectors, in 43 s. With the Mach steps of the table the converged runs give the same differences as on the CPU, at most 5.7e-6 at the smaller step, and the check passes. With
   steps of 4e-4 and 2e-4 the remainders still fall by 4, but the central differences are off by 1.1e-5 to 2.1e-5, just above the limit of 1e-5 of the script.
 
-DPW-8 W1 is still to be measured.
+* **RAE 2822 airfoil, turbulent** (27,874 nodes, ``cases/rae2822``, undeformed), all flows converged to round-off. Steps of 1e-3 and 3e-4 degrees
+  and of 5e-6 and 2e-6 in the Mach number:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Adjoint
+       - Relative difference, larger / smaller step
+     * - :math:`C_L` / :math:`\alpha` (degrees)
+       - 0.191658259
+       - 1.5e-06 / 1.3e-07
+     * - :math:`C_D` / :math:`\alpha` (degrees)
+       - 0.00691231875
+       - 2.9e-06 / 2.6e-07
+     * - :math:`C_M` / :math:`\alpha` (degrees)
+       - −0.00258291545
+       - 3.1e-05 / 2.8e-06
+     * - :math:`C_L` / :math:`M_\infty`
+       - 1.27586821
+       - 2.1e-05 / 3.3e-06
+     * - :math:`C_D` / :math:`M_\infty`
+       - 0.348499282
+       - 3.1e-06 / 5.0e-07
+     * - :math:`C_M` / :math:`M_\infty`
+       - −0.692033026
+       - 8.2e-06 / 1.3e-06
+
+  Larger Mach steps do not work on this airfoil: the differences are 5e-5 to 3.3e-3 with steps between 1e-4 and 2e-5 and do not fall steadily, because
+  switches change branch within the step (see the limits in :doc:`/theory_manual/adjoint`). From 1e-5 downwards they fall with the square of the step.
+
+* **DPW-8 W1, Level 1, turbulent** (150,292 nodes, ``cases/DPW8-W1``, user run, 2026-12-26). The check **did not pass** and has to be
+  repeated:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Derivative
+       - Steps
+       - Adjoint
+       - Relative difference, larger / smaller step
+     * - :math:`C_L` / :math:`\alpha` (degrees)
+       - 0.002, 0.001
+       - 0.128368496
+       - 7.2e-05 / 1.5e-05
+     * - :math:`C_D` / :math:`\alpha` (degrees)
+       - 0.002, 0.001
+       - 0.00730118471
+       - 5.6e-05 / 1.4e-05
+     * - :math:`C_M` / :math:`\alpha` (degrees)
+       - 0.002, 0.001
+       - 0.00190500977
+       - 1.5e-03 / 2.7e-04
+     * - :math:`C_L` / :math:`M_\infty`
+       - 1e-4, 5e-5
+       - 0.982429887
+       - 5.0e-03 / 1.6e-03
+     * - :math:`C_D` / :math:`M_\infty`
+       - 1e-4, 5e-5
+       - 0.106497722
+       - 1.6e-03 / 5.5e-04
+     * - :math:`C_M` / :math:`M_\infty`
+       - 1e-4, 5e-5
+       - −0.19346173
+       - 9.5e-03 / 3.1e-03
+
+  The differences fall with the step, by 3 to 5.5 when it is halved, so most of them is the error of the finite differences, and the steps are too large for
+  the limit of 1e-5. The script also reported the flows as not converged. Their residuals had stopped falling at 5e-9. This fits two faults that RAE 2822 showed at
+  the same time and that are corrected since: the script measured the turbulence equation without ``turbulence_scale``, a factor of 1000 more strictly than the
+  flow solver, and it did not recognize round-off.
 
 .. _sec-results-shape:
 
@@ -2229,9 +2298,53 @@ The figure and the rest of this paragraph are about the CPU design, which is 0.8
          upper side gives way to a gradual recompression.
 
 Drag falls by 24 %, all of it pressure drag: the shock on the upper side gives way to a gradual recompression. A second run from the undeformed flow to
-this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.28. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
-falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core. The gradients of this case were not
-compared with converged flows separately.
+this shape gives the same coefficients to 1e-10. The constraints are met to 6e-5. The optimality measure was still 0.14. The cost is in the flows: a small change of the shape can move the shock by several cells, Newton's method then goes through intermediate designs or
+falls back to pseudo-time stepping, and one flow takes between 3 and 46 minutes on one CPU core.
+
+The gradients at the CPU design agree with converged flows (``scripts/design_check.py``, two random directions in all 17 scaled variables, steps of 1e-5 and 5e-6,
+flows converged to round-off):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Derivative
+     - Direction
+     - Adjoint
+     - Converged flows, smaller step
+     - Relative difference, larger / smaller step
+   * - :math:`C_D`
+     - 1
+     - −0.000937967193
+     - −0.000937966715
+     - 5.8e-07 / 5.1e-07
+   * - :math:`C_L`
+     - 1
+     - −0.0940917962
+     - −0.0940918193
+     - 3.3e-08 / 2.4e-07
+   * - :math:`C_M`
+     - 1
+     - 0.0268020999
+     - 0.0268021002
+     - 7.0e-08 / 1.3e-08
+   * - :math:`C_D`
+     - 2
+     - −9.60221166e-05
+     - −9.6022312e-05
+     - 5.0e-06 / 2.0e-06
+   * - :math:`C_L`
+     - 2
+     - −0.00340892954
+     - −0.00340890531
+     - 2.7e-06 / 7.1e-06
+   * - :math:`C_M`
+     - 2
+     - −0.0214436871
+     - −0.0214436898
+     - 3.1e-09 / 1.3e-07
+
+These differences are round-off of the coefficients. With flows converged to only 1e-9 of the first residual the check failed: the drag derivative in the second direction was
+off by 0.65 % at every step size, although the adjoint was the same.
 
 .. _sec-results-lfd:
 
