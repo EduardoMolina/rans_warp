@@ -2690,7 +2690,7 @@ trailing-edge corner of the tip hold half of the square of the residual. These t
 the forces about this flow and about one at 1.7e-6 agree to 1e-4 at :math:`k = 0` and 0.207, and the speed index to 5e-6; the same check was not made at 1.072.
 
 **Benchmark Supercritical Wing** (``cases/bscw``, 2,968,550 nodes) :cite:p:`heeg2015`. A first run of the steady flow on GPUs (user run, 2026-12-27) did not reach the tolerance
-of the case. In the steps seen, 167 to 174, the residual norm stays between 3.4e-6 and 3.6e-6 and the coefficients are constant to six digits: :math:`C_L` = 0.184306,
+of the case. In the steps seen, 167 to 174, the residual norm stays between 3.4e-6 and 3.6e-6, 1.8e-6 of the first one (1.9707), and the coefficients are constant to six digits: :math:`C_L` = 0.184306,
 :math:`C_D` = 0.0138443, :math:`C_M` = −0.0410781. The CFL number goes up to 1.9e5. Every JFNK solve uses its 100 vectors and ends at a true linear residual between 0.6 and 23, so the
 steps are taken with the assembled Jacobian. They reduce the pseudo-transient residual by a factor of 2 to 10 and leave the steady one unchanged. The JFNK solves of W1 Level 2 failed
 in the same way with :ref:`the same finite-difference step <sec-results-jfnk-step>`, and ``jfnk_norm = "scaled"`` cured it there. The case file now has this setting and a largest CFL number of 1e4; the run with
