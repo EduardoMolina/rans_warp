@@ -2,6 +2,7 @@
 
 * :mod:`rans_warp.linalg.precond.ilu` -- block ILU(0), level-scheduled or
   fine-grained iterative.
+* :mod:`rans_warp.linalg.precond.iluk` -- block ILU(k), with level-of-fill.
 * :mod:`rans_warp.linalg.precond.line` -- line-implicit (block Thomas along
   lines of strongly coupled nodes, :mod:`rans_warp.mesh.lines`).
 * :mod:`rans_warp.linalg.precond.ilub` -- damped Richardson iterations on the
@@ -19,11 +20,13 @@ from warp.optim.linear import LinearOperator, preconditioner
 
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
+from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
 from rans_warp.linalg.precond.line import LinePreconditioner
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.lines import LineSet, build_lines
 
-__all__ = ["KINDS", "BlockILU0", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner", "level_schedule"]
+__all__ = ["KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
+           "fill_pattern", "level_schedule"]
 
 #: Accepted preconditioner names and what they build.
 KINDS: dict[str, str] = {
@@ -32,6 +35,7 @@ KINDS: dict[str, str] = {
     "block_jacobi_direct": "Warp: inverse of the 6x6 diagonal blocks",
     "ilu0": "block ILU(0), level-scheduled factorization and triangular solves (exact)",
     "ilu0_iterative": "block ILU(0), fine-grained iterative factorization and Jacobi triangular solves (GPU)",
+    "iluk": "block ILU(k), level-scheduled, with level of fill k = ilu_fill (more memory, fewer iterations)",
     "line": "line Jacobi: block Thomas along geometric lines, block Jacobi elsewhere",
     "line_gs": "multicolor symmetric line Gauss-Seidel along geometric lines",
     "ilub": "damped Richardson iterations on the block ILU(0) of a dual-CFL matrix (Ahrabi-Mavriplis ILUB)",
@@ -64,6 +68,8 @@ class Preconditioner:
         Richardson iterations per application of ``"ilub"``.
     ilub_relaxation : float, optional
         Richardson damping of ``"ilub"``.
+    ilu_fill : int, optional
+        Level of fill of ``"iluk"``.
 
     Raises
     ------
@@ -73,7 +79,7 @@ class Preconditioner:
 
     def __init__(self, kind: str, pattern: SparsityPattern, sweeps: int = 3, trisolve_sweeps: int = 3,
                  coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
-                 ilub_sweeps: int = 20, ilub_relaxation: float = 0.4):
+                 ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
         self.kind = kind
@@ -89,6 +95,8 @@ class Preconditioner:
             self.line = LinePreconditioner(pattern, lines, "jacobi" if kind == "line" else "gs", sweeps=line_sweeps)
         elif kind == "ilu0":
             self.ilu = BlockILU0(pattern, "levels", "levels")
+        elif kind == "iluk":
+            self.ilu = BlockILUK(pattern, ilu_fill)
         elif kind == "ilub":
             self.ilub = BlockILUSmoother(pattern, ilub_sweeps, ilub_relaxation)
         elif kind == "ilu0_iterative":

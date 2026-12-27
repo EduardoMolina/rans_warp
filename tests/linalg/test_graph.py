@@ -5,13 +5,16 @@ CPU-only machine; with ``RANS_WARP_TEST_DEVICE=cuda:0`` (or the ``device``
 fixture) the same tests run CUDA graphs.
 """
 
+import gc
+import weakref
+
 import numpy as np
 import pytest
 import warp as wp
 
 from rans_warp.linalg.graph import GraphRunner, capture_default
 from rans_warp.linalg.krylov import fgmres
-from rans_warp.linalg.precond import BlockILU0, BlockILUSmoother
+from rans_warp.linalg.precond import BlockILU0, BlockILUK, BlockILUSmoother
 from rans_warp.mesh.connectivity import build_sparsity
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.types import mat66d, vec6d
@@ -205,3 +208,24 @@ def test_captured_ilub_follows_the_system_matrix(cpu_device):
         graph.apply(b, xg)
         np.testing.assert_array_equal(xg.numpy(), xe.numpy())
     assert graph._graph.captures == 2
+
+
+@pytest.mark.parametrize("make", [lambda p: BlockILU0(p), lambda p: BlockILUK(p, 1), lambda p: BlockILUSmoother(p)],
+                         ids=["ilu0", "iluk", "ilub"])
+def test_preconditioners_are_freed_without_the_garbage_collector(cpu_device, make):
+    """No reference cycle through the graph runners: Newton's method builds a preconditioner per step."""
+    m = box_mesh("tet", (2, 2, 2)).to_device(cpu_device)
+    pattern = build_sparsity(m)
+    A, _ = _random_matrix(pattern)
+    x, b = _vec(m.n_nodes, cpu_device, 1), _vec(m.n_nodes, cpu_device, 2)
+    gc.collect()
+    gc.disable()
+    try:
+        M = make(pattern)
+        M.factorize(A)
+        (M.apply if isinstance(M, BlockILUSmoother) else M.solve)(b, x)
+        ref = weakref.ref(M)
+        del M
+        assert ref() is None
+    finally:
+        gc.enable()

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import warnings
+import weakref
 from collections.abc import Callable, Hashable
 
 import warp as wp
@@ -58,11 +59,15 @@ class GraphRunner:
     device : warp.context.Device or str
         Device the body launches on.
     body : callable
-        Function without arguments that issues the launches. It must not read
+        Function that issues the launches, without arguments or, with ``owner``, of the owner. It must not read
         device data on the host, and must use the same buffers on every call
         (for a given ``key``).
     enabled : bool or None, optional
         Capture on or off; ``None`` uses :func:`capture_default`.
+    owner : object, optional
+        The object that holds this runner and that the body works on. It is passed to the body and kept by a weak reference only:
+        a body that refers to it directly would form a cycle, and its arrays would stay allocated until Python's garbage
+        collector runs, which does not know about their size.
 
     Attributes
     ----------
@@ -72,9 +77,13 @@ class GraphRunner:
         Number of captures made (for tests and diagnostics).
     """
 
-    def __init__(self, device, body: Callable[[], None], enabled: bool | None = None):
+    def __init__(self, device, body: Callable[..., None], enabled: bool | None = None, owner: object = None):
         self.device = wp.get_device(device)
-        self.body = body
+        if owner is None:
+            self.body = body
+        else:
+            ref = weakref.ref(owner)
+            self.body = lambda: body(ref())
         self.enabled = capture_default(self.device) if enabled is None else bool(enabled)
         self.captures = 0
         self._graph = None

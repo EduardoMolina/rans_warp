@@ -42,6 +42,7 @@ Command line
    rans-warp mesh-info grid.cgns                    # sizes, markers, checks
    rans-warp convert grid.su2 grid.cgns             # SU2 -> CGNS
    rans-warp convert grid.cgns grid.vtu --boundary surface.vtp
+   rans-warp convert airfoil_2d.su2 airfoil.su2 --width 0.05   # 2-D SU2 -> one layer of cells
    rans-warp devices                                # list Warp devices
 
 ``mesh-info`` reports the number of nodes and cells per type, the markers
@@ -101,6 +102,9 @@ The SU2 native ASCII format (``.su2``) is read and written:
 * multi-zone files (``NZONE``/``IZONE``) are merged like CGNS zones.
 
 SU2 markers carry no boundary-condition type; it is given in the case file.
+2-D files are extruded to one layer of prisms and hexahedra (``--width``, or ``read_mesh(file, width=...)``). Their
+plane becomes the x-z plane with lift along z, and both side planes get the marker ``SIDE``, which should be a
+``slip_wall``.
 SU2 uses the VTK node ordering, which equals the CGNS ordering for these
 cells, so no reordering is needed.
 

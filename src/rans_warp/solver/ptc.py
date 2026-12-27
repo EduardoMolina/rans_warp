@@ -181,7 +181,8 @@ class PTCSettings:
     preconditioner : str
         Preconditioner built from the assembled matrix, one of
         :data:`rans_warp.linalg.precond.KINDS` (``"ilu0"``: block ILU(0);
-        ``"ilu0_iterative"``: its GPU-oriented variant; ``"line"``,
+        ``"ilu0_iterative"``: its GPU-oriented variant; ``"iluk"``: block
+        ILU(k) with ``ilu_fill`` levels of fill; ``"line"``,
         ``"line_gs"``: line Jacobi and line Gauss-Seidel;
         ``"block_jacobi_direct"``: inverse diagonal blocks).
     ilu_sweeps, ilu_trisolve_sweeps : int
@@ -231,6 +232,8 @@ class PTCSettings:
         Richardson iterations per application of ``"ilub"``.
     ilub_relaxation : float
         Richardson damping :math:`\\omega_L` of ``"ilub"``.
+    ilu_fill : int
+        Level of fill :math:`k` of ``"iluk"``.
     schwarz_overlap : int
         Partitioned runs: node levels of overlap of the additive-Schwarz
         preconditioner (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`;
@@ -281,6 +284,7 @@ class PTCSettings:
     cfl_cap: float = math.inf
     ilub_sweeps: int = 20
     ilub_relaxation: float = 0.4
+    ilu_fill: int = 1
     schwarz_overlap: int = 1
     irs_coefficient: float = 0.0
     verbose: bool = False
@@ -310,6 +314,8 @@ class PTCSettings:
             raise ValueError("cfl_cap must be positive")
         if not self.irs_coefficient >= 0.0:
             raise ValueError("irs_coefficient must be non-negative")
+        if self.ilu_fill < 0:
+            raise ValueError("ilu_fill must be non-negative")
         if self.schwarz_overlap < 0:
             raise ValueError("schwarz_overlap must be non-negative")
 

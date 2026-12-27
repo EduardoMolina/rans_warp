@@ -74,7 +74,8 @@ def test_warp_source_matches_numpy(ft2, rc, device):
     S, _, S0 = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device, gS)
     ref = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2, gS)
     np.testing.assert_allclose(S, ref, rtol=1e-11, atol=1e-11 * np.max(np.abs(ref)))
-    np.testing.assert_array_equal(S, S0)
+    # the same source with and without its tangent: bitwise on the CPU; a GPU fuses multiply-adds differently in the two
+    np.testing.assert_allclose(S, S0, rtol=0.0 if device.is_cpu else 1e-13, atol=0.0)
     if rc:  # the correction changes the source at many points
         base = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2)
         assert np.count_nonzero(np.abs(ref - base) > 1e-2 * np.abs(base)) > 50

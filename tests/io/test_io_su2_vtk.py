@@ -109,7 +109,8 @@ def test_su2_multizone(tmp_path):
 @pytest.mark.parametrize(
     "text, match",
     [
-        ("NDIME= 2\n", "3-D"),
+        ("NDIME= 2\n", "2-D mesh"),
+        ("NDIME= 1\n", "not supported"),
         ("NDIME= 3\nNELEM= 1\n11 0 1 2 3\n", "unsupported"),
         ("NDIME= 3\nNELEM= 1\n5 0 1 2\nNPOIN= 3\n0 0 0\n1 0 0\n0 1 0\n", "not a 3-D cell"),
         ("NDIME= 3\nNELEM= 2\n10 0 1 2 3\n", "end of file"),

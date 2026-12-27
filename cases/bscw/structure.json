@@ -1,0 +1,9 @@
+{
+ "description": "Benchmark Supercritical Wing on the pitch and plunge apparatus: a rigid wing (chord 16 in, semispan 32 in) on springs. Mass 6.0237 slug, pitch inertia 2.777 slug ft2 about the pitch axis at midchord with the center of gravity on it, springs 2637 lbf/ft and 2964 lbf ft/rad: J. Heeg et al., overview of the second Aeroelastic Prediction Workshop (AIAA SciTech 2015), section V.B. Units: inch, pound-force, second. Frequencies in vacuum 3.33 and 5.20 Hz. Mechanical damping is not in that description and is zero here.",
+ "modes": [
+  {"name": "plunge", "translation": [0.0, 0.0, 1.0]},
+  {"name": "pitch", "rotation": [0.0, 1.0, 0.0], "center": [8.0, 0.0, 0.0]}
+ ],
+ "mass_matrix": [[0.501975, 0.0], [0.0, 33.324]],
+ "stiffness_matrix": [[219.75, 0.0], [0.0, 35568.0]]
+}

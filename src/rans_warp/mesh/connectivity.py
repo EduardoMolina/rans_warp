@@ -79,6 +79,13 @@ def find_block(offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int
     return -1
 
 
+@wp.func_grad(find_block)
+def _find_block_adjoint(offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32), row: int, col: int,
+                        adj_ret: int):
+    """No derivative: an index search (reverse mode through the bisection loop would not terminate)."""
+    pass
+
+
 @wp.kernel
 def _element_blocks_kernel(
     conn: wp.array2d(dtype=wp.int32),

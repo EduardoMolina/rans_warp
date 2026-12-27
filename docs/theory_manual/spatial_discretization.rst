@@ -358,6 +358,42 @@ the full residual once the residual is small (:doc:`temporal_nonlinear`).
 Each linearization is checked against central finite differences in
 ``tests/discretization/test_euler.py``.
 
+Adjoint gradients need the derivative without frozen terms. With
+:math:`c(U)` standing for the cell coefficients (:math:`\tau_e`,
+:math:`\nu_e`, the strong-residual sources and the recovered velocity Hessian
+of SA-RC),
+
+.. math::
+
+   J^T w = \Big(\frac{\partial R}{\partial U}\Big|_c\Big)^T w
+         + \Big(\frac{\partial c}{\partial U}\Big)^T
+           \Big(\frac{\partial R}{\partial c}\Big)^T w .
+
+:class:`rans_warp.discretization.linearization.ResidualTape` evaluates this by
+reverse-mode differentiation of the residual kernels. The inverse in
+:math:`\tau_e = T^{-1}` and the least-squares solve of the Hessian recovery use
+their analytic adjoints: :math:`\bar T = -\tau_e^T\, \bar\tau_e\, \tau_e^T`, and
+for :math:`Z = B A^{-1}` with symmetric :math:`A`,
+:math:`\bar B = \bar Z A^{-1}` and :math:`\bar A = -Z^T\bar B`. Strong rows are
+part of the residual, so :math:`J^T` includes them.
+
+:func:`rans_warp.discretization.linearization.exact_jacobian` assembles
+:math:`J`. Without the reconstructed viscous flux and without SA-RC the
+coefficients of a cell depend on its own nodes only, and the second term adds to
+the blocks that the frozen Jacobian already has. For row :math:`a`, node
+:math:`b` and :math:`T = \tau_e^{-1}`,
+
+.. math::
+
+   \int_{\Omega_e} \Big[ -A_{\nabla\phi_a}\tau_e\Big(\frac{\partial T}{\partial U_b}\,\tau_e Z
+   + \mathbf e_6\frac{\partial S_{SA}}{\partial U_b}\Big)
+   + (\nabla\phi_a\cdot\nabla U_h)\,\frac{\partial\nu_e}{\partial U_b}\Big]\, d\Omega ,
+
+where :math:`S_{SA}` is the SA source in the strong residual. It costs about 1.5
+times the frozen matrix to assemble. With the reconstructed viscous flux or
+SA-RC the exact Jacobian couples nodes two or more cells apart; only products
+are available then.
+
 With primitive unknowns the Jacobian is taken with respect to :math:`Q`.
 A nodal change :math:`\delta Q_b` changes the state and gradient at a
 quadrature point by
@@ -563,6 +599,28 @@ discrete conservation and more accurate than one-sided wall gradients: on
 Couette flow with 8 cells across the channel, the shear stress is exact to
 0.2 % (tested). The wall-normal component of the viscous part also
 contains the discretization error of the normal momentum balance.
+
+.. _sec-force-derivatives:
+
+Every force and moment coefficient is a weighted sum of these nodal forces,
+
+.. math::
+
+   C = \sum_i \boldsymbol\ell_i\cdot\Big(\int_{\Gamma}\phi_i\,(p_h - p_\infty)\,\mathbf n\,d\Gamma
+   - \mathbf R_i\Big),
+
+with constant :math:`\boldsymbol\ell_i` for lift and drag and one that is linear in the position for
+moments. Its derivative with respect to the nodal unknowns, the right-hand side of an adjoint, is
+
+.. math::
+
+   \frac{\partial C}{\partial U_b} = \Big(\sum_i\int_{\Gamma}\phi_b\,\phi_i\,\boldsymbol\ell_i\cdot\mathbf n\,d\Gamma\Big)
+   \frac{\partial p_b}{\partial U_b} - \big(J_w^T\,\boldsymbol\ell\big)_b ,
+
+where :math:`J_w` is the exact Jacobian of the residual before the replacement of the wall rows and
+:math:`\boldsymbol\ell` acts on the momentum rows of the wall nodes. The product comes from reverse
+mode through the residual kernels, so the stabilization, shock capturing and the turbulence model are
+differentiated as well (:func:`~rans_warp.post.forces.force_derivatives`).
 
 Linearization of the viscous terms
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

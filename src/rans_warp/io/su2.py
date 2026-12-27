@@ -21,6 +21,8 @@ Format summary (3-D)::
   without a space after ``=``; sections may appear in any order.
 * Multi-zone files (``NZONE=`` / ``IZONE=``) are read zone by zone and merged.
 * SU2 markers carry no boundary-condition type: :attr:`Marker.bc_type` is empty.
+* 2-D files (``NDIME= 2``) are extruded to one layer of cells if a ``width`` is given
+  (:func:`rans_warp.mesh.extrude.extrude_plane_mesh`).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from rans_warp.mesh.elements import CELL_INFO, FACE_INFO, CellType, FaceType, cell_type_from_vtk, face_type_from_vtk
+from rans_warp.mesh.extrude import extrude_plane_mesh
 from rans_warp.mesh.merge import merge_meshes
 from rans_warp.mesh.mesh import Marker, UnstructuredMesh
 
@@ -116,8 +119,10 @@ def _parse_elements(lines: list[str], what: str) -> dict[int, np.ndarray]:
     return out
 
 
-def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | None, bool]:
+def _read_zone(lines: _Lines, stop_at_izone: bool, width: float | None = None) -> tuple[UnstructuredMesh | None, bool]:
     ndime = None
+    plane: dict[int, list[np.ndarray]] = {5: [], 9: []}  # triangles and quadrilaterals of a 2-D file
+    edges: dict[str, np.ndarray] = {}
     cells: dict[CellType, list[np.ndarray]] = {}
     coords = None
     faces: dict[FaceType, list[np.ndarray]] = {}
@@ -138,11 +143,19 @@ def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | N
             continue
         if key == "NDIME":
             ndime = int(value.split()[0])
-            if ndime != 3:
-                raise SU2Error(f"Only 3-D meshes are supported (NDIME= {ndime}).")
+            if ndime not in (2, 3):
+                raise SU2Error(f"NDIME= {ndime} is not supported.")
+            if ndime == 2 and width is None:
+                raise SU2Error("This is a 2-D mesh (NDIME= 2). Give a width to extrude it to one layer of cells: "
+                               "rans-warp convert INPUT OUTPUT --width W")
         elif key == "NELEM":
             n = int(value.split()[0])
             for t, conn in _parse_elements(lines.block(n, "NELEM"), "NELEM").items():
+                if ndime == 2:
+                    if t not in plane:
+                        raise SU2Error(f"NELEM: element type {t} is not a 2-D cell.")
+                    plane[t].append(conn)
+                    continue
                 ct = cell_type_from_vtk(t)
                 if ct is None:
                     raise SU2Error(f"NELEM: element type {t} is not a 3-D cell.")
@@ -153,9 +166,10 @@ def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | N
             if n == 0 or data.size % n:
                 raise SU2Error("NPOIN: inconsistent number of entries per line.")
             per = data.size // n
-            if per < 3:
-                raise SU2Error("NPOIN: expected at least 3 coordinates per point.")
-            coords = data.reshape(n, per)[:, :3]
+            dim = ndime or 3
+            if per < dim:
+                raise SU2Error(f"NPOIN: expected at least {dim} coordinates per point.")
+            coords = data.reshape(n, per)[:, :dim]
         elif key == "NMARK":
             for _ in range(int(value.split()[0])):
                 kw_tag = lines.next_keyword()
@@ -163,6 +177,12 @@ def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | N
                 if kw_tag is None or kw_tag[0] != "MARKER_TAG" or kw_n is None or kw_n[0] != "MARKER_ELEMS":
                     raise SU2Error("NMARK: expected MARKER_TAG= and MARKER_ELEMS= lines.")
                 name, k = kw_tag[1], int(kw_n[1].split()[0])
+                if ndime == 2:
+                    found = _parse_elements(lines.block(k, f"marker {name!r}"), f"marker {name!r}")
+                    if set(found) - {3}:
+                        raise SU2Error(f"Marker {name!r}: the faces of a 2-D mesh must be lines (type 3).")
+                    edges[name] = found.get(3, np.zeros((0, 2), dtype=np.int64))
+                    continue
                 mid = len(markers)
                 markers.append(Marker(name))
                 for t, conn in _parse_elements(lines.block(k, f"marker {name!r}"), f"marker {name!r}").items():
@@ -175,10 +195,13 @@ def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | N
             # sections we do not need (e.g. NPERIODIC/PERIODIC_INDEX, FFD_* boxes):
             # skip the keyword and its data lines
             lines.skip_data()
-    if coords is None and not cells:
+    if coords is None and not cells and not any(plane.values()):
         return None, more_zones
     if coords is None:
         raise SU2Error("No NPOIN section found.")
+    if ndime == 2:
+        tri, quad = (np.concatenate(v) if v else np.zeros((0, k), dtype=np.int64) for k, v in ((3, plane[5]), (4, plane[9])))
+        return extrude_plane_mesh(coords, tri, quad, edges, width), more_zones
     mesh = UnstructuredMesh(
         coords,
         {ct: np.concatenate(v) for ct, v in cells.items()},
@@ -190,7 +213,8 @@ def _read_zone(lines: _Lines, stop_at_izone: bool) -> tuple[UnstructuredMesh | N
     return mesh, more_zones
 
 
-def read_su2(path: str | Path, merge_zones: bool = True, rel_tol: float = 1e-10) -> UnstructuredMesh:
+def read_su2(path: str | Path, merge_zones: bool = True, rel_tol: float = 1e-10, width: float | None = None
+             ) -> UnstructuredMesh:
     """Read a mesh in SU2 native ASCII format.
 
     Parameters
@@ -202,6 +226,8 @@ def read_su2(path: str | Path, merge_zones: bool = True, rel_tol: float = 1e-10)
         ``True``).
     rel_tol : float, optional
         Relative tolerance for fusing nodes.
+    width : float, optional
+        Span of the layer of cells a 2-D file is extruded to (needed for 2-D files, ignored for 3-D ones).
 
     Returns
     -------
@@ -211,13 +237,13 @@ def read_su2(path: str | Path, merge_zones: bool = True, rel_tol: float = 1e-10)
     Raises
     ------
     SU2Error
-        For malformed files, 2-D meshes or unsupported element types.
+        For malformed files, unsupported element types, or a 2-D file without ``width``.
     """
     with open(path) as f:
         lines = _Lines(f.read().splitlines())
     zones = []
     while True:
-        mesh, more = _read_zone(lines, stop_at_izone=True)
+        mesh, more = _read_zone(lines, stop_at_izone=True, width=width)
         if mesh is not None:
             zones.append(mesh)
         if not more:

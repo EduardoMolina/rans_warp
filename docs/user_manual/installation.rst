@@ -18,6 +18,8 @@ Optional:
 * ``sphinx``, ``pydata-sphinx-theme`` and ``sphinxcontrib-bibtex`` to build
   this documentation.
 * ``pymetis`` for graph-based mesh partitioning on several GPUs.
+* ``cyipopt`` for ``optimizer = "ipopt"`` in shape design: ``conda install -c conda-forge cyipopt`` (PyPI has no wheels).
+  The default optimizer needs nothing extra.
 * The CGNS library tools (``adf2hdf``) to read CGNS files stored in the older
   ADF format, e.g. ``conda install -c conda-forge cgns``.
 

@@ -110,7 +110,7 @@ def flux_jacobian(U: vec6d, n: wp.vec3d) -> mat66d:
         A[1 + i, 0] = phi2 * n[i] - u[i] * th
         for k in range(3):
             A[1 + i, 1 + k] = u[i] * n[k] - GAMMA1 * n[i] * u[k]
-        A[1 + i, 1 + i] = A[1 + i, 1 + i] + th
+        A[1 + i, 1 + i] += th
         A[1 + i, 4] = GAMMA1 * n[i]
     A[4, 0] = th * (phi2 - H)
     for k in range(3):
@@ -145,7 +145,7 @@ def flux_jacobian_dir(U: vec6d, n: wp.vec3d, w: vec6d) -> mat66d:
         D[1 + i, 0] = dphi2 * n[i] - du[i] * th - u[i] * dth
         for k in range(3):
             D[1 + i, 1 + k] = du[i] * n[k] - GAMMA1 * n[i] * du[k]
-        D[1 + i, 1 + i] = D[1 + i, 1 + i] + dth
+        D[1 + i, 1 + i] += dth
     D[4, 0] = dth * (phi2 - H) + th * (dphi2 - dH)
     for k in range(3):
         D[4, 1 + k] = dH * n[k] - GAMMA1 * (du[k] * th + u[k] * dth)

@@ -11,7 +11,8 @@ Checklist for every new feature
 3. **Implement** in the right subpackage (see :doc:`architecture`), with
    devices passed in explicitly and float64 data.
 4. **Test**: add tests in ``tests/`` (see :doc:`testing`). No feature is
-   complete without them.
+   complete without them. New residual terms need a derivative test in
+   ``tests/discretization/test_linearization.py``.
 5. **Document**:
 
    * NumPy-style docstrings for every public module, class, function and

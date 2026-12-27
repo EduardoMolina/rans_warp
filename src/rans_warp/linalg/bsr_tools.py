@@ -5,6 +5,11 @@ a constrained node is replaced by the identity row and its right-hand side
 by the prescribed value. This keeps the sparsity pattern (and the
 element-to-block map) untouched, unlike :func:`warp.fem.project_linear_system`,
 which rebuilds the matrix structure on every call.
+
+The transposed systems of the adjoint use the transposed matrix itself
+(:class:`BlockTranspose`): P1 patterns are structurally symmetric, so it has the
+same pattern, and the matrix-vector product and the ILU kernels apply to it
+unchanged.
 """
 
 from __future__ import annotations
@@ -13,7 +18,68 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
-__all__ = ["apply_dirichlet_rows", "csr_to_scipy"]
+from rans_warp.mesh.connectivity import SparsityPattern, find_block
+from rans_warp.types import mat66d
+
+__all__ = ["BlockTranspose", "apply_dirichlet_rows", "csr_to_scipy"]
+
+
+@wp.kernel
+def _mirror_blocks_kernel(offsets: wp.array(dtype=wp.int32), columns: wp.array(dtype=wp.int32),
+                          mirror: wp.array(dtype=wp.int32)):
+    i = wp.tid()
+    for p in range(offsets[i], offsets[i + 1]):
+        mirror[p] = find_block(offsets, columns, columns[p], i)
+
+
+@wp.kernel
+def _transpose_blocks_kernel(src: wp.array(dtype=mat66d), mirror: wp.array(dtype=wp.int32), dst: wp.array(dtype=mat66d)):
+    p = wp.tid()
+    dst[p] = wp.transpose(src[mirror[p]])
+
+
+class BlockTranspose:
+    """Transpose of ``mat66d`` matrices on a structurally symmetric pattern.
+
+    Parameters
+    ----------
+    pattern : SparsityPattern
+        Pattern of the matrices and of their transposes.
+
+    Raises
+    ------
+    ValueError
+        If the pattern is not structurally symmetric.
+    """
+
+    def __init__(self, pattern: SparsityPattern):
+        self.pattern = pattern
+        self._mirror = wp.empty(pattern.nnz, dtype=wp.int32, device=pattern.device)
+        wp.launch(_mirror_blocks_kernel, dim=pattern.n_rows, inputs=[pattern.offsets, pattern.columns],
+                  outputs=[self._mirror], device=pattern.device)
+        if pattern.nnz and int(self._mirror.numpy().min()) < 0:
+            raise ValueError("the transpose needs a structurally symmetric pattern")
+
+    def __call__(self, A: wps.BsrMatrix, out: wps.BsrMatrix | None = None) -> wps.BsrMatrix:
+        """The transposed matrix.
+
+        Parameters
+        ----------
+        A : warp.sparse.BsrMatrix
+            Matrix whose blocks are stored in pattern order.
+        out : warp.sparse.BsrMatrix, optional
+            Matrix on the pattern to overwrite; may not be ``A``.
+
+        Returns
+        -------
+        warp.sparse.BsrMatrix
+            :math:`A^T`.
+        """
+        if out is None:
+            out = self.pattern.make_matrix(mat66d)
+        wp.launch(_transpose_blocks_kernel, dim=self.pattern.nnz, inputs=[A.values, self._mirror],
+                  outputs=[out.values], device=self.pattern.device)
+        return out
 
 
 @wp.kernel

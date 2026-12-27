@@ -40,12 +40,17 @@ yet; the milestone that adds them is given in brackets.
                            shock capturing, weak boundary conditions
      discretization/navier_stokes.py  viscous terms, reconstructed viscous strong
                            residual, strong no-slip/Dirichlet rows, wall forces
-     linalg/bsr_tools.py   Dirichlet row replacement, SciPy conversion
+     discretization/linearization.py  exact Jacobian: transposed products (reverse mode), assembled matrix
+     discretization/mesh_derivatives.py  derivatives of the residual in the node positions
+     discretization/unsteady.py  residual on a moving mesh, mass matrix, mesh-velocity product
+     mesh/extrude.py       one layer of cells from a plane mesh (airfoils)
+     mesh/motion.py        mesh motion by inverse-distance weighting, and its transpose
+     linalg/bsr_tools.py   Dirichlet row replacement, matrix transpose, SciPy conversion
      linalg/reductions.py  inner product on the arrays' device
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
      linalg/graph.py       replay of fixed launch sequences as (CUDA) graphs
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
-                           fine-grained iterative); line Jacobi / line Gauss-Seidel
+                           fine-grained iterative), ILU(k); line Jacobi / line Gauss-Seidel
      linalg/distributed.py halo exchange, distributed vectors/matrices, FGMRES,
                            additive-Schwarz preconditioners
      discretization/distributed.py  one serial discretization per partition
@@ -55,8 +60,24 @@ yet; the milestone that adds them is given in brackets.
      verification/blasius.py    Blasius solution and the laminar flat-plate case
      solver/ptc.py         PTC Newton-Krylov (SER CFL, limiter, hybrid JFNK)
      solver/backend.py     PTC vector work on one device or over partitions
+     solver/linearized.py  J x = b and J^T y = c without the time term (adjoint, LFD)
+     solver/adjoint.py     adjoint of force coefficients, gradients in free-stream parameters
+     solver/frequency.py   (J + sM) x = b with complex s, real preconditioner
+     solver/lfd.py         rans-warp lfd: response to harmonic mesh motion
+     solver/bdf2.py        BDF2 on a moving mesh, the reference of the LFD solver
+     aeroelastic/structure.py  structural modes, matrices and their file format
+     aeroelastic/transfer.py   splines from structural points to the wall, forces back
+     aeroelastic/gaf.py        rans-warp gaf and flutter: generalized aerodynamic forces, output files
+     aeroelastic/flutter.py    p-k flutter and divergence solver (NumPy only)
+     mesh/wing.py          hexahedral grids around trapezoidal wings
+     solver/shape.py       shape gradients from adjoints, marker groups of the mesh motion
+     solver/newton.py      Newton's method without the time term from a nearby state
+     design/ffd.py         free-form deformation box, design variables
+     design/geometry.py    volume and thickness as linear functions of the variables
+     design/problem.py     flow and total gradients of a design
+     design/sqp.py         trust-region SQP; design/ipopt.py: the same interface to IPOPT
+     design/run.py         rans-warp design: optimization of a case, output files
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
-     solver/               BDF2                                         (planned, M8)
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)
      post/sections.py      sectional cuts of surface solutions (Cp at span stations)
      post/                 forces, monitors                             (planned, M9)

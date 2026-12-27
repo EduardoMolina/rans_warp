@@ -25,6 +25,7 @@ docs = [
     "matplotlib>=3.7",
 ]
 partition = ["pymetis"]
+# ipopt: conda install -c conda-forge cyipopt (no wheels on PyPI)
 
 [project.scripts]
 rans-warp = "rans_warp.cli:main"
