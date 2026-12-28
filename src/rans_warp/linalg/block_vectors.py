@@ -101,6 +101,9 @@ def _flat(a: wp.array, rows: int | None = None) -> wp.array:
 class Basis:
     """Vectors of equal shape stored contiguously on every device.
 
+    The partial sums of the inner products take 64 KiB more per vector and device on a GPU (twice for each part of a
+    complex basis) and one number on the CPU.
+
     Parameters
     ----------
     like : sequence of warp.array

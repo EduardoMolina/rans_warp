@@ -424,8 +424,8 @@ def solver_settings(case: CaseConfig) -> LinearizedSettings:
     cfg = case.lfd
     return LinearizedSettings(
         linear_tol=cfg.linear_tol, linear_restart=cfg.linear_restart, linear_maxiter=cfg.linear_maxiter,
-        preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, turbulence_scale=case.solver.turbulence_scale,
-        schwarz_overlap=case.solver.schwarz_overlap)
+        preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, ilu_precision=cfg.ilu_precision,
+        turbulence_scale=case.solver.turbulence_scale, schwarz_overlap=case.solver.schwarz_overlap)
 
 
 def run_lfd(case: CaseConfig, state: str | Path | None = None, mesh: UnstructuredMesh | None = None, verbose: bool = True,

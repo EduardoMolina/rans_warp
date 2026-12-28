@@ -423,8 +423,8 @@ def _rans_mms_disc(n, device, variables="primitive"):
 def stage_linalg(rep: Report, dev: str, quick: bool):
     import rans_warp.solver.ptc as ptc
     from rans_warp.linalg.krylov import solve_gmres
+    from rans_warp.linalg.precond import ILU_KINDS, Preconditioner
     from rans_warp.linalg.precond import KINDS as PCS
-    from rans_warp.linalg.precond import Preconditioner
 
     n = 8 if quick else 14
     cfl = 50.0
@@ -443,13 +443,14 @@ def stage_linalg(rep: Report, dev: str, quick: bool):
         rhs = wp.array(-R.numpy(), dtype=vec6d, device=d)
         systems[tag] = (m, disc, A, rhs)
     print(f"[linalg] RANS MMS system: {systems['cpu'][0].n_nodes} nodes, CFL {cfl}", flush=True)
-    for pc in sorted(PCS):
-        def run(pc=pc):
+    for pc, precision in [(pc, "double") for pc in sorted(PCS)] + [(pc, "single") for pc in ILU_KINDS]:
+        def run(pc=pc, precision=precision):
             out = {}
             sol = {}
             for tag, d in (("cpu", "cpu"), ("gpu", dev)):
                 m, disc, A, rhs = systems[tag]
-                P = Preconditioner(pc, disc.pattern, coords=m.coords if pc.startswith("line") else None)
+                P = Preconditioner(pc, disc.pattern, coords=m.coords if pc.startswith("line") else None,
+                                   ilu_precision=precision)
                 P.update(A)  # compile and warm up
                 _sync(d)
                 t0 = time.perf_counter()
@@ -473,7 +474,7 @@ def stage_linalg(rep: Report, dev: str, quick: bool):
             out["ok"] = out["cpu_converged"] == out["gpu_converged"] and (
                 not out["cpu_converged"] or out["solution_rel_diff"] < 1e-5)
             return out
-        rep.item("linalg", pc, run)
+        rep.item("linalg", pc if precision == "double" else f"{pc}, single-precision factors", run)
 
 
 def stage_ptc(rep: Report, dev: str, quick: bool):

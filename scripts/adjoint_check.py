@@ -114,7 +114,7 @@ def main(argv=None) -> int:
     wd = disc.wall_distance if getattr(disc, "turbulent", False) else None
     adj, target = case.adjoint, args.drop * start.initial_residual
     st = LinearizedSettings(linear_tol=1e-5, linear_restart=adj.linear_restart, linear_maxiter=adj.linear_maxiter,
-                            preconditioner=adj.preconditioner, ilu_fill=adj.ilu_fill,
+                            preconditioner=adj.preconditioner, ilu_fill=adj.ilu_fill, ilu_precision=adj.ilu_precision,
                             turbulence_scale=case.solver.turbulence_scale, schwarz_overlap=case.solver.schwarz_overlap)
     log = lambda s: print(s, flush=True)  # noqa: E731
     log("base state")

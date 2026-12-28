@@ -38,7 +38,7 @@ from rans_warp.discretization.unsteady import mass_matrix
 from rans_warp.linalg.bsr_tools import BlockTranspose
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.linalg.krylov import KrylovResult
-from rans_warp.linalg.precond import KINDS
+from rans_warp.linalg.precond import KINDS, check_ilu_precision
 from rans_warp.solver.backend import make_backend
 from rans_warp.solver.ptc import _cw_scale_kernel, _Scaling
 from rans_warp.types import mat66d, vec6d
@@ -84,11 +84,13 @@ class LinearizedSettings:
         Relative tolerance on the residual (in the norm of ``turbulence_scale``).
     linear_restart, linear_maxiter : int
         Krylov subspace size and maximum iterations. Each vector of the subspace takes
-        two nodal arrays; restarts can slow the convergence a lot.
+        a nodal array (two with ``"ilub"``); restarts can slow the convergence a lot.
     preconditioner : str
         One of :data:`rans_warp.linalg.precond.KINDS`.
     ilu_fill : int
         Level of fill of ``"iluk"``.
+    ilu_precision : {"double", "single"}
+        Precision of the stored factors, as :attr:`rans_warp.solver.ptc.PTCSettings.ilu_precision`.
     turbulence_scale : float
         Scale :math:`C` of the turbulence unknown, as
         :attr:`rans_warp.solver.ptc.PTCSettings.turbulence_scale`: the solver works on
@@ -105,6 +107,7 @@ class LinearizedSettings:
     linear_maxiter: int = 1000
     preconditioner: str = "iluk"
     ilu_fill: int = 1
+    ilu_precision: str = "double"
     turbulence_scale: float = 1.0
     schwarz_overlap: int = 1
     ilu_sweeps: int = 3
@@ -117,6 +120,7 @@ class LinearizedSettings:
     def __post_init__(self):
         if self.preconditioner not in KINDS:
             raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(KINDS)}")
+        check_ilu_precision(self.preconditioner, self.ilu_precision)
         if not self.turbulence_scale > 0:
             raise ValueError("turbulence_scale must be positive")
         if self.ilu_fill < 0 or self.schwarz_overlap < 0:

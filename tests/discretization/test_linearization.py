@@ -115,7 +115,9 @@ def test_transposed_products(name, device):
     # coefficients differentiated: finite differences of the full residual
     v, Jv, w = _directions(disc, X0, None)
     tape = ResidualTape(disc, X)
-    np.testing.assert_array_equal(tape.residual.numpy(), disc.residual(X).numpy())
+    R = disc.residual(X).numpy()
+    # on a GPU two evaluations differ by round-off: the contributions of the cells are added in any order
+    np.testing.assert_allclose(tape.residual.numpy(), R, rtol=0, atol=0 if device.is_cpu else 1e-13 * np.abs(R).max())
     g = tape.vjp(wp.array(w, dtype=vec6d, device=device)).numpy()
     scale = np.linalg.norm(w) * np.linalg.norm(Jv * (w != 0)) / np.sqrt(w.size)
     lhs, rhs = np.sum(g * v), np.sum(w * Jv)
