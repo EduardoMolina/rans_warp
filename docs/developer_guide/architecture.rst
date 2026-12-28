@@ -126,8 +126,9 @@ Design rules
 
 * **Double precision** for state, residuals and Jacobians
   (:data:`rans_warp.types.vec6d`, :data:`rans_warp.types.mat66d`).
-  Preconditioner factors may later be stored in single precision to save
-  memory on very large grids.
+  Only the ILU factors can be stored in single precision, to save memory on large
+  grids (:data:`rans_warp.types.mat66f`, :ref:`sec-single-factors`); the
+  arithmetic on them stays double.
 * **Conservative variables** :math:`(\rho, \rho\mathbf u, \rho E, \rho\tilde\nu)`.
 * **Partition-aware from the start**: all mesh-level kernels act on a
   partition (owned + halo nodes, local elements). A serial run is a single

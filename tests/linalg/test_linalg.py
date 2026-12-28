@@ -1,5 +1,7 @@
 """Tests for the sparse helpers and the GMRES wrapper."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import scipy.sparse as sps
@@ -7,9 +9,20 @@ import warp as wp
 import warp.sparse as wps
 
 from rans_warp.linalg.bsr_tools import apply_dirichlet_rows, csr_to_scipy
+from warp.fem.linalg import array_axpy
 from warp.optim.linear import LinearOperator, aslinearoperator, preconditioner
 
-from rans_warp.linalg.krylov import KrylovResult, fgmres, solve_gmres
+from rans_warp.linalg.krylov import (
+    ComplexSpace,
+    ComplexVector,
+    KrylovResult,
+    VectorSpace,
+    fgmres,
+    fgmres_core,
+    is_linear,
+    mark_linear,
+    solve_gmres,
+)
 from rans_warp.types import mat66d, vec6d
 
 
@@ -124,6 +137,89 @@ def test_fgmres_flexible_preconditioner(cpu_device):
     res = fgmres(A, b, x, M=P, tol=1e-12, restart=40, maxiter=40)
     assert res.converged and calls["n"] >= res.iterations
     np.testing.assert_allclose(x.numpy(), x_ref, atol=1e-9)
+
+
+class _CountingSpace(VectorSpace):
+    """Counts the vectors a solver allocates."""
+
+    def __init__(self):
+        self.made = 0
+
+    def zeros_like(self, v):
+        self.made += 1
+        return super().zeros_like(v)
+
+    def empty_like(self, v):
+        self.made += 1
+        return super().empty_like(v)
+
+
+@pytest.mark.parametrize("restart", [7, 60])
+def test_linear_preconditioner_needs_one_set_of_vectors(cpu_device, restart):
+    """Same iterations and solution as with stored directions, for one more application per cycle."""
+    M = _nonsymmetric(80, seed=5)
+    A = _warp_csr(M, cpu_device)
+    x_ref = np.cos(np.arange(80.0))
+    b = wp.array(M @ x_ref, dtype=wp.float64, device=cpu_device)
+    diag = preconditioner(A, "diag")
+    out = {}
+    for marked in (False, True):
+        calls = []
+
+        def matvec(x, y, z, alpha, beta, calls=calls):
+            calls.append(1)
+            diag.matvec(x, y, z, alpha, beta)
+
+        P = LinearOperator(A.shape, wp.float64, cpu_device, matvec)
+        assert not is_linear(P)  # an operator that does not say may vary
+        if marked:
+            assert mark_linear(P) is P and is_linear(P)
+        x, space = wp.zeros_like(b), _CountingSpace()
+        res = fgmres_core(aslinearoperator(A), b, x, P, 1e-10, 0.0, restart, 400, space)
+        assert res.converged
+        np.testing.assert_allclose(x.numpy(), x_ref, atol=1e-8)
+        out[marked] = x.numpy(), res, space.made, len(calls)
+    (x2, two, vectors2, calls2), (x1, one, vectors1, calls1) = out[False], out[True]
+    assert one.iterations == two.iterations and calls2 == two.iterations
+    np.testing.assert_allclose(x1, x2, rtol=1e-11, atol=1e-13)
+    assert one.residual == pytest.approx(two.residual, rel=1e-3)
+    assert calls1 - calls2 == -(-one.iterations // restart)
+    assert vectors2 == 2 * restart + 2 and vectors1 == restart + 3  # basis, residual, directions
+
+
+def test_linear_preconditioner_complex(cpu_device):
+    """A real preconditioner on both parts of a complex system."""
+    M = _nonsymmetric(60, seed=9)
+    A = _warp_csr(M, cpu_device)
+    jacobi = preconditioner(A, "diag")
+
+    def on_parts(f):
+        return lambda x, y, z, alpha, beta: (f(x.re, y.re, z.re, alpha, beta), f(x.im, y.im, z.im, alpha, beta))
+
+    class Shifted:  # A + 0.7i
+        def matvec(self, x, y, z, alpha, beta):
+            for part, other, sign in (("re", "im", -1.0), ("im", "re", 1.0)):
+                out = getattr(z, part)
+                A_mv(getattr(x, part), getattr(y, part), out, alpha, beta)
+                array_axpy(getattr(x, other), out, 0.7 * sign * alpha, 1.0)
+
+    A_mv = aslinearoperator(A).matvec
+    rng = np.random.default_rng(2)
+    x_ref = rng.normal(size=60) + 1j * rng.normal(size=60)
+    rhs = M @ x_ref + 0.7j * x_ref
+
+    def vec(a):
+        return wp.array(a, dtype=wp.float64, device=cpu_device)
+
+    its = []
+    for marked in (False, True):
+        P = SimpleNamespace(matvec=on_parts(jacobi.matvec), is_linear=marked)
+        x = ComplexVector(vec(np.zeros(60)), vec(np.zeros(60)))
+        res = fgmres_core(Shifted(), ComplexVector(vec(rhs.real), vec(rhs.imag)), x, P, 1e-11, 0.0, 15, 400, ComplexSpace())
+        assert res.converged
+        np.testing.assert_allclose(x.re.numpy() + 1j * x.im.numpy(), x_ref, atol=1e-8)
+        its.append(res.iterations)
+    assert its[0] == its[1] > 15
 
 
 def test_fgmres_block_system(device):

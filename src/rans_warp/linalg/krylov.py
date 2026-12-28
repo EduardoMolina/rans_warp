@@ -4,9 +4,13 @@ The default solver is our restarted **flexible GMRES** (:func:`fgmres`), built
 from Warp primitives: the operator's matrix-vector product,
 :func:`~rans_warp.linalg.reductions.inner_product` and :func:`warp.fem.linalg.array_axpy`, with the
 small Hessenberg least-squares problem solved on the host by Givens rotations.
-Arnoldi uses modified Gram-Schmidt. Because the preconditioned directions are
-stored, the preconditioner may change from one iteration to the next
-(variable preconditioners such as inner iterations).
+Arnoldi uses modified Gram-Schmidt. The preconditioned directions
+:math:`z_j = M v_j` are stored, so the preconditioner may change from one
+iteration to the next (variable preconditioners such as inner iterations). An
+operator marked as linear (:func:`mark_linear`) does not change, and
+:math:`\\sum_j y_j M v_j = M \\sum_j y_j v_j`: the directions are then not
+stored, which halves the memory of the solver for one more application of the
+preconditioner per restart cycle.
 
 Warp's own GMRES (:func:`warp.optim.linear.gmres`) remains available with
 ``method="warp"``. It always runs whole restart cycles, and its tile kernels
@@ -29,7 +33,8 @@ from warp.optim.linear import LinearOperator, aslinearoperator, gmres, precondit
 
 from rans_warp.linalg.reductions import inner_product
 
-__all__ = ["LOCAL_SPACE", "ComplexSpace", "ComplexVector", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core", "solve_gmres"]
+__all__ = ["LOCAL_SPACE", "ComplexSpace", "ComplexVector", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core",
+           "is_linear", "mark_linear", "solve_gmres"]
 
 
 @dataclass
@@ -62,6 +67,33 @@ def _as_operator(A) -> LinearOperator:
     return A if isinstance(A, LinearOperator) else aslinearoperator(A)
 
 
+def mark_linear(M):
+    """Declare that a preconditioner is the same linear map at every application.
+
+    :func:`fgmres_core` then keeps one set of Krylov vectors instead of two, and checks
+    that this costs no accuracy. Do not mark an operator that depends on its input in
+    another way (inner iterations with a stopping test) or changes during a solve: the
+    solver would recompute updates in vain, and the solution could be wrong.
+
+    Parameters
+    ----------
+    M : object
+        Operator with ``matvec(x, y, z, alpha, beta)``.
+
+    Returns
+    -------
+    object
+        ``M``, with the attribute ``is_linear`` set.
+    """
+    M.is_linear = True
+    return M
+
+
+def is_linear(M) -> bool:
+    """Whether a preconditioner was declared linear (:func:`mark_linear`); ``False`` if it does not say."""
+    return bool(getattr(M, "is_linear", False))
+
+
 def fgmres(
     A,
     b: wp.array,
@@ -83,7 +115,8 @@ def fgmres(
     x : warp.array
         Initial guess, overwritten with the solution.
     M : warp.optim.linear.LinearOperator, optional
-        Preconditioner (applied as :math:`z = M v`); may vary between calls.
+        Preconditioner (applied as :math:`z = M v`). It may vary between calls, for
+        a second set of ``restart`` vectors, unless it is marked with :func:`mark_linear`.
     tol : float, optional
         Relative tolerance on :math:`\\|b - Ax\\| / \\|b\\|`.
     atol : float, optional
@@ -197,8 +230,21 @@ class ComplexSpace(VectorSpace):
             self.real.axpy(x.re, y.im, alpha.imag, 1.0)
 
 
+#: One set of Krylov vectors: the update of a cycle is recomputed vector by vector if its residual exceeds
+#: that of the least-squares problem by this factor.
+ONE_SET_SLACK = 1.01
+
+
 def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int, space: VectorSpace) -> KrylovResult:
     """Restarted flexible GMRES on any vector space (see :func:`fgmres`).
+
+    With a preconditioner marked by :func:`mark_linear` the update of a cycle is
+    :math:`M(Vy)` instead of :math:`\\sum_j y_j M v_j`, whose terms are then not stored. In
+    floating point the two differ if :math:`M` amplifies some vectors strongly (an
+    unstable incomplete factorization). The true residual shows it: if it exceeds the one of
+    the least-squares problem by :data:`ONE_SET_SLACK`, or misses a tolerance that one
+    meets, the sum is formed by applying :math:`M` to every :math:`v_j` again, which
+    gives the result of two sets for one more preconditioner application per vector.
 
     Parameters
     ----------
@@ -207,7 +253,8 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
     b, x : vector
         Right-hand side and initial guess (overwritten with the solution).
     M : object or None
-        Preconditioner with the same ``matvec`` interface.
+        Preconditioner with the same ``matvec`` interface. ``restart`` more vectors
+        are stored unless it is marked with :func:`mark_linear`.
     tol, atol : float
         Relative and absolute tolerances.
     restart, maxiter : int
@@ -226,7 +273,14 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
     # zeroed, not empty: operators are called with beta = 0 on these buffers,
     # and an operator that computes beta * y would turn garbage nan into nan
     V = [space.zeros_like(b) for _ in range(m + 1)]
-    Z = V if M is None else [space.zeros_like(b) for _ in range(m)]
+    single = M is not None and is_linear(M)
+    if M is None:
+        Z = V
+    elif single:  # M v_j is only needed until the operator is applied to it
+        z = space.zeros_like(b)
+        Z = [z] * m
+    else:
+        Z = [space.zeros_like(b) for _ in range(m)]
     target = max(tol * space.norm(b), atol)
 
     op.matvec(x, b, r, -1.0, 1.0)  # r = b - A x
@@ -271,10 +325,26 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
         y = np.zeros(k, dtype=scalar)
         for i in range(k - 1, -1, -1):
             y[i] = (g[i] - H[i, i + 1:k] @ y[i + 1:]) / H[i, i] if H[i, i] != 0.0 else 0.0
-        for i in range(k):
-            space.axpy(Z[i], x, y[i], 1.0)
+        if single:  # Z y = M (V y); r and V[k] are free now
+            space.copy(V[k], x)
+            for i in range(k):
+                space.axpy(V[i], r, y[i], 0.0 if i == 0 else 1.0)
+            M.matvec(r, z, z, 1.0, 0.0)
+            space.axpy(z, x, 1.0, 1.0)
+        else:
+            for i in range(k):
+                space.axpy(Z[i], x, y[i], 1.0)
         op.matvec(x, b, r, -1.0, 1.0)
         new_beta = space.norm(r)
+        expected = abs(g[k])  # by the least-squares problem, in which the errors of M v_j cancel
+        if single and new_beta > target and (expected <= target or new_beta > ONE_SET_SLACK * expected):
+            # M amplifies so much that M (V y) is not sum_j y_j M v_j to the accuracy needed: form the sum itself
+            space.copy(x, V[k])
+            for i in range(k):
+                M.matvec(V[i], z, z, 1.0, 0.0)
+                space.axpy(z, x, y[i], 1.0)
+            op.matvec(x, b, r, -1.0, 1.0)
+            new_beta = space.norm(r)
         if new_beta >= beta:
             beta = new_beta
             break  # no progress over a whole cycle: stagnation
@@ -337,7 +407,7 @@ def solve_gmres(
     if precond is None or (isinstance(precond, str) and precond == "id"):
         M = None
     elif isinstance(precond, str):
-        M = preconditioner(A, precond)
+        M = mark_linear(preconditioner(A, precond))
     else:
         M = precond
     if method == "fgmres":

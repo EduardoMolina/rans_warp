@@ -29,10 +29,11 @@ implemented in :func:`rans_warp.linalg.krylov.fgmres` from Warp primitives:
   :math:`v_1,\dots,v_m` with modified Gram-Schmidt. The dot products use
   :func:`rans_warp.linalg.reductions.inner_product` and the updates use
   :func:`warp.fem.linalg.array_axpy`; all vectors stay on the device.
-* The preconditioned directions :math:`z_j = M_j^{-1} v_j` are stored, so the
-  preconditioner may change between iterations (*flexible*). The update is
-  :math:`x = x_0 + Z_m y` with :math:`y` minimizing
-  :math:`\|\beta e_1 - \bar H_m y\|`.
+* The update is :math:`x = x_0 + Z_m y` with :math:`y` minimizing
+  :math:`\|\beta e_1 - \bar H_m y\|`, where the columns of :math:`Z_m` are the
+  preconditioned directions :math:`z_j = M_j^{-1} v_j`. They are stored only if
+  the preconditioner may change between iterations (*flexible*, see
+  :ref:`sec-one-basis`).
 * The small Hessenberg least-squares problem is solved on the host with
   Givens rotations, which also give the residual norm at every iteration
   without extra work. Iteration stops as soon as that estimate meets the
@@ -52,6 +53,51 @@ solver on the M3 test problems (see :doc:`../developer_guide/warp_usage`).
 On several GPUs a distributed version of the same FGMRES will be used (see
 :doc:`parallelization`), because Warp's solvers keep all vectors on one
 device.
+
+.. _sec-one-basis:
+
+One or two sets of vectors
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If the preconditioner is the same matrix :math:`M^{-1}` at every iteration, the
+update needs no stored directions:
+
+.. math::
+
+   Z_m y = \sum_j y_j M^{-1} v_j = M^{-1} (V_m y).
+
+The solver then keeps the basis :math:`V` alone, half the memory, and applies the
+preconditioner once more at the end of each cycle. Within a cycle the operations are
+the same as with stored directions, so the residual estimates are too. This holds for
+``ilu0``, ``iluk``, ``ilu0_iterative``, ``line``, ``line_gs`` and the Jacobi kinds, on
+one partition and with additive Schwarz.
+
+In floating point the two sides differ by about :math:`\epsilon\,\|M^{-1}\|\,\|y\|` with
+:math:`\epsilon` the machine precision. That is negligible unless the factors are unstable:
+ILU(0) of the turbulent plate with a first cell of 2e-6 amplifies some basis vectors by
+up to :math:`7\times 10^{14}` at a few steps of the start-up. With stored directions these errors do not
+matter, because :math:`A z_j` is computed from the same :math:`z_j`; with
+:math:`M^{-1}(V_m y)` a cycle there ended at 13 times the residual of the estimate.
+The true residual at the end of the cycle shows the loss. If it exceeds the estimate by
+more than 1 % (:data:`rans_warp.linalg.krylov.ONE_SET_SLACK`), or misses a tolerance that
+the estimate meets, the solver goes back to :math:`x_0` (kept in the last basis vector,
+which is free by then), and forms the sum by applying the preconditioner to every
+:math:`v_j` again. The result is that of stored directions, without their memory, for one
+more application of the preconditioner per iteration of that cycle.
+
+``ilub`` stops its inner iterations when they diverge, so it is not a fixed matrix
+and keeps both sets. An operator says that it is one with
+:func:`rans_warp.linalg.krylov.mark_linear`; for any other operator the solver
+stores the directions.
+
+======================  ================  ==================
+Arrays per vector       ``ilub``          other kinds
+======================  ================  ==================
+Steady flow, adjoint    2                 1
+Frequency domain        4                 2
+======================  ================  ==================
+
+An array has 48 bytes per node, on partitions per local node (owned and halo).
 
 Preconditioners
 ---------------
@@ -232,7 +278,7 @@ of :math:`A` padded with zero blocks on that pattern, so the same
 level-scheduled kernels and graphs are used. The pattern is built once, on the
 host, by a breadth-first search from every row.
 
-The price is memory and parallelism. On the ONERA M6 hexahedral grid (46,417
+The price is memory (half with :ref:`sec-single-factors`) and parallelism. On the ONERA M6 hexahedral grid (46,417
 nodes, RCM order):
 
 .. list-table::
@@ -276,7 +322,8 @@ where :math:`A` is the system matrix at the real CFL number :math:`\sigma`
 (their Algorithm 4). Typical values are :math:`n = 20`,
 :math:`\omega_L = 0.4` and :math:`\sigma_{cap}` = 500–1000. The result is a
 preconditioner that changes from one application to the next (it stops early
-on divergence), hence flexible GMRES. With :math:`n = 1` and
+on divergence), hence flexible GMRES with two sets of vectors
+(:ref:`sec-one-basis`). With :math:`n = 1` and
 :math:`\omega_L = 1` it is one application of ILU(0) of :math:`P`.
 
 The paper factors blocks of 1500–2000 nodes (from a partition that does not
@@ -287,6 +334,99 @@ the whole matrix with the level-scheduled ILU(0) (``preconditioner =
 multi-block version is the GPU step. The dual-CFL matrix
 (:attr:`~rans_warp.solver.ptc.PTCSettings.cfl_cap`) can also be used with a
 single ILU(0) application.
+
+.. _sec-staged:
+
+Storage of the factored matrix
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The matrix to factor is often not the system matrix: with a dual CFL number it
+is :math:`P` above, in the frequency domain :math:`J+\theta\omega M`. The
+factorization overwrites its own copy of it, so :math:`P` is never stored
+separately. :meth:`~rans_warp.linalg.precond.Preconditioner.stage` copies the
+Jacobian into the storage of the factors, the solver adds the pseudo-time term
+and the turbulence scaling there, and
+:meth:`~rans_warp.linalg.precond.Preconditioner.update` factors it in place
+(:mod:`rans_warp.linalg.precond.staged`). The operations are those on a
+separate matrix, so the results are the same to the last bit (tested).
+
+A steady run with ``ilu0`` or ``iluk`` therefore holds two matrices, the
+Jacobian and the factors, for any ``cfl_cap`` and any number of partitions
+(the factors of a partition are copied directly from the rows and columns of
+its subdomain). ``ilub`` is the same on one partition; on several it also
+keeps the subdomain matrix, which it multiplies with. ``ilu0_iterative``,
+``line``, ``line_gs`` and the block-Jacobi kinds do not factor in place: with a
+dual CFL number or on several partitions they hold one more matrix.
+
+.. _sec-single-factors:
+
+Factors in single precision
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The factors only have to approximate the matrix, and ILU(0) drops far more than
+the last digits of a double. With ``ilu_precision = "single"``
+(:attr:`~rans_warp.solver.ptc.PTCSettings.ilu_precision`; also in ``[adjoint]`` and
+``[lfd]``) the blocks of :math:`L`, :math:`U` and :math:`U_{ii}^{-1}` of ``ilu0``,
+``iluk``, ``ilub`` and ``ilu0_iterative`` are stored in single precision, half the
+memory. The default is ``"double"``.
+
+Only the stored numbers are rounded, by a relative :math:`6\times10^{-8}`:
+
+* The matrix, all vectors and the residuals stay in double precision, and so does every
+  operation of the factorization and of the triangular solves. GMRES measures its
+  convergence on :math:`\|b-Ax\|` with the double-precision matrix, so the solutions
+  reach the same tolerances, :math:`10^{-11}` included (tested), and the nonlinear
+  residual drops as far.
+* The preconditioner is the exact inverse of slightly different factors: still one
+  fixed matrix, linear to double-precision round-off, so one set of Krylov vectors is
+  enough as before (:ref:`sec-one-basis`).
+* The matrix to factor is built in the storage of the factors (:ref:`sec-staged`), so
+  the pseudo-time term, the residual smoothing and the scaling of the turbulence
+  unknown are added to blocks that are already rounded.
+
+What can change is the number of Krylov vectors. On ordinary cases it does by one or
+two (:doc:`../verification/index`). Where the factors amplify strongly, it depends on
+round-off in double precision too, and rounding to single precision moves it by more.
+Vectors of GMRES(80) to a tolerance of :math:`10^{-3}` with ILU(0), for four matrices of
+the turbulent flat plate (first cell :math:`2\times10^{-6}`), with the factors in double
+precision, in single precision, and in single precision with five random roundings:
+
+.. list-table::
+   :header-rows: 1
+
+   * - CFL number
+     - double
+     - single
+     - random roundings
+   * - :math:`6.7\times10^3`
+     - 150
+     - 150
+     - 68, 70, 72, 73, 77
+   * - :math:`9.0\times10^3`
+     - 79
+     - 133
+     - 80, 141, 143, 160, 318
+   * - :math:`1.2\times10^4`
+     - 146
+     - 141
+     - 146, 149, 152, 227, 230
+   * - :math:`1.3\times10^4`
+     - 139
+     - 145
+     - 80, 137, 144, 145, 148
+
+Single precision can thus cost vectors in a single solve of such a case. Over the whole
+flat plate run it did not (:doc:`../verification/index`). If the linear solves of
+a case reach ``linear_maxiter`` only in single precision, use the default.
+
+On a GPU the triangular solves gain time, but a factorization with fill takes longer: on
+ONERA M6 (L40S) the solves were 7 to 9 % faster and the set-up of ILU(1) and ILU(2) took 1.5
+times as long (:doc:`../verification/index`). On the high-lift wing of ``cases/HLPW6-TC1``, whose
+residual stalls in either precision, the only run with single precision converged worse than the
+one with double precision. The factors do not explain it: from the same two states and at CFL
+numbers of 100, :math:`10^3` and :math:`10^4`, the solves with double and single precision differ by at
+most three vectors and 6 % in the linear residual. Runs on a GPU differ by round-off, because the
+contributions of the cells are added in any order, and such a case magnifies that.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).

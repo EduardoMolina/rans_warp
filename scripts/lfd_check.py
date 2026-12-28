@@ -96,7 +96,7 @@ def main(argv=None) -> int:
     cfg, ref = case.lfd, case.reference
     log = lambda s: print(s, flush=True)  # noqa: E731
     st = LinearizedSettings(linear_tol=1e-5, linear_restart=cfg.linear_restart, linear_maxiter=cfg.linear_maxiter,
-                            preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill,
+                            preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, ilu_precision=cfg.ilu_precision,
                             turbulence_scale=case.solver.turbulence_scale, schwarz_overlap=case.solver.schwarz_overlap)
     log("steady state")
     base = solve_newton(disc, X.numpy(), args.drop * start.initial_residual, st, log=log)

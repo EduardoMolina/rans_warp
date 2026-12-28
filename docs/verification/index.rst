@@ -123,7 +123,18 @@ and :doc:`../theory_manual/temporal_nonlinear`.
   Jacobian and to the same solution; large updates are limited, and the
   CFL rule (:func:`~rans_warp.solver.ptc.next_cfl`) is tested case by case.
 * **FGMRES**: exact solutions of small dense, block-sparse and flexible
-  (varying preconditioner) systems; agreement with Warp's GMRES.
+  (varying preconditioner) systems; agreement with Warp's GMRES. With one set of
+  vectors (:ref:`sec-one-basis`): every kind marked as a fixed matrix is linear to
+  round-off, and the iterations and the true residual are those of two sets, serial,
+  on 3 partitions and in complex arithmetic. With a preconditioner that amplifies one
+  direction by :math:`10^{13}` the residual of a cycle is still that of two sets, and a
+  recomputed update is theirs bit by bit.
+* **Factors in single precision** (:ref:`sec-single-factors`): the stored numbers are
+  those of a NumPy ILU(0) in double precision that rounds what it stores, and the
+  triangular solves with them are exact to :math:`10^{-14}`. A small turbulent plate
+  converges to :math:`10^{-9}` in the same 17 steps with ``ilu0``, ``iluk`` and ``ilub``, and solves with
+  :math:`J`, :math:`J^T` and in the frequency domain reach :math:`10^{-11}`, serial and
+  on 3 partitions. The peak memory falls by exactly half of the factors.
 
 Order of accuracy (manufactured solution)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -633,7 +644,9 @@ The zero-pressure-gradient plate of the NASA Turbulence Modeling Resource
 behind a symmetry plane of length 0.33, hexahedra (12 cells upstream, 48
 along the plate, 48 across with a geometric wall spacing of
 :math:`2\times10^{-6}`, 5978 nodes). The run converges to :math:`10^{-9}`
-relative in 102 PTC steps (33 minutes on the CPU device). The skin friction at
+relative in 147 PTC steps (25 minutes on the CPU device). The number of steps
+depends on round-off: seven runs that differ in the last digit of a state, the
+form of the GMRES update or the use of JFNK took 105 to 147. The skin friction at
 :math:`x = 0.97` is 0.002669, 1.5 % below the TMR SA value of about 0.00271 on
 its finest grids, with :math:`y^+ = 0.37` at the first node. Between
 :math:`x = 0.3` and 1.9 the skin friction is 6–9 % below the correlation
@@ -649,7 +662,11 @@ its finest grids, with :math:`y^+ = 0.37` at the first node. Between
    :alt: Skin friction along the turbulent flat plate, slightly below the
          turbulent correlation and on top of the TMR SA value at x = 0.97.
 
-Two solver settings were needed:
+With the ILU factors in single precision (:ref:`sec-single-factors`) it takes 131
+steps and 22,251 Krylov vectors instead of 25,528, to the same skin friction and drag
+in nine and eight digits.
+
+Three solver settings were needed:
 
 * **CFL ramp through the transient**: the residual rises by more than an order of
   magnitude while the turbulent boundary layer develops. With the default
@@ -663,6 +680,10 @@ Two solver settings were needed:
   :math:`10^{-5}`–:math:`10^{-6}` in 200–300 steps. Reverse Cuthill-McKee
   ordering (:func:`~rans_warp.mesh.ordering.rcm_order`) with ILU(0) and
   GMRES(80) converges.
+* **No JFNK** (``jfnk = false``): with the default ``jfnk_epsilon`` the matrix-free
+  solves fail from about step 47 on (450 to 950 times above their tolerance
+  after 400 vectors at the three states checked), and every step is then repeated with
+  the assembled Jacobian. The result is the same, but the run took 2.3 to 3 hours.
 
 Airfoil and wing cases (DPW-8 OAT15A, W1)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1633,6 +1654,34 @@ relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver
   times as many levels (:ref:`sec-iluk`), which a GPU works off one after the other. ILU(1) remains the default, because ILU(0) fails on the flat plate above.
   Four GPUs take more than twice as long as one on this small grid: the time per vector does not fall, and the Schwarz preconditioner needs 2.2 times the vectors.
 
+  **Factors in single precision** (:ref:`sec-single-factors`; user run on an L40S, 2026-12-28). The steady flow converges in 61 steps to 4.6e-12 of the first
+  residual with either precision, with 1504 (double) and 1519 (single) Krylov vectors in 596 and 544 s (without the first step), to the same :math:`C_L` 0.271668
+  and :math:`C_D` 0.0182939. The solves above take the same number of vectors with either precision, and the slopes agree to 10 digits:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - Time [s], :math:`J` / :math:`J^T`, double
+       - single
+       - Set-up [s], double
+       - single
+     * - ILU(0)
+       - 21.8 / 24.6
+       - 20.2 / 23.0
+       - 0.6
+       - 0.8
+     * - ILU(1)
+       - 38.7 / 42.2
+       - 35.9 / 39.0
+       - 2.8
+       - 4.1
+     * - ILU(2)
+       - 78.9 / 87.2
+       - 72.2 / 79.3
+       - 28.7
+       - 43.1
+
   All solves give a pressure lift slope of 0.0925181 per degree. Converged runs at
   :math:`\alpha \pm 0.002` degrees give the same number to 4.5e-7 (central difference, fixed force
   directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure
@@ -2553,7 +2602,7 @@ the difference of the 12 % profile. Compressibility, which the theory leaves out
      - 159
      - 135
 
-**Memory.** The matrices and the stored Krylov vectors take most of it: three matrices, the factors, and four nodal arrays per vector. The first three columns are for pitch
+**Memory.** The matrices and the stored Krylov vectors take most of it: two matrices, the factors (:ref:`sec-staged`), and two nodal arrays per vector (:ref:`sec-one-basis`). The first three columns are for pitch
 of the turbulent ONERA M6 at :math:`k = 0.05` to 1e-5, on four partitions (CPU). The last one is computed for the grid of the Benchmark Supercritical Wing (2,968,550 nodes, 57.7 million blocks,
 16.8 GB per matrix; ILU(1) has 2.23 times the entries of the matrix, from a sample of 4,000 rows), without the discretization and the overlap of the partitions, which add an estimated 10 %:
 
@@ -2567,21 +2616,22 @@ of the turbulent ONERA M6 at :math:`k = 0.05` to 1e-5, on four partitions (CPU).
    * - 1
      - 200
      - 522
-     - 202 GB
+     - 128 GB
    * - 1
      - 80
      - 608
-     - 134 GB
+     - 94 GB
    * - 1
      - 60
      - 680
-     - 122 GB
+     - 88 GB
    * - 0
      - 80
      - 1072
-     - 113 GB
+     - 73 GB
 
-The derivatives of lift, drag and moment agree between the four runs to 2e-5 of their magnitude.
+The derivatives of lift, drag and moment agree between the four runs to 2e-5 of their magnitude. With ``ilu_precision = "single"`` in ``[lfd]``
+(:ref:`sec-single-factors`) the memory falls by another 19 GB with ILU(1) and 8 GB with ILU(0).
 
 .. _sec-results-aeroelastic:
 

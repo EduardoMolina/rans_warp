@@ -78,11 +78,12 @@ max_iterations = 300
 rel_tol = 1e-8
 turbulence_scale = 1000.0
 
-[lfd]                                  # memory on this grid, all GPUs together, estimated: about 150 GB; 225 GB with the default restart of 200
+[lfd]                                  # memory on this grid, all GPUs together, estimated: about 105 GB; 140 GB with the default restart of 200
 linear_tol = 1e-5
 linear_restart = 80                    # ONERA M6 on four partitions: 608 vectors instead of 522, same forces
 linear_maxiter = 5000
-# ilu_fill = 0                         # if the memory is still too small: 21 GB less, and 1.8 times the vectors on ONERA M6
+# ilu_precision = "single"             # if the memory is still too small: about 20 GB less (not run on this case)
+# ilu_fill = 0                         # or 21 GB less, and 1.8 times the vectors on ONERA M6
 
 [aeroelastic]
 structure = "structure.json"

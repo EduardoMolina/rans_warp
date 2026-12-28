@@ -8,14 +8,24 @@
 #   python scripts/download_hlpw6_tc1.py               # level a; b ... g are finer
 # Not given by the test case, chosen as in cases/DPW8-W1: chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic walls.
 # Solver settings: those of cases/DPW8-W1, without shock capturing (M 0.2). They have not been tuned here.
-# Memory: 19.6 million Jacobian blocks, 5.6 GB per matrix; three matrices (Jacobian, dual-CFL, ILU) and the
-# Krylov vectors take about 39 GB in total, so the grid does not fit on one 24 GB GPU: 4 partitions below.
+# Memory: 19.6 million Jacobian blocks, 5.6 GB per matrix. Two matrices (Jacobian, ILU), the Krylov vectors (5.4 GB) and
+# the rest take 24.4 GB in total, so the grid does not fit on one 24 GB GPU: 4 partitions below, at most 6.8 GB each.
+# ilu_precision = "single" in [solver] stores the ILU factors in half the memory: at most 6.0 GB each, 21.5 GB on one
+# GPU (peaks of Warp's pool, L40S, 2026-12-28; about 1 GB more per card). To measure it, in two steps:
+#   python scripts/memory_check.py cases/HLPW6-TC1/case.toml [--ilu-precision single]
 # Status (2026-12-24, user, 4x A10G, alpha 10, 4.3 h): with cfl_max 1e4, 100 vectors and JFNK the residual fell from
 # 1.3e-1 (step 113) to 5.54e-7 (step 341): CL 1.18715, CD 0.15568, CM -0.10154. rel_tol was not met: the line search
 # then rejects every step down to cfl_min, because the steady residual jumps by 8.1e-7 for any step, however small.
 # Earlier runs met such a jump (1.56e-2) near 5e-4 to 2e-3; there it vanished with tau and the SUPG source frozen, and
 # evaluations repeated to 1.5e-9. Cells and reason open:
 #   python scripts/residual_check.py cases/HLPW6-TC1/case.toml --restart cases/HLPW6-TC1/output/tc1_4a_a10_restart.h5
+# 2026-12-28 (user, 4x L40S, 500 steps, 3.3 h): the first residual is 7.83; the lowest was 1.0e-6 of it (step 469) with
+# ilu_precision = "double", and 5.6e-6 (step 373) with "single", which then rose again to 1e-3 (CL 1.18751, CD 0.15570,
+# CM -0.10162). Its last steps are limited next to the inboard slat bracket (7.5, 7.4, -0.93). The precision does not
+# explain the difference: one step from the last state of either run takes the same vectors with both (CFL 100: 14 and 14,
+# 5 and 5; 1000: 92 and 95, 57 and 58). Runs on a GPU are not repeatable to the last bit, and this case is sensitive.
+# At CFL 1e4 the solves stop at 100 vectors with linear residuals of 0.18 and 0.016, with either precision: a lower
+# cfl_max or ILU(1) may help (not tried).
 # Run:  rans-warp run cases/HLPW6-TC1/case.toml
 
 [mesh]
@@ -93,5 +103,5 @@ restart_interval = 10                  # output/tc1_4a_a10_restart.h5; continue 
 device = "cuda:0"
 
 [parallel]
-partitions = 4                         # one per GPU; 1 needs a single GPU of about 48 GB or more
+partitions = 4                         # one per GPU; 1 needs a single GPU of more than about 24 GB
 devices = "auto"

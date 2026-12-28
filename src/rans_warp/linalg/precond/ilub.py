@@ -38,6 +38,7 @@ import warp.sparse as wps
 from warp.optim.linear import LinearOperator
 
 from rans_warp.linalg.graph import GraphRunner
+from rans_warp.linalg.krylov import mark_linear
 from rans_warp.linalg.precond.ilu import BlockILU0
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
@@ -121,6 +122,8 @@ class BlockILUSmoother:
         (:func:`rans_warp.linalg.graph.capture_default`).
     component_threads : bool or None, optional
         Passed to :class:`BlockILU0`.
+    precision : {"double", "single"}, optional
+        Precision of the stored factors, passed to :class:`BlockILU0`.
 
     Attributes
     ----------
@@ -135,7 +138,7 @@ class BlockILUSmoother:
 
     def __init__(self, pattern: SparsityPattern, sweeps: int = 20, relaxation: float = 0.4, tol: float = 0.0,
                  divergence: float = 1.0e6, check_divergence: bool = True, capture: bool | None = None,
-                 component_threads: bool | None = None):
+                 component_threads: bool | None = None, precision: str = "double"):
         if sweeps < 1:
             raise ValueError("sweeps must be at least 1")
         if not 0.0 < relaxation < 2.0:
@@ -146,7 +149,8 @@ class BlockILUSmoother:
         self.tol = float(tol)
         self.divergence = float(divergence)
         self.check_divergence = bool(check_divergence)
-        self.ilu = BlockILU0(pattern, "levels", "levels", capture=capture, component_threads=component_threads)
+        self.ilu = BlockILU0(pattern, "levels", "levels", capture=capture, component_threads=component_threads,
+                             precision=precision)
         self.A: wps.BsrMatrix | None = None
         dev = self.device = pattern.device
         n = pattern.n_rows
@@ -170,6 +174,11 @@ class BlockILUSmoother:
     def capture(self) -> bool:
         """bool: Whether applications are replayed as graphs."""
         return self._graph.enabled
+
+    @property
+    def is_linear(self) -> bool:
+        """bool: Whether an application is a fixed linear map: no stopping test, or only one iteration."""
+        return self.sweeps == 1 or not (self.tol > 0.0 or self.check_divergence)
 
     @property
     def last_iterations(self) -> int:
@@ -196,8 +205,24 @@ class BlockILUSmoother:
         BlockILUSmoother
             ``self``.
         """
+        self.ilu.load(A if P is None else P)
+        return self.factorize_loaded(A)
+
+    def factorize_loaded(self, A: wps.BsrMatrix) -> BlockILUSmoother:
+        """Set the system matrix and factor the matrix already loaded into :attr:`ilu` (:meth:`BlockILU0.load`).
+
+        Parameters
+        ----------
+        A : warp.sparse.BsrMatrix
+            System matrix, kept by reference.
+
+        Returns
+        -------
+        BlockILUSmoother
+            ``self``.
+        """
         self.A = A
-        self.ilu.factorize(A if P is None else P)
+        self.ilu.factorize_loaded()
         return self
 
     def apply(self, v: wp.array, x: wp.array) -> None:
@@ -259,4 +284,5 @@ class BlockILUSmoother:
                               wp.float64(0.0 if beta == 0.0 else beta)],
                       outputs=[z], device=dev)
 
-        return LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        op = LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        return mark_linear(op) if self.is_linear else op

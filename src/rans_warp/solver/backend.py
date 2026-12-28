@@ -137,10 +137,6 @@ class SerialBackend:
         """Number of stored blocks (a launch size)."""
         return A.values.shape[0]
 
-    def copy_values(self, dst, src) -> None:
-        """``dst = src`` for matrices on the same pattern."""
-        wp.copy(dst.values, src.values)
-
     # -- solvers --------------------------------------------------------------
     def preconditioner(self, st):
         """The preconditioner the settings select."""
@@ -148,7 +144,7 @@ class SerialBackend:
                               coords=self.disc.mesh.coords if st.preconditioner.startswith("line") else None,
                               line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
                               ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation,
-                              ilu_fill=st.ilu_fill)
+                              ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision)
 
     def gmres(self, A, b, x, M, st) -> KrylovResult:
         """Solve :math:`Ax = b` (``x`` holds the initial guess)."""
@@ -259,16 +255,12 @@ class DistributedBackend(SerialBackend):
     def n_blocks(self, A):
         return PerPart(m.values.shape[0] for m in A.mats)
 
-    def copy_values(self, dst, src) -> None:
-        for a, b in zip(dst.mats, src.mats):
-            wp.copy(a.values, b.values)
-
     def preconditioner(self, st):
         return AdditiveSchwarz(st.preconditioner, self.disc.patterns, self.layout, overlap=st.schwarz_overlap,
                                sweeps=st.ilu_sweeps, trisolve_sweeps=st.ilu_trisolve_sweeps,
                                line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
                                ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation,
-                               ilu_fill=st.ilu_fill)
+                               ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision)
 
     def gmres(self, A, b, x, M, st) -> KrylovResult:
         return distributed_fgmres(A, b, x, M, tol=st.linear_tol, restart=st.linear_restart,

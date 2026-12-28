@@ -337,7 +337,8 @@ Sections
         - Relative GMRES tolerance per step (1e-2 is usually enough).
       * - ``linear_restart``, ``linear_maxiter``
         - 30, 300
-        - GMRES restart length and iteration limit.
+        - GMRES restart length and iteration limit. Each of the ``linear_restart``
+          vectors takes 48 bytes per node, twice that with ``ilub``.
       * - ``max_change``
         - 0.2
         - Largest relative change of density and pressure per step.
@@ -409,6 +410,13 @@ Sections
           ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
+      * - ``ilu_precision``
+        - ``"double"``
+        - Precision in which the factors of ``"ilu0"``, ``"iluk"``, ``"ilub"`` and
+          ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
+          matrix, the vectors and all arithmetic stay double, so the solution and the
+          attainable residual are the same, but the number of Krylov vectors
+          can change (:ref:`sec-single-factors`). An error for the other preconditioners.
       * - ``schwarz_overlap``
         - 1
         - Partitioned runs (``[parallel]``): node levels of overlap of the
@@ -491,10 +499,11 @@ file (``--state FILE`` for another one) and prints the gradients with respect to
    parameters = ["alpha", "mach"]       # also beta, reynolds
    shape = false                        # gradients in the wall shape too
    linear_tol = 1e-8
-   linear_restart = 200                 # Krylov vectors kept (two nodal arrays each)
+   linear_restart = 200                 # Krylov vectors kept (one nodal array each)
    linear_maxiter = 2000
    preconditioner = "iluk"
    ilu_fill = 1
+   ilu_precision = "double"             # "single": half the memory of the factors
 
 ``--coefficients CD,CL`` and ``--parameters alpha`` override the lists. Each coefficient takes one linear
 solve; parameters cost two residual evaluations each. ``turbulence_scale``, ``schwarz_overlap`` and
@@ -535,7 +544,7 @@ from complex linear solves (:doc:`../theory_manual/lfd`). The section ``[lfd]``:
    pitch_center = [0.25, 0.0, 0.0]          # default: [reference] moment_center
    mesh_motion = "rigid"                    # the whole mesh moves; "deforming": the far field stays at rest
    shift = 1.0                              # the preconditioner factorizes J + shift omega M
-   linear_tol = 1e-8                        # linear_restart, linear_maxiter, preconditioner, ilu_fill as in [adjoint]
+   linear_tol = 1e-8                        # linear_restart, linear_maxiter, preconditioner, ilu_fill, ilu_precision as in [adjoint]
 
 ``pitch`` turns the body about the :math:`y` axis, nose up, and gives loads per radian. ``plunge`` moves it along :math:`+z`, per
 reference length. A coefficient :math:`\hat C` means :math:`C(t)=C_0+\operatorname{Re}(\hat C\,a\,e^{i\omega t})` for the motion

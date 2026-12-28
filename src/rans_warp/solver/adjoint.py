@@ -335,8 +335,8 @@ def run_adjoint(case: CaseConfig, state: str | Path | None = None, mesh: Unstruc
 
     settings = LinearizedSettings(
         linear_tol=adj.linear_tol, linear_restart=adj.linear_restart, linear_maxiter=adj.linear_maxiter,
-        preconditioner=adj.preconditioner, ilu_fill=adj.ilu_fill, turbulence_scale=case.solver.turbulence_scale,
-        schwarz_overlap=case.solver.schwarz_overlap)
+        preconditioner=adj.preconditioner, ilu_fill=adj.ilu_fill, ilu_precision=adj.ilu_precision,
+        turbulence_scale=case.solver.turbulence_scale, schwarz_overlap=case.solver.schwarz_overlap)
     adjoints = solve_adjoint(disc, X, adj.coefficients, case.reference, settings, report)
     gradients = {k: {p: float(dC[k][p] - np.sum(a.field * dR[p])) for p in adj.parameters} for k, a in adjoints.items()}
     converged = all(a.linear.converged for a in adjoints.values())
