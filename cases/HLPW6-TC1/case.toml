@@ -21,8 +21,11 @@
 #   python scripts/residual_check.py cases/HLPW6-TC1/case.toml --restart cases/HLPW6-TC1/output/tc1_4a_a10_restart.h5
 # 2026-12-28 (user, 4x L40S, 500 steps, 3.3 h): the first residual is 7.83; the lowest was 1.0e-6 of it (step 469) with
 # ilu_precision = "double", and 5.6e-6 (step 373) with "single", which then rose again to 1e-3 (CL 1.18751, CD 0.15570,
-# CM -0.10162). Its last steps are limited next to the inboard slat bracket (7.5, 7.4, -0.93). Whether the precision or
-# chance makes the difference is open (runs on a GPU are not repeatable to the last bit); until then use "double" here.
+# CM -0.10162). Its last steps are limited next to the inboard slat bracket (7.5, 7.4, -0.93). The precision does not
+# explain the difference: one step from the last state of either run takes the same vectors with both (CFL 100: 14 and 14,
+# 5 and 5; 1000: 92 and 95, 57 and 58). Runs on a GPU are not repeatable to the last bit, and this case is sensitive.
+# At CFL 1e4 the solves stop at 100 vectors with linear residuals of 0.18 and 0.016, with either precision: a lower
+# cfl_max or ILU(1) may help (not tried).
 # Run:  rans-warp run cases/HLPW6-TC1/case.toml
 
 [mesh]

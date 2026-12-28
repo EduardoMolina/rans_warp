@@ -423,7 +423,10 @@ On a GPU the triangular solves gain time, but a factorization with fill takes lo
 ONERA M6 (L40S) the solves were 7 to 9 % faster and the set-up of ILU(1) and ILU(2) took 1.5
 times as long (:doc:`../verification/index`). On the high-lift wing of ``cases/HLPW6-TC1``, whose
 residual stalls in either precision, the only run with single precision converged worse than the
-one with double precision. The reason is open; use the default there.
+one with double precision. The factors do not explain it: from the same two states and at CFL
+numbers of 100, :math:`10^3` and :math:`10^4`, the solves with double and single precision differ by at
+most three vectors and 6 % in the linear residual. Runs on a GPU differ by round-off, because the
+contributions of the cells are added in any order, and such a case magnifies that.
 
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).
