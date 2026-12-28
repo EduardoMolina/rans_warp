@@ -7,7 +7,7 @@ import warp as wp
 from rans_warp.discretization.euler import EulerSettings
 from rans_warp.physics import variables as var
 from rans_warp.physics.gas import GAMMA, primitive_to_conservative
-from rans_warp.types import mat66d, vec6d
+from rans_warp.types import mat36d, mat66d, vec6d
 
 
 def _prim_states(n=7, seed=0):
@@ -68,6 +68,28 @@ def test_warp_functions_match_numpy_and_finite_differences(cpu_device):
     Mp = _evaluate(Q + h * V, V, var.PRIMITIVE)[2]
     Mm = _evaluate(Q - h * V, V, var.PRIMITIVE)[2]
     np.testing.assert_allclose(D, (Mp - Mm) / (2 * h), rtol=1e-7, atol=1e-8)
+
+
+@wp.kernel
+def _tangent_kernel(X: wp.array(dtype=vec6d), v: wp.array(dtype=vec6d), w: wp.array(dtype=vec6d), GX: wp.array(dtype=mat36d),
+                    vs: int, Mv: wp.array(dtype=vec6d), Dvw: wp.array(dtype=vec6d), G: wp.array(dtype=mat36d)):
+    i = wp.tid()
+    Mv[i] = var.state_tangent(X[i], v[i], vs)
+    Dvw[i] = var.state_second(X[i], v[i], w[i], vs)
+    G[i] = var.state_gradient(X[i], GX[i], vs)
+
+
+@pytest.mark.parametrize("vs", [var.CONSERVATIVE, var.PRIMITIVE])
+def test_products_with_the_jacobian_match_the_matrices(cpu_device, vs):
+    Q, v, w = _prim_states(), _prim_states(seed=1), _prim_states(seed=2)
+    GX = np.random.default_rng(3).normal(size=(len(Q), 3, 6))
+    args = [wp.array(a, dtype=t, device=cpu_device) for a, t in ((Q, vec6d), (v, vec6d), (w, vec6d), (GX, mat36d))]
+    out = [wp.empty(len(Q), dtype=t, device=cpu_device) for t in (vec6d, vec6d, mat36d)]
+    wp.launch(_tangent_kernel, dim=len(Q), inputs=[*args, vs], outputs=out, device=cpu_device)
+    M, D = _evaluate(Q, v, vs)[2:]
+    np.testing.assert_allclose(out[0].numpy(), np.einsum("irc,ic->ir", M, v), rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(out[1].numpy(), np.einsum("irc,ic->ir", D, w), rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(out[2].numpy(), np.einsum("irc,ijc->ijr", M, GX), rtol=1e-13, atol=1e-13)
 
 
 def test_conservative_set_is_the_identity(cpu_device):

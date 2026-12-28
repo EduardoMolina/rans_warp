@@ -80,8 +80,8 @@ from enum import IntEnum
 import numpy as np
 import warp as wp
 import warp.sparse as wps
-from warp.fem.linalg import inverse_qr
 
+from rans_warp.linalg.bsr_tools import block_entries
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity, find_block
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.geometry import (
@@ -90,10 +90,15 @@ from rans_warp.mesh.geometry import (
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import FreeStream
-from rans_warp.physics.inviscid import GAMMA1, abs_jacobian, abs_jacobian_apply, flux, flux_jacobian, flux_jacobian_dir
+from rans_warp.physics.inviscid import (
+    GAMMA1, abs_jacobian, abs_jacobian_apply, abs_jacobian_inverse, abs_jacobian_terms, flux, flux_divergence,
+    flux_divergence_tangent, flux_jacobian, flux_tensor, flux_tensor_second, flux_tensor_tangent, sound_speed, vec11d,
+    velocity,
+)
 from rans_warp.physics.sa_neg import SIGMA, sa_eddy_viscosity, sa_fn, sa_source_tangent
 from rans_warp.physics.variables import (
-    from_conservative, state_conservative, state_jacobian, state_jacobian_dir, to_conservative, variable_set_id,
+    from_conservative, state_conservative, state_gradient, state_jacobian, state_second, state_tangent, to_conservative,
+    variable_set_id,
 )
 from rans_warp.physics.viscous import ViscousParams, viscosity, viscous_params
 from rans_warp.types import mat36d, mat66d, vec6d
@@ -159,6 +164,7 @@ _W_VORT = wp.constant(wp.float64(LARSSON_DENOMINATOR[0]))
 _W_SOUND = wp.constant(wp.float64(LARSSON_DENOMINATOR[1]))
 _SMOOTHING = wp.constant(wp.float64(LARSSON_SMOOTHING))
 _mat83d = wp.types.matrix(shape=(8, 3), dtype=wp.float64)
+mat86d = wp.types.matrix(shape=(8, 6), dtype=wp.float64)  # one vec6d per node of the largest cell
 _HALF_PI = wp.constant(wp.float64(0.5 * math.pi))
 
 
@@ -268,6 +274,9 @@ class CellCoefficients:
     dt: dict[CellType, wp.array]
     strong_source: dict[CellType, wp.array] | None = None
     rc_hessian: wp.array | None = None
+    #: RANS: whether ``strong_source`` contains the SA source at the quadrature points. ``False`` only inside a residual
+    #: evaluation at the state of the coefficients, where the volume kernel adds the value that it computes itself.
+    sa_in_source: bool = True
 
 
 # ----------------------------------------------------------------------------
@@ -298,6 +307,50 @@ def _state_gradient(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), 
 
 
 @wp.func
+def _gradient(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), e: int, jinv_t: wp.mat33d,
+              dN: wp.array3d(dtype=wp.float64), q: int) -> mat36d:
+    """:math:`G_{jc} = \\partial_j U_c` at a quadrature point of a cell."""
+    G = mat36d()
+    for b in range(conn.shape[1]):
+        g = _grad_n(jinv_t, dN, q, b)
+        Ub = U[conn[e, b]]
+        for j in range(3):
+            for c in range(6):
+                G[j, c] += g[j] * Ub[c]
+    return G
+
+
+@wp.func
+def _row(G: mat36d, j: int) -> vec6d:
+    return vec6d(G[j, 0], G[j, 1], G[j, 2], G[j, 3], G[j, 4], G[j, 5])
+
+
+@wp.func
+def _cons_gradient(GX: mat36d, M: mat66d) -> mat36d:
+    """Conservative gradient :math:`\\partial_j U = M\\,\\partial_j X` (rows: directions)."""
+    return GX * wp.transpose(M)
+
+
+@wp.func
+def _unit(c: int) -> vec6d:
+    """Unit vector :math:`\\mathbf e_c`."""
+    zero = wp.float64(0.0)
+    one = wp.float64(1.0)
+    return vec6d(wp.where(c == 0, one, zero), wp.where(c == 1, one, zero), wp.where(c == 2, one, zero),
+                 wp.where(c == 3, one, zero), wp.where(c == 4, one, zero), wp.where(c == 5, one, zero))
+
+
+@wp.func
+def _gradient_tangent(X: vec6d, GX: mat36d, v: vec6d, Mv: vec6d, Nb: wp.float64, gb: wp.vec3d, vs: int) -> mat36d:
+    """Derivative of the conservative gradient along ``v`` at a node with shape function ``Nb`` and its gradient ``gb``.
+
+    :math:`\\delta(\\partial_j U) = \\partial_j\\phi_b\\, M v + \\phi_b\\, M'[\\partial_j X]\\, v`, with ``Mv`` = :math:`M v`.
+    """
+    return wp.matrix_from_rows(gb[0] * Mv + Nb * state_second(X, GX[0], v, vs), gb[1] * Mv + Nb * state_second(X, GX[1], v, vs),
+                               gb[2] * Mv + Nb * state_second(X, GX[2], v, vs))
+
+
+@wp.func
 def _interp_scalar(v: wp.array(dtype=wp.float64), conn: wp.array2d(dtype=wp.int32), e: int,
                    N: wp.array2d(dtype=wp.float64), q: int) -> wp.float64:
     s = wp.float64(0.0)
@@ -307,24 +360,23 @@ def _interp_scalar(v: wp.array(dtype=wp.float64), conn: wp.array2d(dtype=wp.int3
 
 
 @wp.func
-def _inverse6(A: mat66d) -> mat66d:
-    return inverse_qr(A)
-
-
-@wp.func_grad(_inverse6)
-def _inverse6_adjoint(A: mat66d, adj_ret: mat66d):
-    """:math:`\\bar A = -A^{-T}\\bar B A^{-T}` for :math:`B = A^{-1}` (Warp's QR is not differentiated correctly)."""
-    T = wp.transpose(inverse_qr(A))
-    wp.adjoint[A] += -(T * adj_ret * T)
+def _abs_jacobian_terms(U: vec6d, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64), eps: wp.float64) -> vec11d:
+    u = velocity(U)
+    c = sound_speed(U)
+    s = vec11d()
+    for k in range(dNc.shape[1]):
+        s += abs_jacobian_terms(u, c, _grad_n(jinv_t, dNc, 0, k), eps)
+    return s
 
 
 @wp.func
-def _abs_jacobian_sum(U: vec6d, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64), eps: wp.float64) -> mat66d:
-    """:math:`\\sum_k |A_{\\nabla\\phi_k}(U)|` over the nodes of a cell, gradients at its center."""
-    s = mat66d()
-    for k in range(dNc.shape[1]):
-        s += abs_jacobian(U, _grad_n(jinv_t, dNc, 0, k), eps)
-    return s
+def _tau_matrix(U: vec6d, jinv_t: wp.mat33d, dNc: wp.array3d(dtype=wp.float64), eps: wp.float64, d_flow: wp.float64,
+                d_sa: wp.float64) -> mat66d:
+    """:math:`\\bigl(\\sum_k |A_{\\nabla\\phi_k}(U)| + D\\bigr)^{-1}` over the nodes of a cell, gradients at its center.
+
+    :math:`D` is ``d_flow`` in the first five equations and ``d_sa`` in the SA equation.
+    """
+    return abs_jacobian_inverse(U, _abs_jacobian_terms(U, jinv_t, dNc, eps), d_flow, d_sa)
 
 
 @wp.func
@@ -377,8 +429,36 @@ def _temperature(U: vec6d) -> wp.float64:
 
 @wp.func
 def _strong_residual(Uh: vec6d, gx: vec6d, gy: vec6d, gz: vec6d, S: vec6d) -> vec6d:
-    return (flux_jacobian(Uh, wp.vec3d(1.0, 0.0, 0.0)) * gx + flux_jacobian(Uh, wp.vec3d(0.0, 1.0, 0.0)) * gy
-            + flux_jacobian(Uh, wp.vec3d(0.0, 0.0, 1.0)) * gz - S)
+    return flux_divergence(Uh, _gradient_matrix(gx, gy, gz)) - S
+
+
+@wp.func
+def _supg_flux(U: vec6d, G: mat36d, S: vec6d, tau: mat66d, nu: wp.float64, sc_h: int) -> mat36d:
+    """Tensor :math:`P_j = -F_j + A_j\\tau_e Z + \\nu_e\\,\\partial_j U` that multiplies :math:`\\partial_j\\phi_a`.
+
+    ``S`` is the source of the strong residual :math:`Z`; with ``sc_h`` the last term diffuses
+    :math:`\\rho h_t` instead of :math:`\\rho E`.
+    """
+    P = flux_tensor_tangent(U, tau * (flux_divergence(U, G) - S)) - flux_tensor(U) + nu * G
+    if sc_h != 0:
+        gp = nu * (G * _dp_du(U))
+        P[0, 4] += gp[0]
+        P[1, 4] += gp[1]
+        P[2, 4] += gp[2]
+    return P
+
+
+@wp.func
+def _supg_flux_tangent(U: vec6d, G: mat36d, tau: mat66d, tZ: vec6d, nu: wp.float64, sc_h: int, dU: vec6d,
+                       dG: mat36d) -> mat36d:
+    """Derivative of :func:`_supg_flux` along :math:`(\\delta U, \\delta\\nabla U)`, with ``tZ`` = :math:`\\tau_e Z`."""
+    dZ = flux_divergence(U, dG) + flux_divergence_tangent(U, G, dU)
+    dP = flux_tensor_tangent(U, tau * dZ - dU) + flux_tensor_second(U, tZ, dU) + nu * dG
+    if sc_h != 0:
+        dgp = nu * (dG * _dp_du(U))
+        for j in range(3):
+            dP[j, 4] += dgp[j] + nu * wp.dot(_dp_du_dir(U, _row(G, j)), dU)
+    return dP
 
 
 @wp.func
@@ -488,20 +568,20 @@ def _larsson_switch(Uc: vec6d, gx: vec6d, gy: vec6d, gz: vec6d, c: wp.float64, h
 @wp.func
 def _dp_du(U: vec6d) -> vec6d:
     """:math:`\\partial p/\\partial U` (conservative variables)."""
-    u = wp.vec3d(U[1], U[2], U[3]) / U[0]
+    u = velocity(U)
     return GAMMA1 * vec6d(wp.float64(0.5) * wp.dot(u, u), -u[0], -u[1], -u[2], wp.float64(1.0), wp.float64(0.0))
 
 
 @wp.func
 def _dp_du_dir(U: vec6d, g: vec6d) -> vec6d:
     """:math:`\\partial (\\partial p/\\partial U \\cdot g) / \\partial U` for a fixed vector ``g``."""
-    rho = U[0]
-    u = wp.vec3d(U[1], U[2], U[3]) / rho
+    s = GAMMA1 * (wp.float64(1.0) / U[0])
+    u = velocity(U)
     gm = wp.vec3d(g[1], g[2], g[3])
     out = vec6d()
-    out[0] = GAMMA1 * (-wp.dot(u, u) * g[0] + wp.dot(u, gm)) / rho
+    out[0] = s * (wp.dot(u, gm) - wp.dot(u, u) * g[0])
     for k in range(3):
-        out[1 + k] = GAMMA1 * (u[k] * g[0] - gm[k]) / rho
+        out[1 + k] = s * (u[k] * g[0] - gm[k])
     return out
 
 
@@ -511,16 +591,6 @@ def _enthalpy_grad(U: vec6d, g: vec6d) -> vec6d:
     out = g
     out[4] += wp.dot(_dp_du(U), g)
     return out
-
-
-@wp.func
-def _enthalpy_matrix(U: vec6d) -> mat66d:
-    """:math:`\\partial (\\rho, \\rho\\mathbf u, \\rho h_t, \\rho\\tilde\\nu) / \\partial U`."""
-    T = wp.identity(n=6, dtype=wp.float64)
-    d = _dp_du(U)
-    for c in range(6):
-        T[4, c] += d[c]
-    return T
 
 
 @wp.func
@@ -675,11 +745,11 @@ def _coefficients_kernel(
     jinv_t = wp.transpose(wp.inverse(J))
     Xc = _interp_state(U, conn, e, Nc, 0)
     Uc = state_conservative(Xc, vs)
-    Mc = state_jacobian(Xc, vs)
     # conservative gradient at the center
-    gx = Mc * _state_gradient(U, conn, e, jinv_t, dNc, 0, 0)
-    gy = Mc * _state_gradient(U, conn, e, jinv_t, dNc, 0, 1)
-    gz = Mc * _state_gradient(U, conn, e, jinv_t, dNc, 0, 2)
+    G = state_gradient(Xc, _gradient(U, conn, e, jinv_t, dNc, 0), vs)
+    gx = _row(G, 0)
+    gy = _row(G, 1)
+    gz = _row(G, 2)
     rho = Uc[0]
     u = wp.vec3d(Uc[1], Uc[2], Uc[3]) / rho
     p = GAMMA1 * (Uc[4] - wp.float64(0.5) * rho * wp.dot(u, u))
@@ -695,13 +765,10 @@ def _coefficients_kernel(
     s_v = sums[1]
     s_dt = sums[0] + wp.max(nu_v, nu_sa) * s_v
     if supg != 0:
-        tinv = _abs_jacobian_sum(Uc, jinv_t, dNc, eps)
-        for m in range(5):
-            tinv[m, m] += nu_v * s_v
-        tinv[5, 5] += nu_sa * s_v
+        d_sa = nu_sa * s_v
         if vp.turb != 0:
-            tinv[5, 5] += _sa_stiffness(Uc, _gradient_matrix(gx, gy, gz), _interp_scalar(wd, conn, e, Nc, 0), vp)
-        tau[e] = _inverse6(tinv)
+            d_sa += _sa_stiffness(Uc, G, _interp_scalar(wd, conn, e, Nc, 0), vp)
+        tau[e] = _tau_matrix(Uc, jinv_t, dNc, eps, nu_v * s_v, d_sa)
     else:
         tau[e] = mat66d()
     dt[e] = wp.float64(1.0) / s_dt
@@ -727,28 +794,26 @@ def _residual_kernel(
     sc_h: int,
     R: wp.array(dtype=vec6d),
 ):
-    e, a = wp.tid()
-    acc = vec6d()
+    """Volume integrals of one cell: the state is evaluated once per quadrature point for all its nodes."""
+    e = wp.tid()
+    nv = conn.shape[1]
+    acc = mat86d()  # local residual; the loops over the nodes have a constant length, to keep it in registers
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
+        w = weights[q] * wp.determinant(J)
         Xh = _interp_state(U, conn, e, N, q)
-        Uh = state_conservative(Xh, vs)
-        M = state_jacobian(Xh, vs)
-        gx = M * _state_gradient(U, conn, e, jinv_t, dN, q, 0)
-        gy = M * _state_gradient(U, conn, e, jinv_t, dN, q, 1)
-        gz = M * _state_gradient(U, conn, e, jinv_t, dN, q, 2)
-        Z = _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
-        ga = _grad_n(jinv_t, dN, q, a)
-        gsc = ga[0] * gx + ga[1] * gy + ga[2] * gz
-        if sc_h != 0:  # diffuse rho h_t instead of rho E
-            gsc = _enthalpy_grad(Uh, gsc)
-        val = (-flux(Uh, ga) + flux_jacobian(Uh, ga) * (tau[e] * Z) + nu[e] * gsc - N[q, a] * S[e, q])
-        acc += weights[q] * wp.determinant(J) * val
-    wp.atomic_add(R, conn[e, a], acc)
+        G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dN, q), vs)
+        P = w * _supg_flux(state_conservative(Xh, vs), G, S[e, q] + Sz[e, q], tau[e], nu[e], sc_h)
+        for a in range(8):
+            if a < nv:
+                acc[a] += _grad_n(jinv_t, dN, q, a) * P - (w * N[q, a]) * S[e, q]
+    for a in range(8):
+        if a < nv:
+            wp.atomic_add(R, conn[e, a], acc[a])
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def _jacobian_kernel(
     coords: wp.array(dtype=wp.vec3d),
     conn: wp.array2d(dtype=wp.int32),
@@ -763,59 +828,35 @@ def _jacobian_kernel(
     nu: wp.array(dtype=wp.float64),
     sc_h: int,
     blocks: wp.array2d(dtype=wp.int32),
-    values: wp.array(dtype=mat66d),
+    values: wp.array3d(dtype=wp.float64),
 ):
-    e, a, b = wp.tid()
-    acc = mat66d()
-    I = wp.identity(n=6, dtype=wp.float64)
-    ex = wp.vec3d(1.0, 0.0, 0.0)
-    ey = wp.vec3d(0.0, 1.0, 0.0)
-    ez = wp.vec3d(0.0, 0.0, 1.0)
+    """One column of the element matrix, component ``c`` of node ``b``, for all test functions."""
+    e, b, c = wp.tid()
+    nv = conn.shape[1]
+    K = mat86d()
+    v = _unit(c)
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
+        w = weights[q] * wp.determinant(J)
         Xh = _interp_state(U, conn, e, N, q)
+        GX = _gradient(U, conn, e, jinv_t, dN, q)
         Uh = state_conservative(Xh, vs)
-        M = state_jacobian(Xh, vs)
-        qx = _state_gradient(U, conn, e, jinv_t, dN, q, 0)
-        qy = _state_gradient(U, conn, e, jinv_t, dN, q, 1)
-        qz = _state_gradient(U, conn, e, jinv_t, dN, q, 2)
-        gx = M * qx
-        gy = M * qy
-        gz = M * qz
-        tZ = tau[e] * _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
-        ga = _grad_n(jinv_t, dN, q, a)
+        G = state_gradient(Xh, GX, vs)
+        tZ = tau[e] * (flux_divergence(Uh, G) - S[e, q] - Sz[e, q])
         gb = _grad_n(jinv_t, dN, q, b)
         Nb = N[q, b]
-        Aa = flux_jacobian(Uh, ga)
-        B = flux_jacobian_dir(Uh, ex, gx) + flux_jacobian_dir(Uh, ey, gy) + flux_jacobian_dir(Uh, ez, gz)
-        K = (-Nb * Aa + Aa * tau[e] * (flux_jacobian(Uh, gb) + Nb * B)
-             + Nb * flux_jacobian_dir(Uh, ga, tZ))
-        Ksc = wp.dot(ga, gb) * I  # d(grad(phi_a) . grad U)/dU_b
-        if vs != 0:
-            # d(grad U)/dX_b = grad(phi_b) M + phi_b M'[grad X]
-            Hx = state_jacobian_dir(Xh, qx, vs)
-            Hy = state_jacobian_dir(Xh, qy, vs)
-            Hz = state_jacobian_dir(Xh, qz, vs)
-            dZ = flux_jacobian(Uh, ex) * Hx + flux_jacobian(Uh, ey) * Hy + flux_jacobian(Uh, ez) * Hz
-            K = K * M + Nb * (Aa * tau[e] * dZ)
-            Ksc = Ksc * M + Nb * (ga[0] * Hx + ga[1] * Hy + ga[2] * Hz)
-        if sc_h != 0:
-            # rho h_t: d(T(U) g)/dX_b = T(U) dg/dX_b + phi_b e_4 (d(dp/dU . g)/dU) M
-            gsc = ga[0] * gx + ga[1] * gy + ga[2] * gz
-            row = _dp_du_dir(Uh, gsc)
-            Ksc = _enthalpy_matrix(Uh) * Ksc
-            for c in range(6):
-                v = wp.float64(0.0)
-                for k in range(6):
-                    mk = I[k, c]
-                    if vs != 0:
-                        mk = M[k, c]
-                    v += row[k] * mk
-                Ksc[4, c] = Ksc[4, c] + Nb * v
-        K = K + nu[e] * Ksc
-        acc += (weights[q] * wp.determinant(J)) * K
-    wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
+        Mv = state_tangent(Xh, v, vs)
+        dU = Nb * Mv
+        dG = _gradient_tangent(Xh, GX, v, Mv, Nb, gb, vs)
+        dP = w * _supg_flux_tangent(Uh, G, tau[e], tZ, nu[e], sc_h, dU, dG)
+        for a in range(8):
+            if a < nv:
+                K[a] += _grad_n(jinv_t, dN, q, a) * dP
+    for a in range(8):
+        if a < nv:
+            for r in range(6):
+                wp.atomic_add(values, blocks[e, a * nv + b], r, c, K[a, r])
 
 
 @wp.kernel
@@ -978,6 +1019,11 @@ class EulerDiscretization:
     cgns_bc_kinds: dict[str, BCKind] = CGNS_BC_KINDS
     #: Whether the discretization has viscous terms (no-slip walls allowed).
     viscous: bool = False
+    #: Kernels of all volume integrals of the residual (one thread per cell) and of the Jacobian (one per column of
+    #: the element matrix). They take the arguments of :meth:`_volume_args`, then those of :meth:`_physics_args`.
+    #: Each class has its own pair, so that a point's geometry, state and gradient are evaluated once for all terms.
+    _volume_residual_kernel = _residual_kernel
+    _volume_jacobian_kernel = _jacobian_kernel
     # work arrays carry gradients while rans_warp.discretization.linearization records a tape
     _record_gradients: bool = False
 
@@ -1239,6 +1285,24 @@ class EulerDiscretization:
             )
         return CellCoefficients(tau, nu, dt, None if extra is None else extra[1])
 
+    def _volume_args(self, ct: CellType, U: wp.array, coeffs: CellCoefficients) -> list:
+        """Arguments that the volume kernels of every discretization start with."""
+        ref = device_reference(ct, self.settings.degree, self.device)
+        return [self.dmesh.coords, self.dmesh.cells[ct], ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
+                self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct], self._sc_enthalpy]
+
+    def _physics_args(self, U: wp.array, coeffs: CellCoefficients) -> list:
+        """Further arguments of the volume kernels of this class (none here)."""
+        return []
+
+    def _residual_args(self, coeffs: CellCoefficients) -> list:
+        """Further arguments of the residual kernel only (none here)."""
+        return []
+
+    def _coefficients_for_residual(self, U: wp.array) -> CellCoefficients:
+        """:meth:`coefficients` for a residual at the same state, without what the volume kernel evaluates anyway."""
+        return self.coefficients(U)
+
     def residual(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wp.array | None = None) -> wp.array:
         """Steady residual :math:`R(U)`.
 
@@ -1256,19 +1320,15 @@ class EulerDiscretization:
         warp.array
             ``vec6d`` residual per node.
         """
-        coeffs = coeffs or self.coefficients(U)
+        coeffs = coeffs or self._coefficients_for_residual(U)
         R = out if out is not None else wp.empty(self.mesh.n_nodes, dtype=vec6d, device=self.device,
                                                  requires_grad=self._record_gradients)
         R.zero_()
         deg = self.settings.degree
+        extra = self._physics_args(U, coeffs) + self._residual_args(coeffs)
         for ct, conn in self.dmesh.cells.items():
-            ref = device_reference(ct, deg, self.device)
-            wp.launch(
-                _residual_kernel, dim=(conn.shape[0], conn.shape[1]),
-                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
-                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct], self._sc_enthalpy],
-                outputs=[R], device=self.device,
-            )
+            wp.launch(self._volume_residual_kernel, dim=conn.shape[0], inputs=self._volume_args(ct, U, coeffs) + extra,
+                      outputs=[R], device=self.device)
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
             wp.launch(
@@ -1301,16 +1361,11 @@ class EulerDiscretization:
         A = out if out is not None else self.pattern.make_matrix(mat66d)
         A.values.zero_()
         deg = self.settings.degree
+        extra = self._physics_args(U, coeffs)
         for ct, conn in self.dmesh.cells.items():
-            ref = device_reference(ct, deg, self.device)
-            nv = conn.shape[1]
-            wp.launch(
-                _jacobian_kernel, dim=(conn.shape[0], nv, nv),
-                inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._source_q[ct],
-                        self._strong_source(coeffs, ct), coeffs.tau[ct], coeffs.nu[ct], self._sc_enthalpy,
-                        self.pattern.element_blocks[ct]],
-                outputs=[A.values], device=self.device,
-            )
+            wp.launch(self._volume_jacobian_kernel, dim=(*conn.shape, 6),
+                      inputs=self._volume_args(ct, U, coeffs) + extra + [self.pattern.element_blocks[ct]],
+                      outputs=[block_entries(A.values)], device=self.device)
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
             nv = faces.shape[1]

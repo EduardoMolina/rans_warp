@@ -29,9 +29,21 @@ The exact linearization of the SUPG terms also needs the derivative of
 (:func:`flux_jacobian_dir`). Since :math:`F_n` is twice differentiable,
 :math:`A_n'[w]\\,v = A_n'[v]\\,w`.
 
+The volume integrals need the fluxes of the three coordinate directions at
+once and these matrices only in products. :func:`flux_tensor`,
+:func:`flux_tensor_tangent`, :func:`flux_tensor_second`,
+:func:`flux_divergence` and :func:`flux_divergence_tangent` differentiate the
+flux directly, without forming :math:`A_j`, in a fraction of the operations of
+dense :math:`6\\times6` products (double precision is the bottleneck of
+consumer and inference GPUs). As in :mod:`rans_warp.physics.viscous`, row
+:math:`j` of a ``mat36d`` belongs to the direction :math:`x_j`.
+
 :func:`abs_jacobian_apply` computes :math:`|A_n|\\,w` with the characteristic
 decomposition, expressed through wave strengths so no tangent basis is needed;
 small eigenvalues are bounded away from zero with Harten's entropy fix.
+:func:`abs_jacobian_terms` and :func:`abs_jacobian_sum` form the sum of
+:math:`|A_n|` over many directions, as in :math:`\\tau_e^{-1}`, with few
+operations per direction, and :func:`abs_jacobian_inverse` its inverse.
 
 The ratio of specific heats is fixed at :data:`rans_warp.physics.gas.GAMMA`.
 """
@@ -41,14 +53,22 @@ from __future__ import annotations
 import warp as wp
 
 from rans_warp.physics.gas import GAMMA as _GAMMA
-from rans_warp.types import mat66d, vec6d
+from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = [
     "abs_jacobian",
     "abs_jacobian_apply",
+    "abs_jacobian_inverse",
+    "abs_jacobian_sum",
+    "abs_jacobian_terms",
     "flux",
+    "flux_divergence",
+    "flux_divergence_tangent",
     "flux_jacobian",
     "flux_jacobian_dir",
+    "flux_tensor",
+    "flux_tensor_second",
+    "flux_tensor_tangent",
     "harten_abs",
     "pressure",
     "sound_speed",
@@ -57,19 +77,20 @@ __all__ = [
 
 GAMMA = wp.constant(wp.float64(_GAMMA))
 GAMMA1 = wp.constant(wp.float64(_GAMMA - 1.0))
+vec11d = wp.types.vector(length=11, dtype=wp.float64)
 
 
 @wp.func
 def velocity(U: vec6d) -> wp.vec3d:
     """Velocity :math:`\\mathbf u = \\rho\\mathbf u / \\rho`."""
-    return wp.vec3d(U[1], U[2], U[3]) / U[0]
+    return (wp.float64(1.0) / U[0]) * wp.vec3d(U[1], U[2], U[3])
 
 
 @wp.func
 def pressure(U: vec6d) -> wp.float64:
     """Pressure :math:`(\\gamma - 1)(\\rho E - \\tfrac12\\rho|\\mathbf u|^2)`."""
     m = wp.vec3d(U[1], U[2], U[3])
-    return GAMMA1 * (U[4] - wp.float64(0.5) * wp.dot(m, m) / U[0])
+    return GAMMA1 * (U[4] - wp.float64(0.5) * wp.dot(m, m) * (wp.float64(1.0) / U[0]))
 
 
 @wp.func
@@ -157,6 +178,129 @@ def flux_jacobian_dir(U: vec6d, n: wp.vec3d, w: vec6d) -> mat66d:
 
 
 @wp.func
+def _pressure_tangent(u: wp.vec3d, w: vec6d) -> wp.float64:
+    """Derivative of the pressure along ``w`` at velocity ``u``."""
+    return GAMMA1 * (w[4] - (u[0] * w[1] + u[1] * w[2] + u[2] * w[3]) + wp.float64(0.5) * wp.dot(u, u) * w[0])
+
+
+@wp.func
+def flux_tensor(U: vec6d) -> mat36d:
+    """Rows :math:`F_j(U)`."""
+    u = velocity(U)
+    p = pressure(U)
+    F = mat36d()
+    for j in range(3):
+        F[j, 0] = U[1 + j]
+        for i in range(3):
+            if i == j:
+                F[j, 1 + i] = U[1 + i] * u[j] + p
+            else:
+                F[j, 1 + i] = U[1 + i] * u[j]
+        F[j, 4] = (U[4] + p) * u[j]
+        F[j, 5] = U[5] * u[j]
+    return F
+
+
+@wp.func
+def flux_tensor_tangent(U: vec6d, w: vec6d) -> mat36d:
+    """Rows :math:`A_j(U)\\,w`, the derivative of :func:`flux_tensor` along ``w``."""
+    ri = wp.float64(1.0) / U[0]
+    u = velocity(U)
+    H = ri * (U[4] + pressure(U))
+    nut = ri * U[5]
+    dp = _pressure_tangent(u, w)
+    D = mat36d()
+    for j in range(3):
+        rdu = w[1 + j] - u[j] * w[0]  # rho times the derivative of u_j
+        D[j, 0] = w[1 + j]
+        for i in range(3):
+            if i == j:
+                D[j, 1 + i] = u[j] * w[1 + i] + u[i] * rdu + dp
+            else:
+                D[j, 1 + i] = u[j] * w[1 + i] + u[i] * rdu
+        D[j, 4] = u[j] * (w[4] + dp) + H * rdu
+        D[j, 5] = u[j] * w[5] + nut * rdu
+    return D
+
+
+@wp.func
+def flux_tensor_second(U: vec6d, v: vec6d, w: vec6d) -> mat36d:
+    """Rows :math:`A_j'[v]\\,w`, the second derivative of :func:`flux_tensor` along ``v`` and ``w`` (symmetric)."""
+    ri = wp.float64(1.0) / U[0]
+    u = velocity(U)
+    uv = ri * wp.vec3d(v[1] - u[0] * v[0], v[2] - u[1] * v[0], v[3] - u[2] * v[0])  # derivatives of the velocity
+    uw = ri * wp.vec3d(w[1] - u[0] * w[0], w[2] - u[1] * w[0], w[3] - u[2] * w[0])
+    uvw = -ri * (w[0] * uv + v[0] * uw)
+    Hv = v[4] + _pressure_tangent(u, v)
+    Hw = w[4] + _pressure_tangent(u, w)
+    pvw = -GAMMA1 * U[0] * wp.dot(uv, uw)
+    Ep = U[4] + pressure(U)
+    D = mat36d()
+    for j in range(3):
+        for i in range(3):
+            if i == j:
+                D[j, 1 + i] = v[1 + i] * uw[j] + w[1 + i] * uv[j] + U[1 + i] * uvw[j] + pvw
+            else:
+                D[j, 1 + i] = v[1 + i] * uw[j] + w[1 + i] * uv[j] + U[1 + i] * uvw[j]
+        D[j, 4] = Hv * uw[j] + Hw * uv[j] + pvw * u[j] + Ep * uvw[j]
+        D[j, 5] = v[5] * uw[j] + w[5] * uv[j] + U[5] * uvw[j]
+    return D
+
+
+@wp.func
+def flux_divergence(U: vec6d, G: mat36d) -> vec6d:
+    """:math:`A_j(U)\\,\\partial_j U` for the gradient ``G`` (rows :math:`\\partial_j U`)."""
+    ri = wp.float64(1.0) / U[0]
+    u = velocity(U)
+    div = G[0, 1] + G[1, 2] + G[2, 3]
+    rdu = div - (u[0] * G[0, 0] + u[1] * G[1, 0] + u[2] * G[2, 0])  # rho div(u)
+    k = wp.float64(0.5) * wp.dot(u, u)
+    gp = wp.vec3d(
+        GAMMA1 * (G[0, 4] - (u[0] * G[0, 1] + u[1] * G[0, 2] + u[2] * G[0, 3]) + k * G[0, 0]),
+        GAMMA1 * (G[1, 4] - (u[0] * G[1, 1] + u[1] * G[1, 2] + u[2] * G[1, 3]) + k * G[1, 0]),
+        GAMMA1 * (G[2, 4] - (u[0] * G[2, 1] + u[1] * G[2, 2] + u[2] * G[2, 3]) + k * G[2, 0]),
+    )
+    return vec6d(
+        div,
+        u[0] * G[0, 1] + u[1] * G[1, 1] + u[2] * G[2, 1] + u[0] * rdu + gp[0],
+        u[0] * G[0, 2] + u[1] * G[1, 2] + u[2] * G[2, 2] + u[1] * rdu + gp[1],
+        u[0] * G[0, 3] + u[1] * G[1, 3] + u[2] * G[2, 3] + u[2] * rdu + gp[2],
+        u[0] * (G[0, 4] + gp[0]) + u[1] * (G[1, 4] + gp[1]) + u[2] * (G[2, 4] + gp[2])
+        + ri * (U[4] + pressure(U)) * rdu,
+        u[0] * G[0, 5] + u[1] * G[1, 5] + u[2] * G[2, 5] + ri * U[5] * rdu,
+    )
+
+
+@wp.func
+def flux_divergence_tangent(U: vec6d, G: mat36d, w: vec6d) -> vec6d:
+    """Derivative of :func:`flux_divergence` along ``w`` in the state, at a fixed gradient ``G``."""
+    ri = wp.float64(1.0) / U[0]
+    u = velocity(U)
+    H = ri * (U[4] + pressure(U))
+    nut = ri * U[5]
+    du = ri * wp.vec3d(w[1] - u[0] * w[0], w[2] - u[1] * w[0], w[3] - u[2] * w[0])
+    dH = ri * (w[4] + _pressure_tangent(u, w) - H * w[0])
+    dnut = ri * (w[5] - nut * w[0])
+    rdu = G[0, 1] + G[1, 2] + G[2, 3] - (u[0] * G[0, 0] + u[1] * G[1, 0] + u[2] * G[2, 0])
+    drdu = -(du[0] * G[0, 0] + du[1] * G[1, 0] + du[2] * G[2, 0])
+    k = wp.float64(0.5) * wp.dot(u, u)
+    dk = wp.dot(u, du)
+    out = vec6d()
+    e = H * drdu + dH * rdu
+    s = nut * drdu + dnut * rdu
+    for j in range(3):
+        gp = GAMMA1 * (G[j, 4] - (u[0] * G[j, 1] + u[1] * G[j, 2] + u[2] * G[j, 3]) + k * G[j, 0])
+        dgp = GAMMA1 * (dk * G[j, 0] - (du[0] * G[j, 1] + du[1] * G[j, 2] + du[2] * G[j, 3]))
+        out[1 + j] = (du[0] * G[0, 1 + j] + du[1] * G[1, 1 + j] + du[2] * G[2, 1 + j] + du[j] * rdu + u[j] * drdu
+                      + dgp)
+        e += du[j] * (G[j, 4] + gp) + u[j] * dgp
+        s += du[j] * G[j, 5]
+    out[4] = e
+    out[5] = s
+    return out
+
+
+@wp.func
 def harten_abs(lam: wp.float64, delta: wp.float64) -> wp.float64:
     """:math:`|\\lambda|`, replaced by :math:`(\\lambda^2 + \\delta^2)/(2\\delta)` when :math:`|\\lambda| < \\delta`."""
     a = wp.abs(lam)
@@ -214,13 +358,135 @@ def abs_jacobian_apply(U: vec6d, n: wp.vec3d, w: vec6d, eps: wp.float64) -> vec6
 
 
 @wp.func
+def abs_jacobian_terms(u: wp.vec3d, c: wp.float64, n: wp.vec3d, eps: wp.float64) -> vec11d:
+    """Contribution of one direction to a sum of :math:`|A_n|` at one state (:func:`abs_jacobian_sum`).
+
+    With :math:`s` and :math:`m` the half sum and half difference of :math:`|\\lambda_{3,1}| - |\\lambda_2|`,
+    returns :math:`|\\mathbf n|` times :math:`(|\\lambda_2|, s, m\\hat{\\mathbf n}, s\\hat{\\mathbf n}\\hat{\\mathbf n}^T)`,
+    the symmetric matrix as xx, yy, zz, xy, xz, yz. ``u``, ``c``: velocity and speed of sound.
+    """
+    nn = wp.length(n)
+    if nn == wp.float64(0.0):
+        return vec11d()
+    nh = (wp.float64(1.0) / nn) * n
+    th = wp.dot(u, nh)
+    l1 = harten_abs(th - c, eps * c)
+    l2 = harten_abs(th, eps * c)
+    l3 = harten_abs(th + c, eps * c)
+    s = nn * (wp.float64(0.5) * (l1 + l3) - l2)
+    m = nn * wp.float64(0.5) * (l3 - l1)
+    return vec11d(nn * l2, s, m * nh[0], m * nh[1], m * nh[2], s * nh[0] * nh[0], s * nh[1] * nh[1], s * nh[2] * nh[2],
+                  s * nh[0] * nh[1], s * nh[0] * nh[2], s * nh[1] * nh[2])
+
+
+@wp.func
+def abs_jacobian_sum(U: vec6d, t: vec11d) -> mat66d:
+    """:math:`\\sum_k|A_{\\mathbf n_k}(U)|` from the summed terms ``t`` of :func:`abs_jacobian_terms`.
+
+    The acoustic eigenvectors are :math:`\\mathbf r \\pm a\\,(0, \\hat{\\mathbf n}, \\mathbf u\\cdot\\hat{\\mathbf n}, 0)`
+    with :math:`\\mathbf r = (1, \\mathbf u, H, \\tilde\\nu)`, so that :math:`|A_n|` is :math:`|\\lambda_2| I` plus
+    matrices of rank one whose dependence on :math:`\\mathbf n` can be summed before they are formed.
+    """
+    ri = wp.float64(1.0) / U[0]
+    u = velocity(U)
+    p = pressure(U)
+    H = ri * (U[4] + p)
+    ci2 = U[0] / (GAMMA * p)  # 1 / a^2
+    r = vec6d(wp.float64(1.0), u[0], u[1], u[2], H, ri * U[5])
+    dp = GAMMA1 * vec6d(wp.float64(0.5) * wp.dot(u, u), -u[0], -u[1], -u[2], wp.float64(1.0), wp.float64(0.0))
+    m = wp.sqrt(ci2) * wp.vec3d(t[2], t[3], t[4])
+    Q = wp.mat33d(t[5], t[8], t[9], t[8], t[6], t[10], t[9], t[10], t[7])
+    um = wp.dot(u, m)
+    Qu = Q * u
+    # rows of the left factors: r (density), (n, u.n) (momentum and energy)
+    row = (ci2 * t[1]) * dp + vec6d(-um, m[0], m[1], m[2], wp.float64(0.0), wp.float64(0.0))
+    A = wp.outer(r, row)
+    for i in range(3):
+        A[1 + i, 0] += m[i] * dp[0] - Qu[i]
+        for j in range(3):
+            A[1 + i, 1 + j] += m[i] * dp[1 + j] + Q[i, j]
+        A[1 + i, 4] += m[i] * dp[4]
+        A[4, 1 + i] += um * dp[1 + i] + Qu[i]
+    A[4, 0] += um * dp[0] - wp.dot(u, Qu)
+    A[4, 4] += um * dp[4]
+    for i in range(6):
+        A[i, i] += t[0]
+    return A
+
+
+@wp.func
+def _reciprocal(a: wp.float64) -> wp.float64:
+    if a == wp.float64(0.0):
+        return wp.float64(0.0)
+    return wp.float64(1.0) / a
+
+
+@wp.func
+def abs_jacobian_inverse(U: vec6d, t: vec11d, d_flow: wp.float64, d_sa: wp.float64) -> mat66d:
+    """Inverse of :math:`\\sum_k|A_{\\mathbf n_k}(U)| + \\mathrm{diag}(d_\\text{flow} I_5, d_\\text{SA})`, ``t`` as in
+    :func:`abs_jacobian_sum`.
+
+    In the variables :math:`(\\delta p/a, \\rho\\,\\delta\\mathbf u)` the sum is symmetric and positive semidefinite,
+    and :math:`\\delta\\rho - \\delta p/a^2` decouples from them. The inverse is therefore that of a 4x4 matrix
+    (:math:`LDL^T`, no pivoting needed) and of two numbers. Zero pivots give zero.
+    """
+    ri = wp.float64(1.0) / U[0]
+    u = velocity(U)
+    p = pressure(U)
+    ci = _reciprocal(wp.sqrt(GAMMA * p * ri))
+    l = t[0] + d_flow
+    # factorization of [[l + s, m^T], [m, l I + Q]]
+    i0 = _reciprocal(l + t[1])
+    l10 = t[2] * i0
+    l20 = t[3] * i0
+    l30 = t[4] * i0
+    b21 = t[8] - l20 * t[2]
+    b31 = t[9] - l30 * t[2]
+    b32 = t[10] - l30 * t[3]
+    i1 = _reciprocal(l + t[5] - l10 * t[2])
+    l21 = b21 * i1
+    l31 = b31 * i1
+    c32 = b32 - l31 * b21
+    i2 = _reciprocal(l + t[6] - l20 * t[3] - l21 * b21)
+    l32 = c32 * i2
+    i3 = _reciprocal(l + t[7] - l30 * t[4] - l31 * b31 - l32 * c32)
+    # inverse of L, then the symmetric inverse [[X00, x^T], [x, X]]
+    m20 = l21 * l10 - l20
+    m31 = l32 * l21 - l31
+    m30 = l31 * l10 - l30 - l32 * m20
+    X23 = -l32 * i3
+    X13 = m31 * i3
+    X03 = m30 * i3
+    X22 = i2 - l32 * X23
+    X12 = -l21 * i2 - l32 * X13
+    X02 = m20 * i2 - l32 * X03
+    X11 = i1 + l21 * l21 * i2 + m31 * X13
+    X01 = -l10 * i1 - l21 * i2 * m20 + m31 * X03
+    X00 = i0 + l10 * i1 * l10 + m20 * i2 * m20 + m30 * X03
+    x = wp.vec3d(X01, X02, X03)
+    X = wp.mat33d(X11, X12, X13, X12, X22, X23, X13, X23, i3)
+    # back to the conservative variables: rows of dp/a, rho du and drho - dp/a^2 of the result
+    zero = wp.float64(0.0)
+    one = wp.float64(1.0)
+    k = wp.float64(0.5) * wp.dot(u, u)
+    dp = (GAMMA1 * ci) * vec6d(k, -u[0], -u[1], -u[2], one, zero)
+    e0 = vec6d(one, zero, zero, zero, zero, zero)
+    Xu = X * u
+    rp = X00 * dp + vec6d(-wp.dot(x, u), x[0], x[1], x[2], zero, zero)
+    rx = x[0] * dp + vec6d(-Xu[0], X[0, 0], X[0, 1], X[0, 2], zero, zero)
+    ry = x[1] * dp + vec6d(-Xu[1], X[1, 0], X[1, 1], X[1, 2], zero, zero)
+    rz = x[2] * dp + vec6d(-Xu[2], X[2, 0], X[2, 1], X[2, 2], zero, zero)
+    rs = _reciprocal(l) * (e0 - ci * dp)
+    r0 = rs + ci * rp
+    di = _reciprocal(t[0] + d_sa)
+    return wp.matrix_from_rows(
+        r0, u[0] * r0 + rx, u[1] * r0 + ry, u[2] * r0 + rz,
+        (ci * ri * (U[4] + p)) * rp + k * rs + u[0] * rx + u[1] * ry + u[2] * rz,
+        (di * ri * U[5]) * (l * r0 - e0) + vec6d(zero, zero, zero, zero, zero, di),
+    )
+
+
+@wp.func
 def abs_jacobian(U: vec6d, n: wp.vec3d, eps: wp.float64) -> mat66d:
-    """The matrix :math:`|A_n|`, built column by column with :func:`abs_jacobian_apply`."""
-    M = mat66d()
-    for c in range(6):
-        e = vec6d()
-        e[c] = wp.float64(1.0)
-        col = abs_jacobian_apply(U, n, e, eps)
-        for r in range(6):
-            M[r, c] = col[r]
-    return M
+    """The matrix :math:`|A_n|` (:func:`abs_jacobian_apply` for every column)."""
+    return abs_jacobian_sum(U, abs_jacobian_terms(velocity(U), sound_speed(U), n, eps))
