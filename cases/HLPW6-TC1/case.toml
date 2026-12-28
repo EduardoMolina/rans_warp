@@ -8,10 +8,10 @@
 #   python scripts/download_hlpw6_tc1.py               # level a; b ... g are finer
 # Not given by the test case, chosen as in cases/DPW8-W1: chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic walls.
 # Solver settings: those of cases/DPW8-W1, without shock capturing (M 0.2). They have not been tuned here.
-# Memory (estimate, not measured on a GPU): 19.6 million Jacobian blocks, 5.6 GB per matrix. Two matrices (Jacobian,
-# ILU), the Krylov vectors (5.4 GB) and the rest take about 24 GB in total, so the grid does not fit on one 24 GB GPU:
-# 4 partitions below, at most about 6.7 GB each. ilu_precision = "single" in [solver] stores the ILU factors in half
-# the memory: about 5.9 GB each, 21 GB on one GPU (not run here yet). To measure it, in two steps:
+# Memory: 19.6 million Jacobian blocks, 5.6 GB per matrix. Two matrices (Jacobian, ILU), the Krylov vectors (5.4 GB) and
+# the rest take 24.4 GB in total, so the grid does not fit on one 24 GB GPU: 4 partitions below, at most 6.8 GB each.
+# ilu_precision = "single" in [solver] stores the ILU factors in half the memory: at most 6.0 GB each, 21.5 GB on one
+# GPU (peaks of Warp's pool, L40S, 2026-12-28; about 1 GB more per card). To measure it, in two steps:
 #   python scripts/memory_check.py cases/HLPW6-TC1/case.toml [--ilu-precision single]
 # Status (2026-12-24, user, 4x A10G, alpha 10, 4.3 h): with cfl_max 1e4, 100 vectors and JFNK the residual fell from
 # 1.3e-1 (step 113) to 5.54e-7 (step 341): CL 1.18715, CD 0.15568, CM -0.10154. rel_tol was not met: the line search
@@ -19,6 +19,10 @@
 # Earlier runs met such a jump (1.56e-2) near 5e-4 to 2e-3; there it vanished with tau and the SUPG source frozen, and
 # evaluations repeated to 1.5e-9. Cells and reason open:
 #   python scripts/residual_check.py cases/HLPW6-TC1/case.toml --restart cases/HLPW6-TC1/output/tc1_4a_a10_restart.h5
+# 2026-12-28 (user, 4x L40S, 500 steps, 3.3 h): the first residual is 7.83; the lowest was 1.0e-6 of it (step 469) with
+# ilu_precision = "double", and 5.6e-6 (step 373) with "single", which then rose again to 1e-3 (CL 1.18751, CD 0.15570,
+# CM -0.10162). Its last steps are limited next to the inboard slat bracket (7.5, 7.4, -0.93). Whether the precision or
+# chance makes the difference is open (runs on a GPU are not repeatable to the last bit); until then use "double" here.
 # Run:  rans-warp run cases/HLPW6-TC1/case.toml
 
 [mesh]

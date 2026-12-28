@@ -161,6 +161,8 @@ assembled Jacobian and one with matrix-free products, instead of a full run:
 
 It prints the largest use of Warp's memory pool and, for the whole card, what is in use at the end. On the CPU the turbulent ONERA M6 case
 (46,417 nodes, ``ilub``, 100 stored vectors) peaks at 1.325 GB, and at 1.146 GB with ``ilu_precision = "single"``.
+The HLPW-6 case above (1.1 million nodes, ``ilu0``, 100 vectors) peaks at 6.76 GB on the fullest of four L40S and at 24.4 GB on one,
+and at 5.97 and 21.5 GB with single-precision factors; the whole card shows about 1 GB more (user run, 2026-12-28).
 
 ``scripts/jfnk_step_check.py`` repeats one step from a restart file with several
 finite-difference steps of the JFNK products (``jfnk_epsilon``) and tabulates the true

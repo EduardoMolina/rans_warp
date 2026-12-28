@@ -1654,6 +1654,34 @@ relative residual of 1e-8 (:class:`~rans_warp.solver.linearized.LinearizedSolver
   times as many levels (:ref:`sec-iluk`), which a GPU works off one after the other. ILU(1) remains the default, because ILU(0) fails on the flat plate above.
   Four GPUs take more than twice as long as one on this small grid: the time per vector does not fall, and the Schwarz preconditioner needs 2.2 times the vectors.
 
+  **Factors in single precision** (:ref:`sec-single-factors`; user run on an L40S, 2026-12-28). The steady flow converges in 61 steps to 4.6e-12 of the first
+  residual with either precision, with 1504 (double) and 1519 (single) Krylov vectors in 596 and 544 s (without the first step), to the same :math:`C_L` 0.271668
+  and :math:`C_D` 0.0182939. The solves above take the same number of vectors with either precision, and the slopes agree to 10 digits:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Preconditioner
+       - Time [s], :math:`J` / :math:`J^T`, double
+       - single
+       - Set-up [s], double
+       - single
+     * - ILU(0)
+       - 21.8 / 24.6
+       - 20.2 / 23.0
+       - 0.6
+       - 0.8
+     * - ILU(1)
+       - 38.7 / 42.2
+       - 35.9 / 39.0
+       - 2.8
+       - 4.1
+     * - ILU(2)
+       - 78.9 / 87.2
+       - 72.2 / 79.3
+       - 28.7
+       - 43.1
+
   All solves give a pressure lift slope of 0.0925181 per degree. Converged runs at
   :math:`\alpha \pm 0.002` degrees give the same number to 4.5e-7 (central difference, fixed force
   directions). With :math:`\pm 0.02` degrees the difference is 5.4e-4: the pressure

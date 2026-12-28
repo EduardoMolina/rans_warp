@@ -419,6 +419,12 @@ Single precision can thus cost vectors in a single solve of such a case. Over th
 flat plate run it did not (:doc:`../verification/index`). If the linear solves of
 a case reach ``linear_maxiter`` only in single precision, use the default.
 
+On a GPU the triangular solves gain time, but a factorization with fill takes longer: on
+ONERA M6 (L40S) the solves were 7 to 9 % faster and the set-up of ILU(1) and ILU(2) took 1.5
+times as long (:doc:`../verification/index`). On the high-lift wing of ``cases/HLPW6-TC1``, whose
+residual stalls in either precision, the only run with single precision converged worse than the
+one with double precision. The reason is open; use the default there.
+
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).
 
