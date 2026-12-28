@@ -207,3 +207,26 @@ def test_velocity_hessian_exact_for_quadratics(kind, variables, cpu_device):
     H = disc.velocity_hessian(wp.array(X0, dtype=vec6d, device=cpu_device)).numpy()
     expected = np.stack([Hs[:, 0, 0], Hs[:, 1, 1], Hs[:, 2, 2], Hs[:, 0, 1], Hs[:, 0, 2], Hs[:, 1, 2]], axis=1)
     np.testing.assert_allclose(H, np.broadcast_to(expected, H.shape), atol=1e-9 * np.abs(Hs).max())
+
+
+@pytest.mark.parametrize("settings,model", [
+    (dict(shock_capturing=False), SAModel()),
+    (dict(sc_method="pressure", variables="primitive", viscous_strong_residual=False), SAModel()),
+    (dict(sc_method="yzbeta", viscous_strong_residual=False), SAModel()),
+    (dict(sc_method="yzbeta"), SAModel(rc=True, qcr2000=True)),
+], ids=["conservative", "pressure", "yzbeta", "yzbeta-rc"])
+def test_residual_evaluates_the_strong_sa_source_itself(settings, model, device):
+    """Without given coefficients the volume kernel adds the SA source to the strong residual; the result is the same."""
+    m, disc = _all_bcs_disc(device, EulerSettings(**settings), model)
+    X = disc.solver_state(_state(m.coords, 0.5))
+    full, short = disc.coefficients(X), disc._coefficients_for_residual(X)
+    assert full.sa_in_source and not short.sa_in_source
+    for ct in full.nu:
+        np.testing.assert_array_equal(full.nu[ct].numpy(), short.nu[ct].numpy())
+        np.testing.assert_array_equal(full.tau[ct].numpy(), short.tau[ct].numpy())
+    a, b = disc.residual(X, full).numpy(), disc.residual(X).numpy()
+    scale = np.abs(a).max(axis=0)
+    np.testing.assert_allclose(b / scale, a / scale, rtol=0, atol=1e-13)
+    # the term matters: leaving the source out of the strong residual changes the result
+    short.sa_in_source = True
+    assert np.abs(disc.residual(X, short).numpy() - a)[:, 5].max() > 1e-6 * np.abs(a[:, 5]).max()

@@ -114,6 +114,14 @@ error, so one failure does not stop the run. Its stages (``--stages``):
    python scripts/gpu_check.py --quick --stages info,bench,consistency   # minutes
    python scripts/gpu_check.py                                            # everything
 
+``scripts/bench_kernels.py`` times the building blocks of a Newton-Krylov step (residual,
+matrix-free product, Jacobian, orthogonalization, ILU) on boxes of one cell type.
+With ``--json`` two versions of the code can be compared:
+
+.. code-block:: bash
+
+   python scripts/bench_kernels.py --device cuda:0 --nodes 150000 --json after.json
+
 Multi-GPU scaling
 ^^^^^^^^^^^^^^^^^
 
