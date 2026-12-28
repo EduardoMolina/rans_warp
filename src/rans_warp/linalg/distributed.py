@@ -38,6 +38,7 @@ import warp as wp
 import warp.sparse as wps
 from warp.fem.linalg import array_axpy
 
+from rans_warp.linalg.block_vectors import Basis
 from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core
 from rans_warp.linalg.precond import Preconditioner
 from rans_warp.linalg.reductions import inner_product
@@ -335,6 +336,12 @@ class DistributedLayout(VectorSpace):
         for a, b in zip(x.parts, y.parts):
             array_axpy(a, b, alpha, beta)
 
+    def basis(self, v: DistributedVector, m: int) -> Basis:
+        return Basis(v.parts, m, lambda parts: DistributedVector(parts, self), self.n_owned)
+
+    def _parts(self, v: DistributedVector) -> list[wp.array]:
+        return v.parts
+
 
 # ----------------------------------------------------------------------------
 # Operators
@@ -463,11 +470,11 @@ class AdditiveSchwarz:
             self.local.append(Preconditioner(kind, sub, **opts))
             self._tmp.append(wp.zeros(nk, dtype=vec6d, device=dev))
             self._sub_mats.append(None if blocks is None else sub.make_matrix(mat66d))
+        self._dual_mats: list = [None] * len(self.sizes)  # allocated on first use
 
-    def _restrict(self, p: int, A: wps.BsrMatrix | None) -> wps.BsrMatrix | None:
+    def _restrict(self, p: int, A: wps.BsrMatrix | None, out: wps.BsrMatrix | None) -> wps.BsrMatrix | None:
         if A is None or self.maps[p] is None:
             return A
-        out = self._sub_mats[p]
         wp.launch(_gather_blocks_kernel, dim=self.sub[p].nnz, inputs=[A.values, self.maps[p]], outputs=[out.values],
                   device=self.layout.devices[p])
         return out
@@ -492,17 +499,14 @@ class AdditiveSchwarz:
             return None
         ops = []
         for p, pre in enumerate(self.local):
-            Ap = self._restrict(p, A.mats[p])
+            Ap = self._restrict(p, A.mats[p], self._sub_mats[p])
             if P is None:
                 ops.append(pre.update(Ap))
                 continue
             # the dual-CFL matrix needs its own restricted copy
-            Pp = P.mats[p]
-            if self.maps[p] is not None:
-                Pp = self.sub[p].make_matrix(mat66d)
-                wp.launch(_gather_blocks_kernel, dim=self.sub[p].nnz, inputs=[P.mats[p].values, self.maps[p]],
-                          outputs=[Pp.values], device=self.layout.devices[p])
-            ops.append(pre.update(Ap, Pp))
+            if self._dual_mats[p] is None and self.maps[p] is not None:
+                self._dual_mats[p] = self.sub[p].make_matrix(mat66d)
+            ops.append(pre.update(Ap, self._restrict(p, P.mats[p], self._dual_mats[p])))
         return _SchwarzOperator(self, ops)
 
 

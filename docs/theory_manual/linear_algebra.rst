@@ -26,9 +26,17 @@ restarted, right-preconditioned flexible GMRES (FGMRES) :cite:p:`saad1986`,
 implemented in :func:`rans_warp.linalg.krylov.fgmres` from Warp primitives:
 
 * Each cycle of :math:`m` (``restart``) iterations builds an Arnoldi basis
-  :math:`v_1,\dots,v_m` with modified Gram-Schmidt. The dot products use
-  :func:`rans_warp.linalg.reductions.inner_product` and the updates use
-  :func:`warp.fem.linalg.array_axpy`; all vectors stay on the device.
+  :math:`v_1,\dots,v_m` with classical Gram-Schmidt, applied twice: with
+  :math:`V_j = (v_1,\dots,v_j)`, :math:`h = V_j^T w`, :math:`w \leftarrow w - V_j h`,
+  then :math:`\delta h = V_j^T w`, :math:`w \leftarrow w - V_j\,\delta h`, and the
+  column of :math:`\bar H_m` is :math:`h + \delta h`. The second pass makes the
+  basis orthogonal to round-off :cite:p:`giraud2005`, which modified
+  Gram-Schmidt does not guarantee. The norm of the new vector follows from the
+  inner products of the second pass,
+  :math:`\|w\|^2 - \|\delta h\|^2`; if this loses digits (less than half of
+  :math:`\|w\|^2` is left) it is computed anew. The products with all vectors of
+  the basis are one kernel launch each (:mod:`rans_warp.linalg.block_vectors`), so
+  an iteration waits for the device twice instead of once per basis vector.
 * The preconditioned directions :math:`z_j = M_j^{-1} v_j` are stored, so the
   preconditioner may change between iterations (*flexible*). The update is
   :math:`x = x_0 + Z_m y` with :math:`y` minimizing
