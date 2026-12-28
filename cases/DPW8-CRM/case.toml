@@ -1,0 +1,96 @@
+# DPW-8 scatter test case 2a: NASA CRM wing-body, cruise, steady RANS, SA-neg (all terms)
+# https://www.aiaa-dpw.org/WorkingGroups/Group1/TestCases/scatter-case2a-v3.pdf (version 3, 2026-04-08)
+# M 0.85, Re 5e6 on Cref = 275.8 in, T 559.67 R (310.928 K, 100 F), alpha 2.50 deg, chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic
+# walls. Version 3 of the sheet replaces Cref 278.5 in and T 120 F of the 2025 workshop slides.
+# Grid: HeldenMesh family Helden_Grids.REV00, Level 1 (EPW_loq_wb_a250_v55_A): 3,683,140 nodes, 8,298,592 cells (prisms,
+# tetrahedra, pyramids), full scale in inches, x downstream, z up, symmetry plane y = 0, far field at 200 Cref. The wing has the
+# deformation measured at alpha 2.50 deg. First layer 0.0014 in: y+ about 1.2 (flat-plate estimate).
+#   python scripts/download_dpw8_crm.py                # Level 1; 2 ... 6 are finer (8.3 to 520 million nodes)
+# The workshop requires four of the six levels, and residuals converged to about 1e-10.
+# For another level change [mesh] file (_A ... _F for Levels 1 ... 6) and [output] name.
+# Test case 2b (polar, 2.50 ... 4.25 deg) has a grid of its own for every angle, on Level 3: --alpha 2.75 and so on. Its sheet
+# recommends QCR2000: model = "sa-neg-qcr2000".
+# Solver settings: those of cases/bscw (transonic, 3.0 million nodes), which are those of cases/DPW8-W1 with cfl_max and
+# jfnk_norm = "scaled" for fine grids. They have not been tuned here.
+# Memory: 75.2 million Jacobian blocks, 21.7 GB per matrix. Scaled from the peaks measured on HLPW6-TC1 (not measured here),
+# 4 partitions need about 24 GB each, or 21 GB with ilu_precision = "single" in [solver], and about 1 GB more per card: 4 GPUs
+# of 48 GB, or 8 partitions on GPUs of 24 GB. To measure it, in two steps:
+#   python scripts/memory_check.py cases/DPW8-CRM/case.toml [--ilu-precision single]
+# Status (2026-12-28): not run yet. On a CPU the set-up works and the first residual from the free stream is finite at all nodes.
+# Run:  rans-warp run cases/DPW8-CRM/case.toml
+
+[mesh]
+file = "EPW_loq_wb_a250_v55_A.lb8.ugrid"   # marker names from the .mapbc file next to it
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.85
+alpha = 2.5
+reynolds = 18129.07904278463           # 5e6 per 275.8 in
+reference_temperature = 310.928
+sutherland_temperature = 110.333       # 198.6 R
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true
+
+[boundaries]
+Box = "farfield"
+POS = "slip_wall"                      # symmetry plane
+FUSE = "no_slip_adiabatic"
+FUSE_FWD = "no_slip_adiabatic"
+FUSE_MID = "no_slip_adiabatic"
+WING_FUSE = "no_slip_adiabatic"        # wing-body fairing
+WING = "no_slip_adiabatic"
+WING_UPPER = "no_slip_adiabatic"
+WING_TE = "no_slip_adiabatic"
+WING_TIP = "no_slip_adiabatic"
+
+[reference]
+area = 297360.0                        # semispan (in^2)
+length = 275.8
+moment_center = [1325.90, 0.0, 177.95]
+
+[discretization]                       # as cases/DPW8-W1/case.toml
+variables = "primitive"
+shock_capturing = true
+sc_method = "pressure"
+sc_pressure_kappa = 0.5
+sc_pressure_ramp = [0.05, 0.2]
+viscous_strong_residual = false
+
+[solver]                               # Ahrabi and Mavriplis (2020), see the theory manual
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+cfl_max = 1e4                          # from 2.5e4 on the linear solves were poor on HLPW6-TC1 and BSCW
+omega_min = 0.1
+max_change = 0.2
+linear_tol = 1e-3
+linear_restart = 100                   # no restarts
+linear_maxiter = 100
+preconditioner = "ilu0"
+cfl_cap = 1000.0
+jfnk_below = 1e-3                      # assembled Jacobian first, its exact action below this residual drop
+jfnk_epsilon = 1.5e-6
+jfnk_norm = "scaled"                   # needed with this step on fine grids, see cases/DPW8-W1/case.toml
+max_iterations = 500
+rel_tol = 1e-10
+turbulence_scale = 1000.0              # nu_tilde = 1000 eta: the SA residual no longer dominates the norms
+
+[output]
+directory = "output"
+name = "crm_wb_L1_a250"
+force_interval = 1
+restart_interval = 10                  # output/crm_wb_L1_a250_restart.h5; continue with --restart
+
+[runtime]
+device = "cuda:0"
+
+[parallel]
+partitions = 4                         # one per GPU
+devices = "auto"
