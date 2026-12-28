@@ -41,9 +41,9 @@ import warp.sparse as wps
 
 from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.discretization.euler import (
-    CellCoefficients, EulerDiscretization, ShockParams, _center_diffusivities, _enthalpy_grad, _grad_n,
-    _gradient_matrix, _interp_scalar, _interp_state, _mat83d, _node_gradients, _outlet_state, _sa_stiffness,
-    _shock_viscosity, _state_gradient, _strong_residual, _tau_matrix, _wave_sums,
+    CellCoefficients, EulerDiscretization, ShockParams, _abs_jacobian_sum, _center_diffusivities, _enthalpy_grad, _grad_n,
+    _gradient_matrix, _interp_scalar, _interp_state, _inverse6, _mat83d, _node_gradients, _outlet_state, _sa_stiffness,
+    _shock_viscosity, _state_gradient, _strong_residual, _wave_sums,
 )
 from rans_warp.discretization.navier_stokes import _strong_bc_residual_kernel
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
@@ -134,10 +134,13 @@ def _moving_coefficients_kernel(
     s_v = _wave_sums(wp.vec3d(), wp.float64(0.0), jinv_t, dNc)[1]
     if supg != 0:
         diffusivity = _center_diffusivities(Uc, vp)
-        d_sa = diffusivity[1] * s_v
+        tinv = _abs_jacobian_sum(Uc, jinv_t, dNc, eps)
+        for m in range(5):
+            tinv[m, m] += diffusivity[0] * s_v
+        tinv[5, 5] += diffusivity[1] * s_v
         if vp.turb != 0:
-            d_sa += _sa_stiffness(Uc, _gradient_matrix(gx, gy, gz), _interp_scalar(wd, conn, e, Nc, 0), vp)
-        tau[e] = _frame_matrix(-w) * _tau_matrix(Uc, jinv_t, dNc, eps, diffusivity[0] * s_v, d_sa) * _frame_matrix(w)
+            tinv[5, 5] += _sa_stiffness(Uc, _gradient_matrix(gx, gy, gz), _interp_scalar(wd, conn, e, Nc, 0), vp)
+        tau[e] = _frame_matrix(-w) * _inverse6(tinv) * _frame_matrix(w)
     else:
         tau[e] = mat66d()
     h = wp.float64(0.0)

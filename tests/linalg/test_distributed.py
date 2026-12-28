@@ -289,27 +289,6 @@ def test_schwarz_solves(mesh, cpu_device, kind, overlap):
     assert r.iterations < ru.iterations  # the preconditioner helps
 
 
-def test_schwarz_dual_cfl_matrix_is_refreshed(mesh, cpu_device):
-    # the storage of the staged second matrix is kept between updates; its values must follow the matrix
-    serial, dd, A, Ad, b0 = _system(mesh, cpu_device, 3, overlap=2)
-    P = _system(mesh, cpu_device, 3, overlap=2)[3]
-    kept = AdditiveSchwarz("ilub", dd.patterns, dd.layout)
-    b, out = dd.from_global(b0), []
-
-    def apply(pre):
-        z = dd.layout.zeros()
-        pre.update(Ad, pre.stage(P)).matvec(b, z, z, 1.0, 0.0)
-        out.append(z.numpy())
-
-    apply(kept)
-    for M in P.mats:
-        M.values.assign(1.5 * M.values.numpy())
-    apply(kept)
-    apply(AdditiveSchwarz("ilub", dd.patterns, dd.layout))
-    np.testing.assert_array_equal(out[1], out[2])
-    assert np.abs(out[1] - out[0]).max() > 1e-3 * np.abs(out[0]).max()
-
-
 def test_schwarz_overlap_reduces_iterations(mesh, cpu_device):
     serial, dd, A, Ad, b0 = _system(mesh, cpu_device, 4, overlap=2)
     its = []

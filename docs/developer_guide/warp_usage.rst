@@ -217,8 +217,8 @@ Euler solver (M3)
 
 * **6x6 inverses**: ``wp.inverse`` handles at most 4x4 matrices.
   :func:`warp.fem.linalg.inverse_qr` works on ``mat66d`` inside our own
-  kernels (not only in ``fem`` integrands). :math:`\tau_e` no longer needs it
-  (:ref:`sec-warp-gpu-cost`).
+  kernels (not only in ``fem`` integrands); it gives :math:`\tau_e` from
+  :math:`\tau_e^{-1}` (tested against a NumPy inverse to :math:`10^{-9}`).
 * **Flux functions**: written as ``@wp.func`` in
   :mod:`rans_warp.physics.inviscid`, after the Euler flux of
   ``warp/examples/fem/example_kelvin_helmholtz.py``, extended with the
@@ -236,9 +236,8 @@ Euler solver (M3)
   memory layout is the same.
 * **Vector updates**: :func:`warp.fem.linalg.array_axpy` (``y = alpha x + beta y``)
   and :func:`warp.utils.array_inner` (through
-  :func:`rans_warp.linalg.reductions.inner_product`) cover the operations on one
-  or two vectors. The Arnoldi step works on all basis vectors at once with our own
-  kernels (:mod:`rans_warp.linalg.block_vectors`, :ref:`sec-warp-gpu-cost`).
+  :func:`rans_warp.linalg.reductions.inner_product`) cover all FGMRES vector
+  operations.
 * **Reductions**: ``wp.atomic_min`` works on ``float64``. The update limiter
   uses it to find the global relaxation factor in one kernel.
 * **Own FGMRES instead of** ``warp.optim.linear.gmres``: on the CPU device,
@@ -250,7 +249,8 @@ Euler solver (M3)
 * **warp.fem not used for the Euler residual**: besides the mixed-element
   restriction, ``fem.integrate`` evaluates a bilinear integrand once per
   (test, trial) dof pair, so the :math:`6\times6` blocks of
-  :math:`A\,\tau\,A` would be recomputed 36 times per point.
+  :math:`A\,\tau\,A` would be recomputed 36 times per point. The raw kernels
+  compute each element block once.
 
 Preconditioners (M4)
 --------------------
@@ -264,7 +264,7 @@ Survey of Warp 1.19 before writing the block ILU:
   sparse matrix with millions of block rows. Block ILU(0) is therefore
   written as raw kernels (:mod:`rans_warp.linalg.precond.ilu`).
 * **6x6 inverses**: :func:`warp.fem.linalg.inverse_qr` inverts the diagonal
-  blocks of :math:`U`.
+  blocks of :math:`U`, as for :math:`\tau_e`.
 * **Data-dependent loops**: ``while`` loops with loop-carried integer
   counters compile and run correctly in kernels (forward mode only). The
   ILU row update uses one to merge the sorted column lists of two rows.
@@ -453,65 +453,3 @@ derivatives (SA source stiffness in :math:`\tau_e`) would be error-prone by
 hand. Element-by-element reverse sweeps with a tape would need one sweep per row
 of the element matrix (24 for tetrahedra, 48 for hexahedra) and no new kernel,
 but about four times the cost (estimated from the cost of one sweep on a CPU).
-
-.. _sec-warp-gpu-cost:
-
-Cost of the kernels on a GPU
-----------------------------
-
-On the GPUs used here (A10G, L40S) double precision runs at 1/64 of the single
-precision rate, so the element kernels are limited by the number of ``float64``
-operations, not by memory. The rules that follow from it:
-
-* **One thread per cell, not per (cell, node).** Geometry, state, gradient and
-  fluxes at a quadrature point are the same for all test functions. A thread
-  that computes one node's contribution repeats them 4 to 8 times per cell. The
-  residual kernels run one thread per cell, keep the nodal sums in a local
-  matrix and add them to the residual at the end.
-* **All volume terms in one kernel.** Inviscid, viscous and SA terms need the
-  same quantities at the same points, so every discretization class has *one*
-  volume kernel for the residual and one for the Jacobian
-  (``_volume_residual_kernel``, ``_volume_jacobian_kernel``), built from shared
-  ``wp.func`` pieces. A subclass replaces the kernel instead of launching another.
-* **Do not evaluate a term in two kernels.** The strong residual needs the SA source
-  at the quadrature points, where the volume kernel of the residual evaluates it
-  for the weak form. If the coefficients belong to the same state, as in every
-  matrix-free product, the volume kernel uses its own value
-  (``CellCoefficients.sa_in_source``), and a separate kernel fills the array only
-  for coefficients that are frozen and used again.
-* **Jacobian: one thread per column of the element matrix**, that is per (cell,
-  trial node, component). The thread evaluates the derivative of the fluxes along
-  one unit vector, without 6x6 matrices (``flux_tensor_tangent``,
-  ``state_tangent``, ``viscous_flux_tangent``, ``sa_source_tangent``), and tests
-  it with all test functions.
-* **Watch the stack.** Local matrices that do not fit into the registers go to
-  the stack, and CUDA reserves the largest stack for *every* thread that can be
-  resident (more than 100,000 on these GPUs). One thread per (cell, trial node)
-  needs fewer operations in total, but 7.9 KB of stack per thread, about 1 GB of
-  device memory. One thread per column needs 1.7 KB, as much as the kernels it
-  replaced. The ELF sections of a cubin from ``warp.compile_aot_module(module,
-  arch=86, use_ptx=False)`` give the registers and the stack of every kernel; no
-  GPU is needed for that.
-* **Divide once.** A ``float64`` division costs about ten operations. Compute the
-  reciprocal of the density once and multiply. Warp does not compile with fast
-  math, so the compiler never does this by itself. ``wp.pow(x, 1/6)`` is
-  ``wp.cbrt(wp.sqrt(x))``.
-* **Look for structure before a general inverse.** :math:`\tau_e^{-1}` is a sum of
-  :math:`|A_n|`, symmetric in the variables
-  :math:`(\delta p/a, \rho\,\delta\mathbf u, \delta\rho - \delta p/a^2)`. Its inverse
-  is that of a symmetric 4x4 matrix and two numbers
-  (:func:`~rans_warp.physics.inviscid.abs_jacobian_inverse`), not a Householder
-  factorization of a 6x6 matrix, and it can be differentiated without a
-  hand-written adjoint.
-* **Host synchronizations.** Every inner product read on the host waits until the
-  queue of the device is empty. Modified Gram-Schmidt does this once per basis
-  vector. Classical Gram-Schmidt with reorthogonalization computes all inner
-  products of a pass in one launch and needs two copies per iteration, whatever
-  the size of the basis (:meth:`~rans_warp.linalg.krylov.VectorSpace.orthonormalize`).
-  The sums run over 8192 fixed lanes, so the result does not depend on the
-  order of the threads.
-* **Matrices are allocated once.** Creating one sorts its triplets; the additive
-  Schwarz preconditioner keeps its restricted copies.
-
-``scripts/bench_kernels.py`` times each of these building blocks on a device
-(:doc:`testing`).

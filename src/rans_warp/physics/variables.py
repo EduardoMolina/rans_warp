@@ -25,11 +25,6 @@ Galerkin mass flux does not depend on the wall-node density
 (:cite:t:`kamenetskiy2014` describe SUPG codes that offer both entropy and
 pressure-primitive variables).
 
-The element kernels only need products with these matrices.
-:func:`state_tangent`, :func:`state_second` and :func:`state_gradient` compute
-them from the derivatives of :math:`U(Q)`, with fewer operations and registers
-than dense :math:`6\\times6` matrices.
-
 Warp functions take the variable set as an ``int`` (:data:`CONSERVATIVE` or
 :data:`PRIMITIVE`), so that one kernel serves both.
 """
@@ -41,7 +36,7 @@ import warp as wp
 
 from rans_warp.physics.gas import GAMMA
 from rans_warp.physics.inviscid import GAMMA1
-from rans_warp.types import mat36d, mat66d, vec6d
+from rans_warp.types import mat66d, vec6d
 
 __all__ = [
     "CONSERVATIVE",
@@ -55,11 +50,8 @@ __all__ = [
     "prim_from_cons",
     "primitive_from_conservative",
     "state_conservative",
-    "state_gradient",
     "state_jacobian",
     "state_jacobian_dir",
-    "state_second",
-    "state_tangent",
     "to_conservative",
     "variable_set_id",
 ]
@@ -145,7 +137,7 @@ def from_conservative(U: np.ndarray, variables: str) -> np.ndarray:
 def cons_from_prim(Q: vec6d) -> vec6d:
     """:math:`U(Q)`."""
     gam = GAMMA1 + wp.float64(1.0)
-    rho = gam * Q[0] * (wp.float64(1.0) / Q[4])
+    rho = gam * Q[0] / Q[4]
     u = wp.vec3d(Q[1], Q[2], Q[3])
     return vec6d(rho, rho * Q[1], rho * Q[2], rho * Q[3], Q[0] / GAMMA1 + wp.float64(0.5) * rho * wp.dot(u, u),
                  rho * Q[5])
@@ -164,10 +156,10 @@ def prim_from_cons(U: vec6d) -> vec6d:
 def dcons_dprim(Q: vec6d) -> mat66d:
     """:math:`M = \\partial U/\\partial Q`."""
     gam = GAMMA1 + wp.float64(1.0)
-    Ti = wp.float64(1.0) / Q[4]
-    rho = gam * Q[0] * Ti
-    rp = gam * Ti  # d rho / dp
-    rT = -rho * Ti  # d rho / dT
+    T = Q[4]
+    rho = gam * Q[0] / T
+    rp = gam / T  # d rho / dp
+    rT = -rho / T  # d rho / dT
     u = wp.vec3d(Q[1], Q[2], Q[3])
     k = wp.float64(0.5) * wp.dot(u, u)
     M = mat66d()
@@ -191,13 +183,13 @@ def dcons_dprim_dir(Q: vec6d, v: vec6d) -> mat66d:
     """:math:`M'[v]`, the derivative of :func:`dcons_dprim` along :math:`v`."""
     gam = GAMMA1 + wp.float64(1.0)
     p = Q[0]
-    Ti = wp.float64(1.0) / Q[4]
-    rho = gam * p * Ti
-    rp = gam * Ti
-    rT = -rho * Ti
+    T = Q[4]
+    rho = gam * p / T
+    rp = gam / T
+    rT = -rho / T
     drho = rp * v[0] + rT * v[4]
-    drp = -rp * Ti * v[4]
-    drT = -rp * Ti * v[0] + wp.float64(2.0) * rho * Ti * Ti * v[4]
+    drp = -rp / T * v[4]
+    drT = -rp / T * v[0] + wp.float64(2.0) * rho / (T * T) * v[4]
     u = wp.vec3d(Q[1], Q[2], Q[3])
     du = wp.vec3d(v[1], v[2], v[3])
     k = wp.float64(0.5) * wp.dot(u, u)
@@ -240,56 +232,3 @@ def state_jacobian_dir(X: vec6d, v: vec6d, vs: int) -> mat66d:
     if vs == 1:
         return dcons_dprim_dir(X, v)
     return mat66d()
-
-
-@wp.func
-def state_tangent(X: vec6d, v: vec6d, vs: int) -> vec6d:
-    """:math:`M v`, the derivative of :func:`state_conservative` along ``v``."""
-    if vs != 1:
-        return v
-    Ti = wp.float64(1.0) / X[4]
-    rp = (GAMMA1 + wp.float64(1.0)) * Ti
-    rho = rp * X[0]
-    u = wp.vec3d(X[1], X[2], X[3])
-    du = wp.vec3d(v[1], v[2], v[3])
-    drho = rp * v[0] - rho * Ti * v[4]
-    return vec6d(
-        drho,
-        drho * u[0] + rho * du[0],
-        drho * u[1] + rho * du[1],
-        drho * u[2] + rho * du[2],
-        v[0] / GAMMA1 + wp.float64(0.5) * wp.dot(u, u) * drho + rho * wp.dot(u, du),
-        drho * X[5] + rho * v[5],
-    )
-
-
-@wp.func
-def state_second(X: vec6d, v: vec6d, w: vec6d, vs: int) -> vec6d:
-    """:math:`M'[v]\\,w`, the second derivative of :func:`state_conservative` along ``v`` and ``w`` (symmetric)."""
-    if vs != 1:
-        return vec6d()
-    Ti = wp.float64(1.0) / X[4]
-    rp = (GAMMA1 + wp.float64(1.0)) * Ti
-    rho = rp * X[0]
-    u = wp.vec3d(X[1], X[2], X[3])
-    uv = wp.vec3d(v[1], v[2], v[3])
-    uw = wp.vec3d(w[1], w[2], w[3])
-    rv = rp * v[0] - rho * Ti * v[4]
-    rw = rp * w[0] - rho * Ti * w[4]
-    rvw = Ti * (wp.float64(2.0) * rho * Ti * v[4] * w[4] - rp * (v[0] * w[4] + w[0] * v[4]))
-    return vec6d(
-        rvw,
-        rvw * u[0] + rv * uw[0] + rw * uv[0],
-        rvw * u[1] + rv * uw[1] + rw * uv[1],
-        rvw * u[2] + rv * uw[2] + rw * uv[2],
-        wp.float64(0.5) * wp.dot(u, u) * rvw + rv * wp.dot(u, uw) + rw * wp.dot(u, uv) + rho * wp.dot(uv, uw),
-        rvw * X[5] + rv * w[5] + rw * v[5],
-    )
-
-
-@wp.func
-def state_gradient(X: vec6d, GX: mat36d, vs: int) -> mat36d:
-    """Conservative gradient :math:`\\partial_j U = M\\,\\partial_j X` (rows: directions)."""
-    if vs != 1:
-        return GX
-    return wp.matrix_from_rows(state_tangent(X, GX[0], vs), state_tangent(X, GX[1], vs), state_tangent(X, GX[2], vs))

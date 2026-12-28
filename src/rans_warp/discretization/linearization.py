@@ -48,11 +48,11 @@ import warp.sparse as wps
 
 from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.discretization.euler import (
-    CellCoefficients, EulerDiscretization, ShockParams, _center_diffusivities, _cons_gradient, _enthalpy_grad, _grad_n,
-    _gradient, _gradient_matrix, _interp_scalar, _interp_state, _mat83d, _node_gradients, _row, _sa_stiffness,
-    _shock_viscosity, _strong_residual, _temperature,
+    CellCoefficients, EulerDiscretization, ShockParams, _center_diffusivities, _enthalpy_grad, _grad_n, _gradient_matrix,
+    _interp_scalar, _interp_state, _mat83d, _node_gradients, _sa_stiffness, _shock_viscosity, _strong_residual,
+    _temperature,
 )
-from rans_warp.discretization.navier_stokes import _strong_bc_jacobian_kernel
+from rans_warp.discretization.navier_stokes import _cons_gradient, _gradient, _row, _strong_bc_jacobian_kernel
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
 from rans_warp.physics.inviscid import abs_jacobian_apply, flux_jacobian

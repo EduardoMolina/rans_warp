@@ -4,10 +4,7 @@ The default solver is our restarted **flexible GMRES** (:func:`fgmres`), built
 from Warp primitives: the operator's matrix-vector product,
 :func:`~rans_warp.linalg.reductions.inner_product` and :func:`warp.fem.linalg.array_axpy`, with the
 small Hessenberg least-squares problem solved on the host by Givens rotations.
-Arnoldi uses classical Gram-Schmidt with one reorthogonalization
-(:meth:`VectorSpace.orthonormalize`), which keeps the basis orthogonal to
-round-off and needs two device-to-host copies per iteration; modified
-Gram-Schmidt needs one per basis vector. The preconditioned directions
+Arnoldi uses modified Gram-Schmidt. The preconditioned directions
 :math:`z_j = M v_j` are stored, so the preconditioner may change from one
 iteration to the next (variable preconditioners such as inner iterations). An
 operator marked as linear (:func:`mark_linear`) does not change, and
@@ -34,7 +31,6 @@ import warp as wp
 from warp.fem.linalg import array_axpy
 from warp.optim.linear import LinearOperator, aslinearoperator, gmres, preconditioner
 
-from rans_warp.linalg.block_vectors import Basis, read_sums
 from rans_warp.linalg.reductions import inner_product
 
 __all__ = ["LOCAL_SPACE", "ComplexSpace", "ComplexVector", "KrylovResult", "VectorSpace", "fgmres", "fgmres_core",
@@ -173,60 +169,6 @@ class VectorSpace:
         """``y = alpha x + beta y``."""
         array_axpy(x, y, alpha, beta)
 
-    # -- many vectors at once ------------------------------------------------
-    def basis(self, v, m: int):
-        """``m`` zero vectors shaped like ``v`` (``basis[i]``) in the storage that the next operations need."""
-        return Basis([v], m, lambda parts: parts[0])
-
-    def _parts(self, v) -> list[wp.array]:
-        """Local arrays of a vector."""
-        return [v]
-
-    def dots(self, V, w, k: int) -> np.ndarray:
-        """Inner products :meth:`inner` of ``w`` with the first ``k`` vectors of the basis ``V``."""
-        return read_sums(V.launch_dots(self._parts(w), k))
-
-    def subtract(self, V, k: int, h: np.ndarray, w, scale: float = 1.0) -> None:
-        """``w = scale (w - sum_i h[i] V[i])`` over the first ``k`` vectors."""
-        V.subtract(k, h, self._parts(w), scale)
-
-    def orthonormalize(self, V, k: int) -> tuple[np.ndarray, float]:
-        """Orthogonalize ``V[k]`` against ``V[0], ..., V[k - 1]`` and normalize it, in place.
-
-        Classical Gram-Schmidt, applied twice: the second pass removes what cancellation left in the first, and
-        the basis is then orthogonal to round-off :cite:p:`giraud2005`. The norm comes with the inner products of the
-        second pass, unless the vector lies almost in the span of the others and the difference would lose digits.
-
-        Parameters
-        ----------
-        V : Basis
-            The basis (:meth:`basis`); the first ``k`` vectors are orthonormal.
-        k : int
-            Index of the new vector (at least 1).
-
-        Returns
-        -------
-        h : numpy.ndarray
-            Its ``k`` components along the previous vectors.
-        norm : float
-            Norm of the rest (0: the vector is in their span and is not normalized).
-        """
-        w = V[k]
-        h = self.dots(V, w, k)
-        self.subtract(V, k, h, w)
-        d = self.dots(V, w, k + 1)
-        dh, ww = d[:k], float(d[k].real)
-        rest = ww - float(np.sum(np.abs(dh) ** 2))
-        if rest > 0.5 * ww:
-            norm = math.sqrt(rest)
-            self.subtract(V, k, dh, w, 1.0 / norm)
-        else:
-            self.subtract(V, k, dh, w)
-            norm = self.norm(w)
-            if norm > 0.0:
-                self.axpy(w, w, 0.0, 1.0 / norm)
-        return h + dh, norm
-
 
 #: Vector operations on one device.
 LOCAL_SPACE = VectorSpace()
@@ -287,33 +229,6 @@ class ComplexSpace(VectorSpace):
             self.real.axpy(x.im, y.re, -alpha.imag, 1.0)
             self.real.axpy(x.re, y.im, alpha.imag, 1.0)
 
-    def basis(self, v: ComplexVector, m: int) -> _ComplexBasis:
-        return _ComplexBasis(self.real.basis(v.re, m), self.real.basis(v.im, m))
-
-    def dots(self, V: _ComplexBasis, w: ComplexVector, k: int) -> np.ndarray:
-        re, im = self.real._parts(w.re), self.real._parts(w.im)
-        # start all four before the first is read
-        rr, ii = V.re.launch_dots(re, k, 0), V.im.launch_dots(im, k, 0)
-        ri, ir = V.re.launch_dots(im, k, 1), V.im.launch_dots(re, k, 1)
-        return read_sums(rr) + read_sums(ii) + 1j * (read_sums(ri) - read_sums(ir))
-
-    def subtract(self, V: _ComplexBasis, k: int, h: np.ndarray, w: ComplexVector, scale: float = 1.0) -> None:
-        r = self.real
-        r.subtract(V.re, k, h.real, w.re)
-        r.subtract(V.im, k, -h.imag, w.re, scale)
-        r.subtract(V.im, k, h.real, w.im)
-        r.subtract(V.re, k, h.imag, w.im, scale)
-
-
-class _ComplexBasis:
-    """Real and imaginary parts of the vectors of a basis, as two real bases."""
-
-    def __init__(self, re, im):
-        self.re, self.im = re, im
-
-    def __getitem__(self, i: int) -> ComplexVector:
-        return ComplexVector(self.re[i], self.im[i])
-
 
 #: One set of Krylov vectors: the update of a cycle is recomputed vector by vector if its residual exceeds
 #: that of the least-squares problem by this factor.
@@ -357,7 +272,7 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
     r = space.empty_like(b)
     # zeroed, not empty: operators are called with beta = 0 on these buffers,
     # and an operator that computes beta * y would turn garbage nan into nan
-    V = space.basis(b, m + 1)
+    V = [space.zeros_like(b) for _ in range(m + 1)]
     single = M is not None and is_linear(M)
     if M is None:
         Z = V
@@ -365,7 +280,7 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
         z = space.zeros_like(b)
         Z = [z] * m
     else:
-        Z = space.basis(b, m)
+        Z = [space.zeros_like(b) for _ in range(m)]
     target = max(tol * space.norm(b), atol)
 
     op.matvec(x, b, r, -1.0, 1.0)  # r = b - A x
@@ -384,7 +299,13 @@ def fgmres_core(op, b, x, M, tol: float, atol: float, restart: int, maxiter: int
             if M is not None:
                 M.matvec(V[j], Z[j], Z[j], 1.0, 0.0)
             op.matvec(Z[j], V[j + 1], V[j + 1], 1.0, 0.0)
-            H[:j + 1, j], H[j + 1, j] = space.orthonormalize(V, j + 1)
+            w = V[j + 1]
+            for i in range(j + 1):
+                H[i, j] = space.inner(w, V[i])
+                space.axpy(V[i], w, -H[i, j], 1.0)
+            H[j + 1, j] = space.norm(w)
+            if abs(H[j + 1, j]) > 0.0:
+                space.axpy(w, w, 0.0, 1.0 / abs(H[j + 1, j]))
             # apply the previous rotations to the new column, then a new rotation
             for i in range(j):
                 t = np.conj(cs[i]) * H[i, j] + np.conj(sn[i]) * H[i + 1, j]

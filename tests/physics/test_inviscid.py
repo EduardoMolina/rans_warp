@@ -9,7 +9,7 @@ from rans_warp.physics.gas import (
     GAMMA, FreeStream, conservative_to_primitive, entropy, mach_number, pressure, primitive_to_conservative,
     sound_speed,
 )
-from rans_warp.types import mat36d, mat66d, vec6d
+from rans_warp.types import mat66d, vec6d
 
 
 @wp.kernel
@@ -148,75 +148,3 @@ def test_abs_jacobian_entropy_fix_and_zero_direction(cpu_device):
     np.testing.assert_allclose(ev, np.sort([0.5, 0.5] + [0.5 * 0.05] * 4), rtol=1e-12)
     r0 = _evaluate(U, np.zeros((1, 3)), np.ones((1, 6)), eps=0.1, device=cpu_device)
     assert not np.any(r0["absw"]) and not np.any(r0["absA"])
-
-
-@wp.kernel
-def _sum_kernel(U: wp.array(dtype=vec6d), n: wp.array2d(dtype=wp.vec3d), eps: wp.float64, d: wp.array(dtype=wp.vec2d),
-                A: wp.array(dtype=mat66d), Ainv: wp.array(dtype=mat66d)):
-    i = wp.tid()
-    t = inv.vec11d()
-    for k in range(n.shape[1]):
-        t += inv.abs_jacobian_terms(inv.velocity(U[i]), inv.sound_speed(U[i]), n[i, k], eps)
-    A[i] = inv.abs_jacobian_sum(U[i], t)
-    Ainv[i] = inv.abs_jacobian_inverse(U[i], t, d[i][0], d[i][1])
-
-
-@pytest.mark.parametrize("stretch", [1.0, 1.0e4])
-@pytest.mark.parametrize("viscous", [False, True])
-def test_abs_jacobian_sum_and_inverse(device, stretch, viscous):
-    U, _, _ = _random_states(12, seed=6)
-    U[0, 1:4] = 0.0  # fluid at rest: only the entropy fix keeps the matrix invertible
-    U[1, 5] = -0.7
-    rng = np.random.default_rng(7)
-    n = rng.standard_normal((12, 5, 3)) * [1.0, stretch, 1.0]
-    n[:, 2] = 0.0
-    q = np.linalg.qr(rng.standard_normal((3, 3)))[0]
-    n = n @ q  # the direction of the thin layer is not a coordinate axis
-    d = rng.uniform(0.1, 20.0, (12, 2)) if viscous else np.zeros((12, 2))
-    out = [wp.empty(12, dtype=mat66d, device=device) for _ in range(2)]
-    wp.launch(_sum_kernel, dim=12, inputs=[wp.array(U, dtype=vec6d, device=device), wp.array(n, dtype=wp.vec3d, device=device),
-                                           wp.float64(0.1), wp.array(d, dtype=wp.vec2d, device=device)],
-              outputs=out, device=device)
-    A, Ainv = (o.numpy() for o in out)
-    # reference: the characteristic decomposition applied to the unit vectors
-    ref = np.zeros((12, 6, 6))
-    for c in range(6):
-        for k in range(5):
-            ref[:, :, c] += _evaluate(U, n[:, k], np.tile(np.eye(6)[c], (12, 1)), eps=0.1, device=device)["absw"]
-    for i in range(12):
-        np.testing.assert_allclose(A[i], ref[i], rtol=0, atol=1e-13 * np.abs(ref[i]).max())
-        T = A[i] + np.diag([d[i, 0]] * 5 + [d[i, 1]])
-        np.testing.assert_allclose(Ainv[i] @ T, np.eye(6), rtol=0, atol=1e-13 * np.linalg.cond(T))
-
-
-@wp.kernel
-def _tensor_kernel(U: wp.array(dtype=vec6d), G: wp.array(dtype=mat36d), v: wp.array(dtype=vec6d), w: wp.array(dtype=vec6d),
-                   F: wp.array(dtype=mat36d), dF: wp.array(dtype=mat36d), d2F: wp.array(dtype=mat36d),
-                   div: wp.array(dtype=vec6d), ddiv: wp.array(dtype=vec6d)):
-    i = wp.tid()
-    F[i] = inv.flux_tensor(U[i])
-    dF[i] = inv.flux_tensor_tangent(U[i], w[i])
-    d2F[i] = inv.flux_tensor_second(U[i], v[i], w[i])
-    div[i] = inv.flux_divergence(U[i], G[i])
-    ddiv[i] = inv.flux_divergence_tangent(U[i], G[i], w[i])
-
-
-def test_flux_tensor_functions_match_the_flux_jacobian(device):
-    m = 9
-    U, _, w = _random_states(m, seed=8)
-    rng = np.random.default_rng(9)
-    v, G = rng.standard_normal((m, 6)), rng.standard_normal((m, 3, 6))
-    out = [wp.empty(m, dtype=t, device=device) for t in (mat36d, mat36d, mat36d, vec6d, vec6d)]
-    wp.launch(_tensor_kernel, dim=m,
-              inputs=[wp.array(U, dtype=vec6d, device=device), wp.array(G, dtype=mat36d, device=device),
-                      wp.array(v, dtype=vec6d, device=device), wp.array(w, dtype=vec6d, device=device)],
-              outputs=out, device=device)
-    F, dF, d2F, div, ddiv = (o.numpy() for o in out)
-    axes = [_evaluate(U, np.tile(np.eye(3)[j], (m, 1)), w, device=device) for j in range(3)]
-    tol = dict(rtol=1e-13, atol=1e-13)
-    for j, r in enumerate(axes):
-        np.testing.assert_allclose(F[:, j], r["F"], **tol)
-        np.testing.assert_allclose(dF[:, j], np.einsum("irc,ic->ir", r["A"], w), **tol)
-        np.testing.assert_allclose(d2F[:, j], np.einsum("irc,ic->ir", r["D"], v), **tol)
-    np.testing.assert_allclose(div, sum(np.einsum("irc,ic->ir", r["A"], G[:, j]) for j, r in enumerate(axes)), **tol)
-    np.testing.assert_allclose(ddiv, sum(np.einsum("irc,ic->ir", r["D"], G[:, j]) for j, r in enumerate(axes)), **tol)
