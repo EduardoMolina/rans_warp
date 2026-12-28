@@ -63,7 +63,7 @@ def main() -> None:
     mesh = read_mesh(case.mesh.file, fix=case.mesh.fix, device=dev)
     if case.mesh.reorder == "rcm":
         mesh = renumber_nodes(mesh, rcm_order(mesh))
-    disc = build_discretization(case, mesh)
+    disc = build_discretization(case, mesh, dev)  # not the device of the case
     n = mesh.n_nodes
     X = disc.freestream_state()
     co = disc.coefficients(X)

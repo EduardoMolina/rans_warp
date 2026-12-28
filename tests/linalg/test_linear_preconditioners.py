@@ -13,6 +13,7 @@ right only if they are linear and do not change between applications:
   of :math:`\sum_j y_j M v_j`, GMRES notices and gives the result of two sets.
 """
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -117,7 +118,10 @@ def test_ilub_is_linear_without_stopping_tests(mesh, device):
 
 @pytest.mark.parametrize("amplification", [1.0, 1e13])
 def test_amplifying_preconditioner(device, amplification):
-    """One cycle with M = I + s p q^T: its residual is that of two sets, even where M (V y) is not accurate."""
+    """One cycle with M = I + s p q^T: its residual is that of two sets, even where M (V y) is not accurate.
+
+    q^T v is rounded to single precision, so that the error of M (V y) does not depend on the BLAS of the machine.
+    """
     n, restart = 120, 30
     rng = np.random.default_rng(1)
     A = np.diag(np.linspace(1.0, 30.0, n)) + 0.3 * rng.normal(size=(n, n))
@@ -134,7 +138,7 @@ def test_amplifying_preconditioner(device, amplification):
 
     res, count = [], []
     for mark in (lambda M: M, mark_linear):
-        M = mark(operator(lambda v: v + amplification * p * (q @ v)))
+        M = mark(operator(lambda v: v + amplification * p * float(np.float32(math.fsum(q * v)))))
         x = wp.zeros_like(b)
         res.append(fgmres_core(operator(lambda v: A @ v), b, x, M, 1e-9, 0.0, restart, restart, LOCAL_SPACE).residual)
         count.append(M.count)

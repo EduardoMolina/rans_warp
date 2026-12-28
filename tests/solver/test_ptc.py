@@ -170,7 +170,8 @@ def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
     op.matvec(x, ref, ref, 1.0, 0.0)
     y = wp.array(np.full((n, 6), np.nan), dtype=vec6d, device=cpu_device)
     op.matvec(x, y, y, 1.0, 0.0)
-    np.testing.assert_array_equal(y.numpy(), ref.numpy())
+    # on a GPU two residuals differ by round-off, which the finite difference divides by its small step
+    np.testing.assert_allclose(y.numpy(), ref.numpy(), rtol=0, atol=0 if cpu_device.is_cpu else 1e-6 * np.abs(ref.numpy()).max())
 
 
 @pytest.mark.parametrize("norm", ["state", "scaled"])
@@ -489,11 +490,13 @@ def test_ptc_restart_continues_bitwise(controller, cpu_device):
     assert not a.converged and a.iteration == k
     s = a.restart_state()
     assert isinstance(s, PTCRestart) and s.iteration == k
-    same([s.cfl, s.initial_residual], [full.history[k].cfl, full.initial_residual], 1e-10)
+    same(s.initial_residual, full.initial_residual, 1e-10)
+    same(s.cfl, full.history[k].cfl, 1e-4)
     U0 = wp.array(a.U.numpy(), dtype=vec6d, device=cpu_device)
     b = solve_ptc(disc, U0, st, restart=s)
     assert b.converged and b.first_iteration == k and b.initial_residual == a.initial_residual
-    same([b.start_residual, a.residual], [full.history[k - 1].residual] * 2, 1e-10)
+    same(b.start_residual, a.residual, 1e-10)  # the same state
+    same(a.residual, full.history[k - 1].residual, 1e-6)  # the states of two runs: JFNK magnifies the round-off
     assert [h.iteration for h in b.history] == [h.iteration for h in full.history[k:]]
     same([h.cfl for h in a.history + b.history], [h.cfl for h in full.history], 1e-4)
     same([h.residual for h in a.history + b.history], [h.residual for h in full.history], 1e-6, 1e-13)

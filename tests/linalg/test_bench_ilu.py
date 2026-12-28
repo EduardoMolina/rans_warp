@@ -27,11 +27,14 @@ outflow = "farfield"
 top = "farfield"
 [discretization]
 variables = "VARIABLES"
+[runtime]
+device = "cuda:0"
 """
 
 
 @pytest.mark.parametrize("variables,precision", [("conservative", "double"), ("primitive", "single")])
 def test_runs(tmp_path, monkeypatch, capsys, variables, precision):
+    """Everything runs on ``--device``, also if the case names another device."""
     write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (2, 4, 4)))
     (tmp_path / "case.toml").write_text(CASE.replace("VARIABLES", variables))
     monkeypatch.setattr("sys.argv", ["bench_ilu.py", str(tmp_path / "case.toml"), "--device", "cpu", "--repeat", "1",

@@ -36,6 +36,8 @@ cfl_cap = 100.0
 linear_restart = 20
 [runtime]
 device = "cpu"
+[parallel]
+devices = "cpu"
 """
 
 
