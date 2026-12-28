@@ -16,7 +16,14 @@
 # 4 partitions need about 24 GB each, or 21 GB with ilu_precision = "single" in [solver], and about 1 GB more per card: 4 GPUs
 # of 48 GB, or 8 partitions on GPUs of 24 GB. To measure it, in two steps:
 #   python scripts/memory_check.py cases/DPW8-CRM/case.toml [--ilu-precision single]
-# Status (2026-12-28): not run yet. On a CPU the set-up works and the first residual from the free stream is finite at all nodes.
+# Status (2026-12-28, user, GPUs): from the uniform free stream the run stopped after 28 steps at cfl_min, residual 1.1e3. The
+# limiter acted on one node in every step: (1511, 423.3, 178.3), in the middle of the blunt trailing edge (two cells high),
+# where the density kept falling. Pieces of the grid around it (4000 to 10000 nodes, far field on the cut, CPU) show the same:
+# density 0.13 at step 9. With initial_layer = 5.0 it stays above 0.79 over the same steps, which are full, and the CFL number
+# grows; so it does at the tip, (1888, 1156, 292.8), density above 0.72. The whole grid has not been run with it yet.
+# Open: in two of the pieces the temperature of that wall node fell towards zero later, once the residual had dropped by about
+# 1e4. The cut drives a jet along the trailing edge there, so this may not occur on the whole wing. In the log it would show as
+# steps limited by T at one of these two points.
 # Run:  rans-warp run cases/DPW8-CRM/case.toml
 
 [mesh]
@@ -66,6 +73,7 @@ viscous_strong_residual = false
 [solver]                               # Ahrabi and Mavriplis (2020), see the theory manual
 controller = "ahrabi"
 cfl_initial = 1.0
+initial_layer = 5.0                    # in: from the uniform free stream the wing's trailing-edge base empties (see Status)
 cfl_beta = 1.5
 cfl_max = 1e4                          # from 2.5e4 on the linear solves were poor on HLPW6-TC1 and BSCW
 omega_min = 0.1

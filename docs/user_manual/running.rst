@@ -312,6 +312,13 @@ Sections
       * - ``cfl_initial``
         - 10
         - First CFL number. Lower it (1–5) for strong start-up transients.
+      * - ``initial_layer``
+        - 0
+        - RANS: the initial velocity and :math:`\tilde\nu` are the free stream times
+          :math:`\tanh(d/\delta)`, with the wall distance :math:`d` and this thickness
+          :math:`\delta` in grid units (0: the uniform free stream). Use it when the first steps
+          are limited, at an ever lower density, next to a blunt trailing edge
+          (``cases/DPW8-CRM``). The converged solution does not depend on it; a restart ignores it.
       * - ``cfl_growth_min``
         - 1
         - CFL factor after a clean step even if the residual rose. ``1``
