@@ -1,9 +1,9 @@
 """Cut the state of a small region out of a restart file, to study a failed run elsewhere.
 
 Lists the nodes with the lowest and highest temperature and density and the largest speed and
-turbulence variable, of the whole flow and of the region. Then writes the region (node positions
-and unknowns) and the convergence history to a small file. The restart file is only read. It
-needs neither the grid nor a GPU.
+turbulence variable, of the whole flow and of the region; this fits on one screen. Then writes the
+region (node positions and unknowns) and the convergence history to a small file. The restart file
+is only read, so it can be used while the run goes on. It needs neither the grid nor a GPU.
 
 Usage::
 
@@ -47,7 +47,8 @@ def main(argv=None) -> int:
     ap.add_argument("--center", type=float, nargs=3, required=True, metavar=("X", "Y", "Z"), help="grid units")
     ap.add_argument("--size", type=float, nargs=3, default=(30.0, 12.0, 12.0), metavar=("DX", "DY", "DZ"),
                     help="half widths of the box (default 30 12 12)")
-    ap.add_argument("--count", type=int, default=4, help="nodes per list (default 4)")
+    ap.add_argument("--count", type=int, default=2,
+                    help="nodes per list (default 2: the output fits on one screen)")
     ap.add_argument("--save", type=Path, default=Path("region.npz"), help="output file (default region.npz)")
     args = ap.parse_args(argv)
     try:

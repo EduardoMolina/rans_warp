@@ -863,7 +863,7 @@ CRM wing-body (DPW-8 test case 2a)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 ``cases/DPW8-CRM`` (:math:`M_\infty = 0.85`, :math:`Re = 5\times10^6`, :math:`\alpha = 2.5^\circ`, HeldenMesh
-Level 1, 3.7 million nodes) has not converged yet. Two user runs on GPUs stopped at the smallest CFL number:
+Level 1, 3.7 million nodes) has not converged yet. The first two user runs on GPUs stopped at the smallest CFL number:
 
 * From the uniform free stream after 28 steps, because the density of a node on the blunt wing trailing edge fell. The
   edge is two cells high and the node is in its middle.
@@ -879,6 +879,7 @@ Trailing edge, kink (3825)         uniform        diffusive           stops at s
 Trailing edge, kink (3825)         layer 5.0      full                stalls at 4e-4       0.007 to 1.37     0.56
 Trailing edge, kink (3825)         layer 5.0      diffusive           3e-10 in 46 steps    0.93 to 1.19      0.57
 Trailing edge, tip (6640)          layer 5.0      diffusive           4e-10 in 41 steps    0.98 to 1.20      0.50
+Fuselage tail end (9949)           layer 5.0      diffusive           8e-10 in 49 steps    1.03 to 1.16      0.60
 Wing-fuselage junction (3484)      uniform        full                converged            1.10 to 1.15      0.84
 Wing-fuselage junction (3484)      uniform        diffusive           4e-10 in 46 steps    1.11 to 1.19      0.84
 Wing-fuselage junction (17939)     uniform        diffusive           converged            1.11 to 1.18      0.83
@@ -898,7 +899,8 @@ What the diffusive form changes where both converge:
 * Manufactured solution with an adiabatic wall (hexahedra and prisms, 4, 8 and 16 cells): order 2.4 for the field and
   the wall temperature with both forms. On the finest mesh the errors of the diffusive form are 1.6 to 1.8 times larger.
 
-The failure at the junction did not occur on the pieces, so it is open whether the diffusive form removes it.
+The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. At
+step 199 it was still far from steady, with the residual above its first value.
 
 Turbulent ONERA M6: deep convergence with the Ahrabi-Mavriplis strategy
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -27,9 +27,12 @@
 # On the trailing-edge piece at the kink the temperature of the wall node named above fell to 0.007 and the residual stalled
 # at 4e-4. With wall_energy = "diffusive" this piece and the one at the tip converge to 4e-10, wall 0.93 to 1.20. Both
 # settings are needed.
-# Open: the failure at the junction was not reproduced on pieces of the grid (up to 18000 nodes), so it is not known whether
-# wall_energy cures it. The whole grid has not been run with it yet. If a run stops there again, cut out the state:
-#   python scripts/extract_region.py cases/DPW8-CRM/output/crm_wb_L1_a250_restart.h5 --center 1221 120.85 120.35
+# Third run (2026-12-29, user, GPUs), going on: past both failures. At step 199 CFL 292, CL 0.249 and rising (about 0.5 is
+# expected), residual 3.7e3. That is above the first residual, 6.6e2 (computed on a CPU), so the flow is still far from steady.
+# Limited nodes: the wing-root trailing edge, (1458, 120.3, 139.3), then the tail end of the fuselage, (2563, 0, 292.9). A piece
+# of the grid at the tail converges to 8e-10 with these settings.
+# To look at the state of a run, also while it goes on (the output fits on one screen):
+#   python scripts/extract_region.py cases/DPW8-CRM/output/crm_wb_L1_a250_restart.h5 --center 1458 120.3 139.3
 # Run:  rans-warp run cases/DPW8-CRM/case.toml
 
 [mesh]
