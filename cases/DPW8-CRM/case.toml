@@ -33,8 +33,8 @@
 # (extrapolated). No node is limited from step 335 on, but CFL stays at 657: the line search takes 0.25 to 0.75 of each step,
 # with the same pattern while the residual falls tenfold: the error of the assembled Jacobian, not the nonlinearity. The same
 # happens on the RAE 2822 airfoil with these settings, and exact products cure it there (docs, verification). So jfnk_below is
-# now 1e-1. Continued from step 440 with it and cfl_max = 1e4: the three steps at CFL 657 (441, 447, 453) were full steps that
-# took 14 to 18 % off the residual each. Above, at CFL 985 to 2217, every solve with exact products failed (true linear residual
+# now 1e-1. Continued from step 440 with it and cfl_max = 1e4: the steps with exact products at CFL 657 (447 and 453) were full
+# steps that took 18 % off the residual each. Above, at CFL 985 to 2217, every solve with exact products failed (true linear residual
 # 1 to 26 after 100 vectors) and the assembled ones ended at 0.03 to 0.7, so CFL fell back to 657 every six steps. Hence
 # cfl_max = 657; continue with --restart output/crm_wb_L1_a250_restart.h5 --restart-cfl 657. Not yet tried against the failures
 # at larger CFL numbers: cfl_cap = 300 (the preconditioner), a smaller jfnk_epsilon, ILU(1) (more memory).

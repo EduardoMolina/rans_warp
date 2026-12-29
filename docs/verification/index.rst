@@ -933,7 +933,7 @@ Exact products (JFNK)     8.0e-4                1.9e-7               --         
 
 With JFNK every step but the first was taken in full. ``jfnk_below`` of the CRM case is therefore 1e-1 instead of 1e-3.
 
-On the full grid this holds only up to CFL 657. There the JFNK steps 441, 447 and 453 were taken in full, each with 14 to 18 %
+On the full grid this holds only up to CFL 657. There the JFNK steps 447 and 453 were taken in full, each with 18 %
 less residual. At CFL 985 to 2217 every JFNK solve failed, with true linear residuals of 1 to 26 after 100 vectors, and the
 assembled ones ended at 0.03 to 0.7; the CFL number fell back to 657 every six steps. The cause is not known. The airfoil does
 not show it, neither with a finite-difference step 11 times larger (the ratio of the norms of the two grids; up to CFL 2217)
