@@ -931,8 +931,14 @@ Assembled Jacobian        8.0e-4                6.4e-4               3.9e-4 (ste
 Exact products (JFNK)     8.0e-4                1.9e-7               --                   195 to 10,000
 ========================  ====================  ===================  ===================  ====================
 
-With JFNK every step but the first was taken in full. ``jfnk_below`` of the CRM case is therefore 1e-1 instead of 1e-3, which
-has not been run on the full grid yet.
+With JFNK every step but the first was taken in full. ``jfnk_below`` of the CRM case is therefore 1e-1 instead of 1e-3.
+
+On the full grid this holds only up to CFL 657. There the JFNK steps 441, 447 and 453 were taken in full, each with 14 to 18 %
+less residual. At CFL 985 to 2217 every JFNK solve failed, with true linear residuals of 1 to 26 after 100 vectors, and the
+assembled ones ended at 0.03 to 0.7; the CFL number fell back to 657 every six steps. The cause is not known. The airfoil does
+not show it, neither with a finite-difference step 11 times larger (the ratio of the norms of the two grids; up to CFL 2217)
+nor with an uncapped preconditioner (``cfl_cap``, up to CFL 4989). ``cfl_max`` of the case is therefore 657. On the airfoil, JFNK
+held at this CFL number takes 10 to 16 % off the residual in every step (steps 81 to 94) and does not stall.
 
 A piece at the wing-root trailing edge (17,887 nodes, initial state kept on the cut) does not converge: its residual
 stalls at 1.3e-4 of the first value. The largest residuals are in the wake next to the cut, so this may come from the cut.

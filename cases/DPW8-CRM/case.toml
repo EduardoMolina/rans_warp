@@ -33,7 +33,11 @@
 # (extrapolated). No node is limited from step 335 on, but CFL stays at 657: the line search takes 0.25 to 0.75 of each step,
 # with the same pattern while the residual falls tenfold: the error of the assembled Jacobian, not the nonlinearity. The same
 # happens on the RAE 2822 airfoil with these settings, and exact products cure it there (docs, verification). So jfnk_below is
-# now 1e-1; not yet run on this grid. A run that stopped can be continued with it: --restart output/crm_wb_L1_a250_restart.h5
+# now 1e-1. Continued from step 440 with it and cfl_max = 1e4: the three steps at CFL 657 (441, 447, 453) were full steps that
+# took 14 to 18 % off the residual each. Above, at CFL 985 to 2217, every solve with exact products failed (true linear residual
+# 1 to 26 after 100 vectors) and the assembled ones ended at 0.03 to 0.7, so CFL fell back to 657 every six steps. Hence
+# cfl_max = 657; continue with --restart output/crm_wb_L1_a250_restart.h5 --restart-cfl 657. Not yet tried against the failures
+# at larger CFL numbers: cfl_cap = 300 (the preconditioner), a smaller jfnk_epsilon, ILU(1) (more memory).
 # Reference, same grid and SA-neg: FELight, entry 003.07 of github.com/Drag-Prediction-Workshop/DPW8-Scatter (TestCase2a):
 # CL 0.50893, CD 0.026739, CM -0.09821 on Level 1; CL 0.51703, CD 0.026214, CM -0.10268 on Level 6 (520 million nodes).
 # To look at the state of a run, also while it goes on (the output fits on one screen):
@@ -90,7 +94,7 @@ controller = "ahrabi"
 cfl_initial = 1.0
 initial_layer = 5.0                    # in: from the uniform free stream the wing's trailing-edge base empties (see Status)
 cfl_beta = 1.5
-cfl_max = 1e4                          # from 2.5e4 on the linear solves were poor on HLPW6-TC1 and BSCW
+cfl_max = 657.0                        # above it the linear solves end unconverged after 100 vectors (see Status)
 omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
