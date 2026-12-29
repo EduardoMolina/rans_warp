@@ -899,8 +899,12 @@ What the diffusive form changes where both converge:
 * Manufactured solution with an adiabatic wall (hexahedra and prisms, 4, 8 and 16 cells): order 2.4 for the field and
   the wall temperature with both forms. On the finest mesh the errors of the diffusive form are 1.6 to 1.8 times larger.
 
-The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. At
-step 199 it was still far from steady, with the residual above its first value.
+The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. It is
+not finished: at step 369 the residual is 2.9 % of its first value (656, computed on a CPU) after a rise to 3,700, with
+:math:`C_L` = 0.5097, :math:`C_D` = 0.02640 and :math:`C_M` = -0.0992 still changing by 0.25 % (:math:`C_L`) in 10 steps.
+
+A piece at the wing-root trailing edge (17,887 nodes, initial state kept on the cut) does not converge: its residual
+stalls at 1.3e-4 of the first value. The largest residuals are in the wake next to the cut, so this may come from the cut.
 
 Turbulent ONERA M6: deep convergence with the Ahrabi-Mavriplis strategy
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
