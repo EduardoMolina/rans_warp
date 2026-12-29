@@ -19,11 +19,17 @@
 # Status (2026-12-28, user, GPUs): from the uniform free stream the run stopped after 28 steps at cfl_min, residual 1.1e3. The
 # limiter acted on one node in every step: (1511, 423.3, 178.3), in the middle of the blunt trailing edge (two cells high),
 # where the density kept falling. Pieces of the grid around it (4000 to 10000 nodes, far field on the cut, CPU) show the same:
-# density 0.13 at step 9. With initial_layer = 5.0 it stays above 0.79 over the same steps, which are full, and the CFL number
-# grows; so it does at the tip, (1888, 1156, 292.8), density above 0.72. The whole grid has not been run with it yet.
-# Open: in two of the pieces the temperature of that wall node fell towards zero later, once the residual had dropped by about
-# 1e4. The cut drives a jet along the trailing edge there, so this may not occur on the whole wing. In the log it would show as
-# steps limited by T at one of these two points.
+# density 0.13 at step 9, stop at step 28. With initial_layer = 5.0 it stays above 0.79 over the first 9 steps, which are full,
+# and the CFL number grows; so it does at the tip, (1888, 1156, 292.8), density above 0.72.
+# Second run (2026-12-29, user, GPUs) with initial_layer = 5.0: past the first failure, stopped at step 119, residual 1.1e4,
+# CL 0.166 and CD 0.0216 (not results). The limiter acted on the temperature next to the wing-fuselage junction on the lower
+# side: (1222, 120.6, 120.3), off the wall but within 0.07 in of it, then (1220, 121.1, 120.4).
+# On the trailing-edge piece at the kink the temperature of the wall node named above fell to 0.007 and the residual stalled
+# at 4e-4. With wall_energy = "diffusive" this piece and the one at the tip converge to 4e-10, wall 0.93 to 1.20. Both
+# settings are needed.
+# Open: the failure at the junction was not reproduced on pieces of the grid (up to 18000 nodes), so it is not known whether
+# wall_energy cures it. The whole grid has not been run with it yet. If a run stops there again, cut out the state:
+#   python scripts/extract_region.py cases/DPW8-CRM/output/crm_wb_L1_a250_restart.h5 --center 1221 120.85 120.35
 # Run:  rans-warp run cases/DPW8-CRM/case.toml
 
 [mesh]
@@ -69,6 +75,7 @@ sc_method = "pressure"
 sc_pressure_kappa = 0.5
 sc_pressure_ramp = [0.05, 0.2]
 viscous_strong_residual = false
+wall_energy = "diffusive"              # adiabatic walls: conduction and friction work only (see Status)
 
 [solver]                               # Ahrabi and Mavriplis (2020), see the theory manual
 controller = "ahrabi"

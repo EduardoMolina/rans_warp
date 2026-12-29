@@ -205,6 +205,12 @@ class EulerSettings:
         Viscous discretizations only: include the divergence of the
         reconstructed viscous flux in the SUPG strong residual (default; needed
         for second-order accuracy where viscous terms matter).
+    wall_energy : {"full", "diffusive"}
+        Viscous discretizations only: energy equation at the nodes of adiabatic no-slip walls. ``"full"``
+        (default): all terms. ``"diffusive"``: heat conduction and friction work only, since no energy is
+        convected through a wall. The convective and stabilization terms of these rows can drain a wall node
+        where the first cells are too coarse along the wall (blunt trailing edges, corners); its temperature
+        then falls towards zero. Steady flow only.
     variables : {"conservative", "primitive"}
         Nodal unknowns, linear inside each element: conservative variables or
         :math:`(p, u, v, w, T, \\tilde\\nu)` (see :mod:`rans_warp.physics.variables`).
@@ -221,6 +227,7 @@ class EulerSettings:
     entropy_fix: float = 0.1
     degree: int = 2
     viscous_strong_residual: bool = True
+    wall_energy: str = "full"
     variables: str = "conservative"
 
     def __post_init__(self):
@@ -229,6 +236,8 @@ class EulerSettings:
             raise ValueError(f"stabilization must be 'supg' or 'galerkin', got {self.stabilization!r}")
         if self.sc_method not in SC_METHODS:
             raise ValueError(f"sc_method must be one of {list(SC_METHODS)}, got {self.sc_method!r}")
+        if self.wall_energy not in ("full", "diffusive"):
+            raise ValueError(f"wall_energy must be 'full' or 'diffusive', got {self.wall_energy!r}")
         if self.sc_beta not in (None, 1, 2):
             raise ValueError("sc_beta must be 1, 2 or None")
         if self.sc_coefficient < 0 or self.entropy_fix < 0 or self.sc_smoothing < 0:
@@ -978,6 +987,9 @@ class EulerDiscretization:
     cgns_bc_kinds: dict[str, BCKind] = CGNS_BC_KINDS
     #: Whether the discretization has viscous terms (no-slip walls allowed).
     viscous: bool = False
+    #: Nodes with the reduced energy equation of ``wall_energy = "diffusive"``, and 1 at these in an array of all nodes.
+    _diffusive_nodes: wp.array | None = None
+    _diffusive_mask: wp.array | None = None
     # work arrays carry gradients while rans_warp.discretization.linearization records a tape
     _record_gradients: bool = False
 

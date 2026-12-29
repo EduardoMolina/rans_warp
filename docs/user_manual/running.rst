@@ -286,7 +286,11 @@ Sections
    ``viscous_strong_residual`` (include the divergence of the reconstructed
    viscous flux in the SUPG strong residual, default true; false gives the
    cheaper but less accurate inconsistent scheme, see
-   :doc:`../theory_manual/spatial_discretization`), and ``variables``:
+   :doc:`../theory_manual/spatial_discretization`), ``wall_energy``
+   (energy equation at adiabatic walls: ``"full"``, the default, or
+   ``"diffusive"``, heat conduction and friction work only; use it if the
+   log shows the limiter at the temperature of one wall node over many steps,
+   see :ref:`sec-cold-wall-nodes`; steady flow only), and ``variables``:
    ``"conservative"`` (default) or ``"primitive"`` (pressure, velocity,
    temperature and :math:`\tilde\nu` are the nodal unknowns). Use
    ``"primitive"`` for RANS runs on airfoils and wings: with conservative
