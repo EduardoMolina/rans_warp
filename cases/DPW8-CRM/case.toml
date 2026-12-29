@@ -29,15 +29,17 @@
 # settings are needed.
 # Third run (2026-12-29, user, GPUs): past both failures, ended at step 448 by the time limit of the machine. The residual rose
 # to 3.7e3 (step 199; the first is 6.6e2, computed on a CPU) and is 4.0 at step 448, with CL 0.51420, CD 0.026615, CM -0.10153.
-# The forces still creep: their changes shrink by a fifth every 10 steps, towards about CL 0.5154, CD 0.02666, CM -0.1022
-# (extrapolated). No node is limited from step 335 on, but CFL stays at 657: the line search takes 0.25 to 0.75 of each step,
+# No node is limited from step 335 on, but CFL stays at 657: the line search takes 0.25 to 0.75 of each step,
 # with the same pattern while the residual falls tenfold: the error of the assembled Jacobian, not the nonlinearity. The same
 # happens on the RAE 2822 airfoil with these settings, and exact products cure it there (docs, verification). So jfnk_below is
 # now 1e-1. Continued from step 440 with it and cfl_max = 1e4: the steps with exact products at CFL 657 (447 and 453) were full
 # steps that took 18 % off the residual each. Above, at CFL 985 to 2217, every solve with exact products failed (true linear residual
 # 1 to 26 after 100 vectors) and the assembled ones ended at 0.03 to 0.7, so CFL fell back to 657 every six steps. Hence
-# cfl_max = 657; continue with --restart output/crm_wb_L1_a250_restart.h5 --restart-cfl 657. Not yet tried against the failures
-# at larger CFL numbers: cfl_cap = 300 (the preconditioner), a smaller jfnk_epsilon, ILU(1) (more memory).
+# cfl_max = 657; continue with --restart output/crm_wb_L1_a250_restart.h5 --restart-cfl 657.
+# Result (step 624): CL 0.515578, CD 0.0266679, CM -0.102317, residual 8.5e-3 (1.3e-5 of the first), forces constant to 2e-6
+# over the last 34 steps. Run with cfl_max = 657 and a cfl_cap below that (300 was suggested): steps 590 to 624 are full, with
+# exact products and 58 vectors. The residual falls by 2.8 % per step, 81 steps per factor of 10; the drop of 1e-10 that the workshop
+# asks for takes about 400 more. Larger CFL numbers have not been tried with this cfl_cap.
 # Reference, same grid and SA-neg: FELight, entry 003.07 of github.com/Drag-Prediction-Workshop/DPW8-Scatter (TestCase2a):
 # CL 0.50893, CD 0.026739, CM -0.09821 on Level 1; CL 0.51703, CD 0.026214, CM -0.10268 on Level 6 (520 million nodes).
 # To look at the state of a run, also while it goes on (the output fits on one screen):
@@ -101,7 +103,7 @@ linear_tol = 1e-3
 linear_restart = 100                   # no restarts
 linear_maxiter = 100
 preconditioner = "ilu0"
-cfl_cap = 1000.0
+cfl_cap = 300.0                        # the preconditioner; with 1000 the solves at CFL 657 needed over 100 vectors (see Status)
 jfnk_below = 1e-1                      # exact Jacobian products from this drop on; with 1e-3 CFL stuck at 657 (see Status)
 jfnk_epsilon = 1.5e-6
 jfnk_norm = "scaled"                   # needed with this step on fine grids, see cases/DPW8-W1/case.toml
