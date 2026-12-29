@@ -473,6 +473,10 @@ operations, not by memory. The rules that follow from it:
   volume kernel for the residual and one for the Jacobian
   (``_volume_residual_kernel``, ``_volume_jacobian_kernel``), built from shared
   ``wp.func`` pieces. A subclass replaces the kernel instead of launching another.
+  Rows that keep only a part of the terms (``wall_energy = "diffusive"``) are
+  selected inside the kernel, where the flux meets the test function
+  (``_test_flux``). Removing the other terms from the sum afterwards is not
+  possible, because the sum no longer tells them apart.
 * **Do not evaluate a term in two kernels.** The strong residual needs the SA source
   at the quadrature points, where the volume kernel of the residual evaluates it
   for the weak form. If the coefficients belong to the same state, as in every
@@ -488,8 +492,8 @@ operations, not by memory. The rules that follow from it:
   the stack, and CUDA reserves the largest stack for *every* thread that can be
   resident (more than 100,000 on these GPUs). One thread per (cell, trial node)
   needs fewer operations in total, but 7.9 KB of stack per thread, about 1 GB of
-  device memory. One thread per column needs 1.7 KB, as much as the kernels it
-  replaced. The ELF sections of a cubin from ``warp.compile_aot_module(module,
+  device memory. One thread per column needs 1.9 KB, about as much as the kernels
+  it replaced. The ELF sections of a cubin from ``warp.compile_aot_module(module,
   arch=86, use_ptx=False)`` give the registers and the stack of every kernel; no
   GPU is needed for that.
 * **Divide once.** A ``float64`` division costs about ten operations. Compute the

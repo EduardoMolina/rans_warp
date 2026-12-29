@@ -51,6 +51,9 @@ CASES = {
                                                                      viscous_strong_residual=False)),
     "ns-yzbeta": ("ns", None, dict(sc_method="yzbeta", viscous_strong_residual=False)),
     "rans-larsson": ("rans", SAModel(ft2=False), dict(sc_method="larsson", viscous_strong_residual=False)),
+    "ns-diffusive-wall": ("ns", None, dict(sc_method="pressure", viscous_strong_residual=False, wall_energy="diffusive")),
+    "rans-diffusive-wall": ("rans", SAModel(), dict(sc_method="pressure", variables="primitive",
+                                                    viscous_strong_residual=False, wall_energy="diffusive")),
     "rans-everything": ("rans", SAModel(rc=True, qcr2000=True), dict(sc_method="pressure", variables="primitive")),
 }
 
@@ -168,7 +171,7 @@ def test_exact_jacobian(name, device):
     np.testing.assert_allclose(B.values.numpy(), A.values.numpy(), rtol=0, atol=1e-13 * np.abs(A.values.numpy()).max())
 
 
-@pytest.mark.parametrize("name", ["euler-pressure-primitive", "rans-pressure-primitive"])
+@pytest.mark.parametrize("name", ["euler-pressure-primitive", "rans-pressure-primitive", "rans-diffusive-wall"])
 def test_exact_jacobian_partitioned(name, cpu_device):
     """Partitioned products J v equal the serial ones, with one cell layer of overlap."""
     serial = _disc(name, cpu_device)

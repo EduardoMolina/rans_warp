@@ -90,6 +90,12 @@ directory as ``<name>_restart.h5`` at the end of every run, and every
     [output]
     restart_interval = 10                # also write the restart file every 10 steps
 
+A RANS run can start from a free stream that is slowed down near the walls, which avoids the
+impulsive start (:func:`rans_warp.solver.driver.initial_state`)::
+
+    [solver]
+    initial_layer = 5.0                  # grid units; 0 (default): the uniform free stream
+
 A run on several devices splits the mesh into partitions (milestone M7;
 :doc:`/theory_manual/parallelization`)::
 
@@ -530,6 +536,9 @@ class CaseConfig:
         Structure and generalized forces (``None``: no ``[aeroelastic]`` section).
     flutter : FlutterConfig or None
         Flutter solution (``None``: no ``[flutter]`` section).
+    initial_layer : float
+        Thickness (grid units) of the layer in which the initial velocity grows from zero at the walls to the
+        free stream (:func:`rans_warp.solver.driver.initial_state`; 0: the uniform free stream).
     """
 
     mesh: MeshConfig
@@ -549,6 +558,7 @@ class CaseConfig:
     lfd: LFDConfig = field(default_factory=LFDConfig)
     aeroelastic: AeroelasticConfig | None = None
     flutter: FlutterConfig | None = None
+    initial_layer: float = 0.0
 
 
 _SECTIONS = {"mesh", "flow", "boundaries", "walls", "discretization", "solver", "output", "runtime", "turbulence",
@@ -652,6 +662,11 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     disc = _build(EulerSettings, data.get("discretization", {}), "discretization")
     sdata = dict(data.get("solver", {}))
     restart_file, restart_cfl = sdata.pop("restart", None), sdata.pop("restart_cfl", None)
+    layer = sdata.pop("initial_layer", 0.0)
+    if isinstance(layer, (bool, str)) or not 0.0 <= layer < float("inf"):
+        raise CaseError("Invalid [solver]: initial_layer must be a non-negative number")
+    if layer > 0.0 and flow.equations != "rans":
+        raise CaseError("[solver] initial_layer needs equations = 'rans' (it uses the wall distance)")
     solver = _build(PTCSettings, sdata, "solver")
     restart = None
     if restart_file is not None:
@@ -690,7 +705,7 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     flutter = _build(FlutterConfig, data["flutter"], "flutter") if "flutter" in data else None
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
                       reference, restart, parallel, adjoint, design, _build(LFDConfig, data.get("lfd", {}), "lfd"),
-                      aeroelastic, flutter)
+                      aeroelastic, flutter, float(layer))
 
 
 def load_case(path: str | Path) -> CaseConfig:

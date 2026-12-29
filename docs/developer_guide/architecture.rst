@@ -123,7 +123,10 @@ class: the viscous coefficients of :math:`\tau_e` and of the time-step scale,
 and an extra strong-residual term per quadrature point
 (``CellCoefficients.strong_source``).
 :class:`~rans_warp.discretization.rans.RANSDiscretization` extends it the same
-way; its volume kernels also contain the SA source.
+way; its volume kernels also contain the SA source. With ``wall_energy =
+"diffusive"`` the base class clears the energy rows of the listed nodes
+(``_diffusive_nodes``) between the boundary faces and the volume integrals, and
+the volume kernels add only the viscous terms and the body source there.
 
 Design rules
 ------------

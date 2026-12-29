@@ -211,6 +211,12 @@ class EulerSettings:
         Viscous discretizations only: include the divergence of the
         reconstructed viscous flux in the SUPG strong residual (default; needed
         for second-order accuracy where viscous terms matter).
+    wall_energy : {"full", "diffusive"}
+        Viscous discretizations only: energy equation at the nodes of adiabatic no-slip walls. ``"full"``
+        (default): all terms. ``"diffusive"``: heat conduction and friction work only, since no energy is
+        convected through a wall. The convective and stabilization terms of these rows can drain a wall node
+        where the first cells are too coarse along the wall (blunt trailing edges, corners); its temperature
+        then falls towards zero. Steady flow only.
     variables : {"conservative", "primitive"}
         Nodal unknowns, linear inside each element: conservative variables or
         :math:`(p, u, v, w, T, \\tilde\\nu)` (see :mod:`rans_warp.physics.variables`).
@@ -227,6 +233,7 @@ class EulerSettings:
     entropy_fix: float = 0.1
     degree: int = 2
     viscous_strong_residual: bool = True
+    wall_energy: str = "full"
     variables: str = "conservative"
 
     def __post_init__(self):
@@ -235,6 +242,8 @@ class EulerSettings:
             raise ValueError(f"stabilization must be 'supg' or 'galerkin', got {self.stabilization!r}")
         if self.sc_method not in SC_METHODS:
             raise ValueError(f"sc_method must be one of {list(SC_METHODS)}, got {self.sc_method!r}")
+        if self.wall_energy not in ("full", "diffusive"):
+            raise ValueError(f"wall_energy must be 'full' or 'diffusive', got {self.wall_energy!r}")
         if self.sc_beta not in (None, 1, 2):
             raise ValueError("sc_beta must be 1, 2 or None")
         if self.sc_coefficient < 0 or self.entropy_fix < 0 or self.sc_smoothing < 0:
@@ -932,6 +941,25 @@ def _nodal_min_kernel(conn: wp.array2d(dtype=wp.int32), v: wp.array(dtype=wp.flo
     wp.atomic_min(out, conn[e, a], v[e])
 
 
+@wp.kernel
+def _clear_energy_residual_kernel(nodes: wp.array(dtype=wp.int32), R: wp.array(dtype=vec6d)):
+    """Remove what the energy equation of the given nodes holds so far (``wall_energy = "diffusive"``)."""
+    i = nodes[wp.tid()]
+    R0 = R[i]
+    R[i] = vec6d(R0[0], R0[1], R0[2], R0[3], wp.float64(0.0), R0[5])
+
+
+@wp.kernel
+def _clear_energy_jacobian_kernel(nodes: wp.array(dtype=wp.int32), offsets: wp.array(dtype=wp.int32),
+                                  values: wp.array(dtype=mat66d)):
+    i = nodes[wp.tid()]
+    for blk in range(offsets[i], offsets[i + 1]):
+        B = values[blk]
+        for c in range(6):
+            B[4, c] = wp.float64(0.0)
+        values[blk] = B
+
+
 # ----------------------------------------------------------------------------
 # Discretization class
 # ----------------------------------------------------------------------------
@@ -1024,6 +1052,9 @@ class EulerDiscretization:
     #: Each class has its own pair, so that a point's geometry, state and gradient are evaluated once for all terms.
     _volume_residual_kernel = _residual_kernel
     _volume_jacobian_kernel = _jacobian_kernel
+    #: Nodes with the reduced energy equation of ``wall_energy = "diffusive"``, and 1 at these in an array of all nodes.
+    _diffusive_nodes: wp.array | None = None
+    _diffusive_mask: wp.array | None = None
     # work arrays carry gradients while rans_warp.discretization.linearization records a tape
     _record_gradients: bool = False
 
@@ -1325,10 +1356,6 @@ class EulerDiscretization:
                                                  requires_grad=self._record_gradients)
         R.zero_()
         deg = self.settings.degree
-        extra = self._physics_args(U, coeffs) + self._residual_args(coeffs)
-        for ct, conn in self.dmesh.cells.items():
-            wp.launch(self._volume_residual_kernel, dim=conn.shape[0], inputs=self._volume_args(ct, U, coeffs) + extra,
-                      outputs=[R], device=self.device)
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
             wp.launch(
@@ -1337,6 +1364,13 @@ class EulerDiscretization:
                         ref.dN, U, self._vs, self.Ub],
                 outputs=[R], device=self.device,
             )
+        if self._diffusive_nodes is not None:  # the volume kernel then adds only what these rows keep
+            wp.launch(_clear_energy_residual_kernel, dim=len(self._diffusive_nodes), inputs=[self._diffusive_nodes],
+                      outputs=[R], device=self.device)
+        extra = self._physics_args(U, coeffs) + self._residual_args(coeffs)
+        for ct, conn in self.dmesh.cells.items():
+            wp.launch(self._volume_residual_kernel, dim=conn.shape[0], inputs=self._volume_args(ct, U, coeffs) + extra,
+                      outputs=[R], device=self.device)
         return R
 
     def jacobian(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wps.BsrMatrix | None = None
@@ -1361,11 +1395,6 @@ class EulerDiscretization:
         A = out if out is not None else self.pattern.make_matrix(mat66d)
         A.values.zero_()
         deg = self.settings.degree
-        extra = self._physics_args(U, coeffs)
-        for ct, conn in self.dmesh.cells.items():
-            wp.launch(self._volume_jacobian_kernel, dim=(*conn.shape, 6),
-                      inputs=self._volume_args(ct, U, coeffs) + extra + [self.pattern.element_blocks[ct]],
-                      outputs=[block_entries(A.values)], device=self.device)
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
             nv = faces.shape[1]
@@ -1375,6 +1404,14 @@ class EulerDiscretization:
                         ref.dN, U, self._vs, self.Ub, self.pattern.offsets, self.pattern.columns],
                 outputs=[A.values], device=self.device,
             )
+        if self._diffusive_nodes is not None:
+            wp.launch(_clear_energy_jacobian_kernel, dim=len(self._diffusive_nodes),
+                      inputs=[self._diffusive_nodes, self.pattern.offsets], outputs=[A.values], device=self.device)
+        extra = self._physics_args(U, coeffs)
+        for ct, conn in self.dmesh.cells.items():
+            wp.launch(self._volume_jacobian_kernel, dim=(*conn.shape, 6),
+                      inputs=self._volume_args(ct, U, coeffs) + extra + [self.pattern.element_blocks[ct]],
+                      outputs=[block_entries(A.values)], device=self.device)
         return A
 
     def nodal_time_scale(self, coeffs: CellCoefficients) -> wp.array:

@@ -123,6 +123,26 @@ def _unit_tangent(U: vec6d, G: mat36d, M: mat66d, Hx: mat66d, Hy: mat66d, Hz: ma
     return viscous_flux_tangent(U, G, Nb * _col(M, c), _grad_tangent(M, Hx, Hy, Hz, Nb, gb, c), vp)
 
 
+@wp.func
+def _energy_flux(F: mat36d) -> wp.vec3d:
+    """Energy component of a flux tensor."""
+    return wp.vec3d(F[0, 4], F[1, 4], F[2, 4])
+
+
+@wp.func
+def _test_flux(g: wp.vec3d, P: mat36d, Fe: wp.vec3d, diffusive: wp.array(dtype=wp.int32), i: int) -> vec6d:
+    """Product of the gradient of node ``i``'s test function with the flux ``P``.
+
+    Nodes with ``diffusive[i] = 1`` (``wall_energy = "diffusive"``; an empty array: none) take the viscous part ``Fe``
+    of the energy flux instead of the whole.
+    """
+    F = g * P
+    if diffusive.shape[0] > 0:
+        if diffusive[i] != 0:
+            F = vec6d(F[0], F[1], F[2], F[3], wp.dot(g, Fe), F[5])
+    return F
+
+
 @wp.kernel
 def _viscous_residual_kernel(
     coords: wp.array(dtype=wp.vec3d),
@@ -138,6 +158,7 @@ def _viscous_residual_kernel(
     nu: wp.array(dtype=wp.float64),
     sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
     R: wp.array(dtype=vec6d),
 ):
     """Inviscid and viscous volume integrals of one cell (see ``_residual_kernel`` of the Euler discretization)."""
@@ -151,10 +172,12 @@ def _viscous_residual_kernel(
         Xh = _interp_state(U, conn, e, N, q)
         Uh = state_conservative(Xh, vs)
         G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dN, q), vs)
-        P = w * (_supg_flux(Uh, G, S[e, q] + Sz[e, q], tau[e], nu[e], sc_h) + viscous_flux(Uh, G, vp))
+        Fv = viscous_flux(Uh, G, vp)
+        P = w * (_supg_flux(Uh, G, S[e, q] + Sz[e, q], tau[e], nu[e], sc_h) + Fv)
+        Fe = w * _energy_flux(Fv)
         for a in range(8):
             if a < nv:
-                acc[a] += _grad_n(jinv_t, dN, q, a) * P - (w * N[q, a]) * S[e, q]
+                acc[a] += _test_flux(_grad_n(jinv_t, dN, q, a), P, Fe, diffusive, conn[e, a]) - (w * N[q, a]) * S[e, q]
     for a in range(8):
         if a < nv:
             wp.atomic_add(R, conn[e, a], acc[a])
@@ -175,6 +198,7 @@ def _viscous_jacobian_kernel(
     nu: wp.array(dtype=wp.float64),
     sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
     blocks: wp.array2d(dtype=wp.int32),
     values: wp.array3d(dtype=wp.float64),
 ):
@@ -197,10 +221,12 @@ def _viscous_jacobian_kernel(
         Mv = state_tangent(Xh, v, vs)
         dU = Nb * Mv
         dG = _gradient_tangent(Xh, GX, v, Mv, Nb, gb, vs)
-        dP = w * (_supg_flux_tangent(Uh, G, tau[e], tZ, nu[e], sc_h, dU, dG) + viscous_flux_tangent(Uh, G, dU, dG, vp))
+        dFv = viscous_flux_tangent(Uh, G, dU, dG, vp)
+        dP = w * (_supg_flux_tangent(Uh, G, tau[e], tZ, nu[e], sc_h, dU, dG) + dFv)
+        dFe = w * _energy_flux(dFv)
         for a in range(8):
             if a < nv:
-                K[a] += _grad_n(jinv_t, dN, q, a) * dP
+                K[a] += _test_flux(_grad_n(jinv_t, dN, q, a), dP, dFe, diffusive, conn[e, a])
     for a in range(8):
         if a < nv:
             for r in range(6):
@@ -729,8 +755,8 @@ class NavierStokesDiscretization(EulerDiscretization):
         return [self.viscous_params]
 
     def _physics_args(self, U: wp.array, coeffs: CellCoefficients) -> list:
-        """Further arguments of the volume kernels of this class."""
-        return self._law_args()
+        """Further arguments of the volume kernels: viscous coefficients and the nodes of ``wall_energy = "diffusive"``."""
+        return [*self._law_args(), self._diffusive_mask]
 
     # ------------------------------------------------------- strong conditions
     def _setup_walls(self, wall_temperature, wall_velocity) -> None:
@@ -791,6 +817,13 @@ class NavierStokesDiscretization(EulerDiscretization):
         self.wall_temperature = T_w
         self._strong_rows, self._strong_coef, self._strong_dirichlet = rows, coef, dirichlet.astype(bool)
         s, dev = strong_nodes, self.device
+        if self.settings.wall_energy == "diffusive":
+            adiabatic = self.wall_nodes[~iso[self.wall_nodes]].astype(np.int32)
+            if len(adiabatic):
+                self._diffusive_nodes = wp.array(adiabatic, dtype=wp.int32, device=dev)
+                mask = np.zeros(n, dtype=np.int32)
+                mask[adiabatic] = 1
+                self._diffusive_mask = wp.array(mask, dtype=wp.int32, device=dev)
         self._strong_dev = (
             wp.array(s, dtype=wp.int32, device=dev),
             wp.array(rows[s], dtype=vec6d, device=dev),

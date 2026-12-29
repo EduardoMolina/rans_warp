@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import warp as wp
 
-from rans_warp.discretization.euler import EulerSettings
+from rans_warp.discretization.euler import EulerDiscretization, EulerSettings, _residual_kernel
 from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.discretization.rans import RANSDiscretization
 from rans_warp.mesh.generators import box_mesh, flat_plate_mesh
@@ -230,3 +230,27 @@ def test_residual_evaluates_the_strong_sa_source_itself(settings, model, device)
     # the term matters: leaving the source out of the strong residual changes the result
     short.sa_in_source = True
     assert np.abs(disc.residual(X, short).numpy() - a)[:, 5].max() > 1e-6 * np.abs(a[:, 5]).max()
+
+
+def test_diffusive_wall_energy(cpu_device):
+    """Only the energy rows of adiabatic wall nodes change; they hold what the full rows have without convection."""
+    with pytest.raises(ValueError, match="wall_energy"):
+        EulerSettings(wall_energy="none")
+    st = dict(variables="primitive", sc_method="pressure")
+    m, full = _all_bcs_disc(cpu_device, EulerSettings(**st))
+    _, red = _all_bcs_disc(cpu_device, EulerSettings(**st, wall_energy="diffusive"))
+    adiabatic = np.zeros(m.n_nodes, dtype=bool)
+    adiabatic[full.wall_nodes[~full.wall_isothermal[full.wall_nodes]]] = True
+    assert 0 < adiabatic.sum() < len(full.wall_nodes)
+    U = _state(m.coords)
+    R0, R1 = (d.residual(d.solver_state(U)).numpy() for d in (full, red))
+    row = np.zeros_like(R0, dtype=bool)
+    row[adiabatic, 4] = True
+    np.testing.assert_array_equal(R1[~row], R0[~row])
+    assert np.abs(R1[row] - R0[row]).max() > 0.1 * np.abs(R0[row]).max()
+    # the convective part, from the residual without viscous fluxes, is what the reduced rows lack
+    X = full.solver_state(U)
+    coeffs = full.coefficients(X)
+    full._volume_residual_kernel, full._physics_args, full._residual_args = _residual_kernel, lambda *a: [], lambda *a: []
+    part = EulerDiscretization.residual(full, X, coeffs).numpy()
+    np.testing.assert_allclose(R1[row], (R0 - part)[row], rtol=0, atol=1e-13 * np.abs(R0).max())

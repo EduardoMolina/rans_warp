@@ -859,6 +859,49 @@ RANS cases. Findings so far:
 The OAT15A Level-1 grid has 64 faces around the airfoil; workshop results
 need the finer levels in any case.
 
+CRM wing-body (DPW-8 test case 2a)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``cases/DPW8-CRM`` (:math:`M_\infty = 0.85`, :math:`Re = 5\times10^6`, :math:`\alpha = 2.5^\circ`, HeldenMesh
+Level 1, 3.7 million nodes) has not converged yet. The first two user runs on GPUs stopped at the smallest CFL number:
+
+* From the uniform free stream after 28 steps, because the density of a node on the blunt wing trailing edge fell. The
+  edge is two cells high and the node is in its middle.
+* With ``initial_layer = 5.0`` after 119 steps, limited by the temperature next to the wing-fuselage junction.
+
+Pieces of the grid with the far-field condition on the cut were run on a CPU with the settings of the case:
+
+=================================  =============  ==================  ===================  ================  ===============
+Piece (nodes)                      Start          ``wall_energy``     Residual             Wall temperature  Lowest density
+=================================  =============  ==================  ===================  ================  ===============
+Trailing edge, kink (3825)         uniform        full                stops at step 28     0.11 to 1.20      0.004
+Trailing edge, kink (3825)         uniform        diffusive           stops at step 40     0.61 to 2.21      0.0004
+Trailing edge, kink (3825)         layer 5.0      full                stalls at 4e-4       0.007 to 1.37     0.56
+Trailing edge, kink (3825)         layer 5.0      diffusive           3e-10 in 46 steps    0.93 to 1.19      0.57
+Trailing edge, tip (6640)          layer 5.0      diffusive           4e-10 in 41 steps    0.98 to 1.20      0.50
+Fuselage tail end (9949)           layer 5.0      diffusive           8e-10 in 49 steps    1.03 to 1.16      0.60
+Wing-fuselage junction (3484)      uniform        full                converged            1.10 to 1.15      0.84
+Wing-fuselage junction (3484)      uniform        diffusive           4e-10 in 46 steps    1.11 to 1.19      0.84
+Wing-fuselage junction (17939)     uniform        diffusive           converged            1.11 to 1.18      0.83
+=================================  =============  ==================  ===================  ================  ===============
+
+The first row stops at the same step and the same node, (1511, 423.3, 178.3), as the run of the whole grid.
+
+The full energy equation of the wall node at the trailing edge loses heat to the flow through the first cell layer
+(:ref:`sec-cold-wall-nodes`). Shock capturing, the entropy fix and the viscous strong residual make no difference to it.
+
+What the diffusive form changes where both converge:
+
+* Junction piece: pressure force by 0.005 %, friction by 0.2 %. The wall is 0.6 % warmer on average and up to 5 % at one
+  node in the corner.
+* Turbulent flat plate at Mach 0.85 (first cell :math:`y^+ = 1.05`, 6 + 16 by 24 cells): the same drag, 0.0026935, and
+  wall temperature, 1.1306 to 1.1312.
+* Manufactured solution with an adiabatic wall (hexahedra and prisms, 4, 8 and 16 cells): order 2.4 for the field and
+  the wall temperature with both forms. On the finest mesh the errors of the diffusive form are 1.6 to 1.8 times larger.
+
+The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. At
+step 199 it was still far from steady, with the residual above its first value.
+
 Turbulent ONERA M6: deep convergence with the Ahrabi-Mavriplis strategy
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

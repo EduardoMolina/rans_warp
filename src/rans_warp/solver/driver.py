@@ -30,8 +30,8 @@ from rans_warp.runtime import enable_peer_access, initialize, select_devices, wa
 from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
 from rans_warp.types import vec6d
 
-__all__ = ["RunResult", "build_discretization", "build_distributed_discretization", "history_csv", "load_restart",
-           "partition_overlap", "run_case", "solution_fields", "write_history"]
+__all__ = ["RunResult", "build_discretization", "build_distributed_discretization", "history_csv", "initial_state",
+           "load_restart", "partition_overlap", "run_case", "solution_fields", "write_history"]
 
 
 @dataclass
@@ -262,6 +262,39 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, w
                                                       None if wd is None else wd[part.global_nodes]), devices)
 
 
+def initial_state(case: CaseConfig, disc):
+    """The state a run without a restart file starts from.
+
+    It is the uniform free stream with the strong wall conditions. With ``[solver] initial_layer`` :math:`\\delta > 0`
+    the velocity and :math:`\\tilde\\nu` are multiplied by :math:`\\tanh(d/\\delta)`, :math:`d` the wall distance, at
+    unchanged pressure and temperature. From the uniform free stream the flow leaves a blunt trailing edge impulsively
+    and can empty the cells on its base; the update limiter then stops the run.
+
+    Parameters
+    ----------
+    case : CaseConfig
+        The configuration.
+    disc : RANSDiscretization, DistributedDiscretization or EulerDiscretization
+        The discretization of the run.
+
+    Returns
+    -------
+    warp.array or DistributedVector
+        Nodal unknowns in the variables of ``disc``.
+    """
+    X = disc.freestream_state()
+    if case.initial_layer == 0.0:
+        return X
+    U = disc.conservative(X)
+    d = np.asarray(disc.wall_distance)
+    f = np.where(d > 0.0, np.tanh(d / case.initial_layer), 1.0)  # wall nodes keep their strong values
+    kinetic = 0.5 * np.sum(U[:, 1:4] ** 2, axis=1) / U[:, 0]
+    U[:, 4] += (f**2 - 1.0) * kinetic
+    U[:, 1:4] *= f[:, None]
+    U[:, 5] *= f
+    return disc.solver_state(U)
+
+
 def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
     """Nodal fields of a flow solution for output files.
 
@@ -349,7 +382,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
             return {"CL": c.CL, "CD": c.CD, "CM": c.CM}
         return None
 
-    U0, start, previous = disc.freestream_state(), None, ""
+    U0, start, previous = initial_state(case, disc), None, ""
     if case.restart is not None:
         U0, start, previous = load_restart(case.restart.file, disc, case.flow.equations, case.restart.cfl)
         if verbose:

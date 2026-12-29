@@ -571,6 +571,18 @@ moves). On isothermal walls the energy equation is replaced as well, by
 * On adiabatic walls the energy equation is kept too. Its natural boundary
   condition is :math:`\mathbf q\cdot\mathbf n = 0`, since the work
   :math:`u_i\tau_{ij}n_j` vanishes at a wall at rest.
+* With ``wall_energy = "diffusive"`` the energy equation of adiabatic wall nodes
+  keeps the viscous terms only,
+
+  .. math::
+
+     R_{i,4} = \int_\Omega \nabla\phi_i\cdot(\boldsymbol\tau\mathbf u - \mathbf q)\,d\Omega
+
+  (and the body source, if any), without the convective, SUPG and
+  shock-capturing terms. No energy is convected through a wall at rest, so the
+  convective flux grows from zero across the first cells and the dropped terms
+  act like a wall heat flux of second order in their height. See
+  :ref:`sec-cold-wall-nodes` for the reason.
 * ``dirichlet`` markers replace all equations: :math:`R_i = U_i - U_{b,i}`.
   Their faces carry the far-field flux, which only the free rows of nodes
   shared with other markers see.
@@ -588,6 +600,28 @@ are :math:`R_{i,1+k} = u_{k,i} - u_{w,k}`, :math:`R_{i,4} = T_i - T_w`
 the adiabatic wall temperature as their unknowns. The initial state keeps
 the free-stream pressure at all wall nodes; with conservative unknowns
 isothermal wall nodes keep the free-stream density instead.
+
+.. _sec-cold-wall-nodes:
+
+Cold wall nodes
+^^^^^^^^^^^^^^^
+
+The full energy equation of an adiabatic wall node has no lower bound for its
+temperature where the first cells are coarse along the wall. The discrete
+continuity equation only makes the mass flux through the first cell layer
+vanish on average around the node. At a blunt trailing edge two cells high the
+nodes above the corners move with the wake, and the node above the middle
+moves towards the wall in return. Fluid enters the row of the middle wall node
+at its own temperature and leaves it at the temperature of the warmer corners,
+which takes heat from the node, and more of it the colder the node is. Only
+heat conduction opposes this. It loses when the Peclet number of the flow
+normal to the wall in the first cell, :math:`\rho |u_n| c_p h/k`, exceeds about
+one. The temperature then falls towards zero, the density grows without bound,
+and the continuity equation of the node has no solution.
+
+This was found on the CRM wing-body of DPW-8 (:doc:`../verification/index`),
+where :math:`|u_n| = 0.05\,a_\infty` one cell (:math:`y^+ \approx 1`) above the
+trailing-edge base. The diffusive form removes the exchange from the row.
 
 Wall forces
 ^^^^^^^^^^^

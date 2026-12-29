@@ -48,7 +48,7 @@ from rans_warp.discretization.euler import (
     BCKind, CellCoefficients, EulerSettings, _grad_n, _gradient, _gradient_tangent, _interp_scalar,
     _interp_state, _supg_flux, _supg_flux_tangent, _unit, mat86d,
 )
-from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
+from rans_warp.discretization.navier_stokes import NavierStokesDiscretization, _energy_flux, _test_flux
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.wall_distance import wall_distance as compute_wall_distance
@@ -297,6 +297,7 @@ def _rans_residual_kernel(
     nu: wp.array(dtype=wp.float64),
     sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
     wd: wp.array(dtype=wp.float64),
     Hp: wp.array(dtype=mat36d),
     strong_sa: int,
@@ -318,11 +319,13 @@ def _rans_residual_kernel(
         G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dN, q), vs)
         sa = vec6d(wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), wp.float64(0.0),
                    _sa_source_at(Uh, G, conn, e, N, q, wd, vp, Hp))
-        P = w * (_supg_flux(Uh, G, S[e, q] + Sz[e, q] + wp.float64(strong_sa) * sa, tau[e], nu[e], sc_h)
-                 + viscous_flux(Uh, G, vp))
+        Fv = viscous_flux(Uh, G, vp)
+        P = w * (_supg_flux(Uh, G, S[e, q] + Sz[e, q] + wp.float64(strong_sa) * sa, tau[e], nu[e], sc_h) + Fv)
+        Fe = w * _energy_flux(Fv)
         for a in range(8):
             if a < nv:
-                acc[a] += _grad_n(jinv_t, dN, q, a) * P - (w * N[q, a]) * (S[e, q] + sa)
+                acc[a] += (_test_flux(_grad_n(jinv_t, dN, q, a), P, Fe, diffusive, conn[e, a])
+                           - (w * N[q, a]) * (S[e, q] + sa))
     for a in range(8):
         if a < nv:
             wp.atomic_add(R, conn[e, a], acc[a])
@@ -343,6 +346,7 @@ def _rans_jacobian_kernel(
     nu: wp.array(dtype=wp.float64),
     sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
     wd: wp.array(dtype=wp.float64),
     Hp: wp.array(dtype=mat36d),
     blocks: wp.array2d(dtype=wp.int32),
@@ -379,12 +383,14 @@ def _rans_jacobian_kernel(
         Mv = state_tangent(Xh, v, vs)
         dU = Nb * Mv
         dG = _gradient_tangent(Xh, GX, v, Mv, Nb, gb, vs)
-        dP = w * (_supg_flux_tangent(Uh, G, tau[e], tZ, nu[e], sc_h, dU, dG) + viscous_flux_tangent(Uh, G, dU, dG, vp))
+        dFv = viscous_flux_tangent(Uh, G, dU, dG, vp)
+        dP = w * (_supg_flux_tangent(Uh, G, tau[e], tZ, nu[e], sc_h, dU, dG) + dFv)
+        dFe = w * _energy_flux(dFv)
         ds = w * sa_source_tangent(Uh, G, d, mu, dU, dG, dmu_dT * _temperature_tangent(Uh, dU)[1], vp.c_mu, vp.ft2, vp.rc,
                                    gSx, gSy, gSz)[1]
         for a in range(8):
             if a < nv:
-                K[a] += _grad_n(jinv_t, dN, q, a) * dP
+                K[a] += _test_flux(_grad_n(jinv_t, dN, q, a), dP, dFe, diffusive, conn[e, a])
                 K[a, 5] -= N[q, a] * ds
     for a in range(8):
         if a < nv:
@@ -601,7 +607,7 @@ class RANSDiscretization(NavierStokesDiscretization):
         return center, points
 
     def _physics_args(self, U: wp.array, coeffs: CellCoefficients) -> list:
-        """Further arguments of the volume kernels: viscous coefficients, wall distance and RC Hessian.
+        """Further arguments of the volume kernels: those of the laminar equations, wall distance and RC Hessian.
 
         The Jacobian of the SA source is exact, except that with RC :math:`\\partial_k S_{ij}` is held fixed.
         """
