@@ -27,11 +27,15 @@
 # On the trailing-edge piece at the kink the temperature of the wall node named above fell to 0.007 and the residual stalled
 # at 4e-4. With wall_energy = "diffusive" this piece and the one at the tip converge to 4e-10, wall 0.93 to 1.20. Both
 # settings are needed.
-# Third run (2026-12-29, user, GPUs), going on: past both failures. The residual rose to 3.7e3 (step 199; the first is 6.6e2,
-# computed on a CPU) and is 18.8 at step 369, with CL 0.5097, CD 0.02640, CM -0.0992. The changes of the forces shrink by a
-# quarter every 10 steps, towards about CL 0.513, CD 0.0266, CM -0.101 (extrapolated). No node is limited from step 335 on, but
-# CFL stays at 657: the line search takes 0.25 to 0.75 of each step. At this rate 500 steps give a drop of about 1e-3, where the
-# exact Jacobian products (jfnk_below) would start; continue with --restart for more (500 further steps).
+# Third run (2026-12-29, user, GPUs): past both failures, ended at step 448 by the time limit of the machine. The residual rose
+# to 3.7e3 (step 199; the first is 6.6e2, computed on a CPU) and is 4.0 at step 448, with CL 0.51420, CD 0.026615, CM -0.10153.
+# The forces still creep: their changes shrink by a fifth every 10 steps, towards about CL 0.5154, CD 0.02666, CM -0.1022
+# (extrapolated). No node is limited from step 335 on, but CFL stays at 657: the line search takes 0.25 to 0.75 of each step,
+# with the same pattern while the residual falls tenfold: the error of the assembled Jacobian, not the nonlinearity. The same
+# happens on the RAE 2822 airfoil with these settings, and exact products cure it there (docs, verification). So jfnk_below is
+# now 1e-1; not yet run on this grid. A run that stopped can be continued with it: --restart output/crm_wb_L1_a250_restart.h5
+# Reference, same grid and SA-neg: FELight, entry 003.07 of github.com/Drag-Prediction-Workshop/DPW8-Scatter (TestCase2a):
+# CL 0.50893, CD 0.026739, CM -0.09821 on Level 1; CL 0.51703, CD 0.026214, CM -0.10268 on Level 6 (520 million nodes).
 # To look at the state of a run, also while it goes on (the output fits on one screen):
 #   python scripts/extract_region.py cases/DPW8-CRM/output/crm_wb_L1_a250_restart.h5 --center 1458 120.3 139.3
 # Run:  rans-warp run cases/DPW8-CRM/case.toml
@@ -94,7 +98,7 @@ linear_restart = 100                   # no restarts
 linear_maxiter = 100
 preconditioner = "ilu0"
 cfl_cap = 1000.0
-jfnk_below = 1e-3                      # assembled Jacobian first, its exact action below this residual drop
+jfnk_below = 1e-1                      # exact Jacobian products from this drop on; with 1e-3 CFL stuck at 657 (see Status)
 jfnk_epsilon = 1.5e-6
 jfnk_norm = "scaled"                   # needed with this step on fine grids, see cases/DPW8-W1/case.toml
 max_iterations = 500

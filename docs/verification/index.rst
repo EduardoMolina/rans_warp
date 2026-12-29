@@ -899,9 +899,40 @@ What the diffusive form changes where both converge:
 * Manufactured solution with an adiabatic wall (hexahedra and prisms, 4, 8 and 16 cells): order 2.4 for the field and
   the wall temperature with both forms. On the finest mesh the errors of the diffusive form are 1.6 to 1.8 times larger.
 
-The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. It is
-not finished: at step 369 the residual is 2.9 % of its first value (656, computed on a CPU) after a rise to 3,700, with
-:math:`C_L` = 0.5097, :math:`C_D` = 0.02640 and :math:`C_M` = -0.0992 still changing by 0.25 % (:math:`C_L`) in 10 steps.
+The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. The time
+limit of the machine ended it at step 448, at 0.6 % of the first residual (656, computed on a CPU) after a rise to 3,700. The
+forces were still creeping. The references with the same turbulence model (SA-neg, all from the
+`DPW8-Scatter repository <https://github.com/Drag-Prediction-Workshop/DPW8-Scatter/tree/main/TestCase2a>`__) are:
+
+=============================================  ==============  ===========  ============  ===========
+Solution                                       Nodes           :math:`C_L`  :math:`C_D`   :math:`C_M`
+=============================================  ==============  ===========  ============  ===========
+rans_warp, step 448 (not converged)            3.68 million    0.5142       0.02661       -0.1015
+rans_warp, trend of steps 424 to 448           3.68 million    0.5154       0.02666       -0.1022
+FELight, HeldenMesh Level 1 (003.07)           3.68 million    0.5089       0.02674       -0.0982
+FELight, HeldenMesh Level 2 (003.07)           8.33 million    0.5119       0.02638       -0.0996
+FELight, HeldenMesh Level 6 (003.07)           520 million     0.5170       0.02621       -0.1027
+FELight, Cadence Level 5 (003.08)              279 million     0.5162       0.02619       -0.1021
+OVERFLOW, Ames Level 5 (003.09)                414 million     0.5159       0.02636       -0.1021
+=============================================  ==============  ===========  ============  ===========
+
+On the same grid the lift is about 1.3 % above that of FELight (from the trend), the drag within 1 count and the moment 0.004
+more nose-down. The reason for the difference in lift is open until the run has converged.
+
+From step 335 to 448 the CFL number stayed at 657 with the assembled Jacobian: the line search took 0.25 to 0.75 of each step,
+in the same pattern while the residual fell from 47 to 4. A nonlinearity would fade with the residual, an error of the
+Jacobian does not. The RAE 2822 airfoil (27,874 nodes, :math:`M_\infty` = 0.729, :math:`\alpha` = 2.31°, solver settings of
+the CRM case without ``initial_layer``, CPU) shows the same pattern, and exact products (JFNK) from the same state remove it:
+
+========================  ====================  ===================  ===================  ====================
+From step 66              Residual at step 66   Residual at step 81  Later                CFL number
+========================  ====================  ===================  ===================  ====================
+Assembled Jacobian        8.0e-4                6.4e-4               3.9e-4 (step 104)    195 to 438
+Exact products (JFNK)     8.0e-4                1.9e-7               --                   195 to 10,000
+========================  ====================  ===================  ===================  ====================
+
+With JFNK every step but the first was taken in full. ``jfnk_below`` of the CRM case is therefore 1e-1 instead of 1e-3, which
+has not been run on the full grid yet.
 
 A piece at the wing-root trailing edge (17,887 nodes, initial state kept on the cut) does not converge: its residual
 stalls at 1.3e-4 of the first value. The largest residuals are in the wake next to the cut, so this may come from the cut.
