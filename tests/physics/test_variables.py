@@ -107,3 +107,26 @@ def test_variable_set_names():
         var.variable_set_id("entropy")
     with pytest.raises(ValueError, match="Unknown variable set"):
         EulerSettings(variables="entropy")
+
+
+@wp.kernel
+def _prim_kernel(Q: wp.array(dtype=vec6d), v: wp.array(dtype=vec6d), w: wp.array(dtype=vec6d), first: wp.array(dtype=vec6d),
+                 second: wp.array(dtype=vec6d), chain: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    U = var.cons_from_prim(Q[i])
+    Mv = var.state_tangent(Q[i], v[i], 1)
+    first[i] = var.prim_tangent(U, Mv)
+    second[i] = var.prim_second(U, Mv, var.state_tangent(Q[i], w[i], 1))
+    chain[i] = var.prim_tangent(U, var.state_second(Q[i], v[i], w[i], 1))
+
+
+def test_derivatives_of_the_primitive_variables(device):
+    """Those of the inverse function: Q'[U'[v]] = v, and Q''[U'[v], U'[w]] + Q'[U''[v, w]] = 0."""
+    Q, v, w = _prim_states(), _prim_states(seed=1), _prim_states(seed=2)
+    out = [wp.empty(len(Q), dtype=vec6d, device=device) for _ in range(3)]
+    wp.launch(_prim_kernel, dim=len(Q), inputs=[wp.array(a, dtype=vec6d, device=device) for a in (Q, v, w)], outputs=out,
+              device=device)
+    first, second, chain = (o.numpy() for o in out)
+    np.testing.assert_allclose(first, v, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(second, -chain, rtol=1e-12, atol=1e-12)
+    assert np.abs(second).max(axis=0).min() > 0.1  # every component is tested

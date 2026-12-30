@@ -116,7 +116,7 @@ The nonlinear solver only needs the discretization interface
 ``volumes``, ``pattern``, ``device``, and optionally ``pseudo_time_mask``).
 :class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`
 subclasses the Euler discretization: it replaces the kernels of the volume
-integrals (``_volume_residual_kernel``, ``_volume_jacobian_kernel``) by kernels
+integrals (``_volume_residual_kernel``, ``_volume_linearization_kernel``) by kernels
 that also contain the viscous terms, adds viscous boundary terms, then
 overwrites the rows of strong conditions, and it fills two hooks of the base
 class: the viscous coefficients of :math:`\tau_e` and of the time-step scale,

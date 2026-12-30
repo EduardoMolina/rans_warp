@@ -470,12 +470,12 @@ operations, not by memory. The rules that follow from it:
   matrix and add them to the residual at the end.
 * **All volume terms in one kernel.** Inviscid, viscous and SA terms need the
   same quantities at the same points, so every discretization class has *one*
-  volume kernel for the residual and one for the Jacobian
-  (``_volume_residual_kernel``, ``_volume_jacobian_kernel``), built from shared
+  volume kernel for the residual and one for its derivatives
+  (``_volume_residual_kernel``, ``_volume_linearization_kernel``), built from shared
   ``wp.func`` pieces. A subclass replaces the kernel instead of launching another.
   Rows that keep only a part of the terms (``wall_energy = "diffusive"``) are
   selected inside the kernel, where the flux meets the test function
-  (``_test_flux``). Removing the other terms from the sum afterwards is not
+  (``_test_flux``, ``_element_matrix_kernel``). Removing the other terms from the sum afterwards is not
   possible, because the sum no longer tells them apart.
 * **Do not evaluate a term in two kernels.** The strong residual needs the SA source
   at the quadrature points, where the volume kernel of the residual evaluates it
@@ -483,17 +483,39 @@ operations, not by memory. The rules that follow from it:
   matrix-free product, the volume kernel uses its own value
   (``CellCoefficients.sa_in_source``), and a separate kernel fills the array only
   for coefficients that are frozen and used again.
-* **Jacobian: one thread per column of the element matrix**, that is per (cell,
-  trial node, component). The thread evaluates the derivative of the fluxes along
-  one unit vector, without 6x6 matrices (``flux_tensor_tangent``,
-  ``state_tangent``, ``viscous_flux_tangent``, ``sa_source_tangent``), and tests
-  it with all test functions.
+* **Jacobian: derivatives once per quadrature point, not per column.** The flux
+  depends on the unknowns of a cell through 24 numbers at a point, the state and
+  its gradient. A thread per column of the element matrix (24 for tetrahedra, 48
+  for hexahedra) that differentiates the flux along its own direction repeats the
+  same work. Two kernels share it
+  (:mod:`~rans_warp.discretization.element_matrix`): one thread per (cell, point)
+  stores the derivatives, one thread per column combines them. Counted in
+  the machine code of the RANS kernels (SA without corrections, primitive unknowns),
+  this takes 4 (tetrahedra), 5 (prisms) and 6 (hexahedra) times fewer ``float64``
+  operations. An A10G is 2.0, 2.6 and 3.0 times faster: the operations are not the
+  only limit of these kernels, probably because many values do not fit into the
+  registers (see below). The derivatives take 3.5 KB per point, so the cells
+  go through one buffer of 256 MB in batches (``BUFFER_BYTES``). It is freed after
+  the assembly. The Krylov vectors do not exist at that time and take more, so it
+  does not raise the peak memory above about 55,000 nodes per GPU with 100 vectors.
+* **Differentiate along few directions, in the simplest variables.** The viscous
+  flux is linear in the gradients of velocity, temperature and :math:`\tilde\nu`;
+  viscosities and stresses at a point are the same for all directions
+  (``viscous_point``). The SA source needs four directions instead of 24, density,
+  :math:`\tilde\nu`, viscosity and vorticity (15 with rotation correction); the
+  others follow from the chain rule (``sa_source_partials``). Terms that are linear
+  in a coefficient take the quadrature weight through it, not at the end.
+* **A loop with a constant length is unrolled** by Warp up to 16 iterations. This
+  keeps local matrices in registers, but copies a large body as many times, and the
+  compiler no longer sees what the copies share. The loop over the directions takes
+  its length from the shape of an array: one copy, and what does not depend on the
+  direction is computed before it.
 * **Watch the stack.** Local matrices that do not fit into the registers go to
   the stack, and CUDA reserves the largest stack for *every* thread that can be
   resident (more than 100,000 on these GPUs). One thread per (cell, trial node)
-  needs fewer operations in total, but 7.9 KB of stack per thread, about 1 GB of
-  device memory. One thread per column needs 1.9 KB, about as much as the kernels
-  it replaced. The ELF sections of a cubin from ``warp.compile_aot_module(module,
+  for the Jacobian took 7.9 KB of stack per thread, about 1 GB of device memory.
+  The volume kernels now take at most 2.4 KB, less than the Jacobian of the viscous
+  boundary terms (2.5 KB). The ELF sections of a cubin from ``warp.compile_aot_module(module,
   arch=86, use_ptx=False)`` give the registers and the stack of every kernel; no
   GPU is needed for that.
 * **Divide once.** A ``float64`` division costs about ten operations. Compute the

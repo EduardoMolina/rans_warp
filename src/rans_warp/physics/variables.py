@@ -53,6 +53,8 @@ __all__ = [
     "dcons_dprim_dir",
     "from_conservative",
     "prim_from_cons",
+    "prim_second",
+    "prim_tangent",
     "primitive_from_conservative",
     "state_conservative",
     "state_gradient",
@@ -293,3 +295,28 @@ def state_gradient(X: vec6d, GX: mat36d, vs: int) -> mat36d:
     if vs != 1:
         return GX
     return wp.matrix_from_rows(state_tangent(X, GX[0], vs), state_tangent(X, GX[1], vs), state_tangent(X, GX[2], vs))
+
+
+@wp.func
+def prim_tangent(U: vec6d, w: vec6d) -> vec6d:
+    """Derivative of :func:`prim_from_cons` along ``w``."""
+    ri = wp.float64(1.0) / U[0]
+    u = ri * wp.vec3d(U[1], U[2], U[3])
+    T = (GAMMA1 + wp.float64(1.0)) * GAMMA1 * (ri * U[4] - wp.float64(0.5) * wp.dot(u, u))
+    wm = wp.vec3d(w[1], w[2], w[3])
+    du = ri * (wm - w[0] * u)
+    dp = GAMMA1 * (w[4] - wp.dot(u, wm) + wp.float64(0.5) * wp.dot(u, u) * w[0])
+    return vec6d(dp, du[0], du[1], du[2], ri * ((GAMMA1 + wp.float64(1.0)) * dp - T * w[0]), ri * (w[5] - ri * U[5] * w[0]))
+
+
+@wp.func
+def prim_second(U: vec6d, v: vec6d, w: vec6d) -> vec6d:
+    """Second derivative of :func:`prim_from_cons` along ``v`` and ``w`` (symmetric)."""
+    ri = wp.float64(1.0) / U[0]
+    a = prim_tangent(U, v)
+    b = prim_tangent(U, w)
+    d2p = -GAMMA1 * U[0] * (a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+    out = -ri * (w[0] * a + v[0] * b)
+    out[0] = d2p
+    out[4] += ri * (GAMMA1 + wp.float64(1.0)) * d2p
+    return out
