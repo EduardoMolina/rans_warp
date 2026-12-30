@@ -354,8 +354,8 @@ derivative of the SUPG term needs the second derivative of the flux,
    = A'_{\nabla\phi_a}[w]\, \phi_b,
    \qquad A'_{\mathbf n}[w] = \frac{\partial (A_{\mathbf n}(U)\,w)}{\partial U},
 
-which is evaluated with
-:func:`rans_warp.physics.inviscid.flux_jacobian_dir`, using the symmetry of
+which is evaluated without forming a matrix
+(:func:`rans_warp.physics.inviscid.flux_tensor_second`), using the symmetry of
 the second derivative of the flux. Freezing :math:`\nu_e` makes the assembled
 Newton method converge only linearly near the solution of a flow with
 shocks. The nonlinear solver therefore switches to Jacobian-free products of
@@ -673,10 +673,12 @@ The Jacobian blocks of :eq:`eq-ns-residual` are
 
 where :math:`\delta F^v` is the forward-mode tangent of
 :func:`rans_warp.physics.viscous.viscous_flux_tangent`. The tangent is
-hand-written and checked against complex-step derivatives. Each quadrature
-point and node pair needs five tangent evaluations, because the flux does
-not depend on :math:`\rho\tilde\nu`. The boundary integral is linearized the
-same way, over the nodes of the owning cell. Two checks
+hand-written and checked against complex-step derivatives. The volume integrals
+use its parts, the derivatives by the state and by the gradient in one direction
+(:func:`rans_warp.physics.viscous.viscous_flux_dstate`,
+:func:`rans_warp.physics.viscous.viscous_flux_dgradient`), as described in
+:ref:`sec-element-integration`. The boundary integral is linearized with the
+tangent, over the nodes of the owning cell. Two checks
 (``tests/discretization/test_navier_stokes.py``):
 
 * the assembled Jacobian matches central differences of the residual, with
@@ -684,12 +686,29 @@ same way, over the nodes of the owning cell. Two checks
 * the momentum block of a fluid at rest equals the compressible Stokes
   stiffness matrix that ``warp.fem`` assembles on tetrahedra and hexahedra.
 
+.. _sec-element-integration:
+
 Element integration
 -------------------
 
 The residual and Jacobian are computed in raw Warp kernels, one launch per
-element type: one thread per element and test node for the residual, and
-one per element and (test, trial) node pair for the Jacobian. Residual
+element type for the residual, with one thread per element. The volume
+integrand depends on the unknowns :math:`X` of an element only through their
+value and gradient at the quadrature point, whatever the number of nodes. With
+the flux tensor :math:`P` that multiplies :math:`\nabla\phi_a` and the source
+:math:`s`, a block of the element matrix is
+
+.. math::
+
+   K_{ab} = \sum_q w_q \Big[\nabla\phi_a\cdot\Big(\phi_b\,\frac{\partial P}{\partial X}
+      + \partial_k\phi_b\,\frac{\partial P}{\partial(\partial_k X)}\Big)
+      - \phi_a\Big(\phi_b\,\frac{\partial s}{\partial X}
+      + \partial_k\phi_b\,\frac{\partial s}{\partial(\partial_k X)}\Big)\Big] .
+
+A first kernel evaluates these derivatives once per quadrature point, along the
+six components of :math:`X` and of its gradient in each direction, and a second
+one, the same for all equations, combines them for every pair of nodes
+(:mod:`rans_warp.discretization.element_matrix`). Residual
 contributions are scattered to the nodes with atomic adds. Jacobian blocks
 are scattered into the fixed BSR pattern, whose element-to-block map is built
 once at setup. Boundary faces have their own kernels, one per face type. The

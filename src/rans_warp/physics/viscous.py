@@ -71,11 +71,15 @@ __all__ = [
     "ViscousGas",
     "ViscousParams",
     "viscous_params",
+    "ViscousPoint",
     "viscosity",
     "viscosity_dT",
     "viscous_flux",
+    "viscous_flux_dgradient",
+    "viscous_flux_dstate",
     "viscous_flux_numpy",
     "viscous_flux_tangent",
+    "viscous_point",
 ]
 
 GAMMA = wp.constant(wp.float64(_GAMMA))
@@ -477,4 +481,110 @@ def viscous_flux_tangent(U: vec6d, G: mat36d, dU: vec6d, dG: mat36d, p: ViscousP
             gnu = ri * (G[j, 5] - nut * G[j, 0])
             dgnu = ri * (dG[j, 5] - dnut * G[j, 0] - nut * dG[j, 0] - gnu * drho)
             dF[j, 5] = ddcoef * gnu + dcoef * dgnu
+    return dF
+
+
+@wp.struct
+class ViscousPoint:
+    """What the derivatives of the viscous flux at one point share, in the primitive variables :math:`(p, u, T, \\tilde\\nu)`.
+
+    Attributes
+    ----------
+    u : vec3d
+        Velocity.
+    strain : mat33d
+        :math:`\\partial_j u_i + \\partial_i u_j - \\tfrac23\\delta_{ij}\\nabla\\cdot\\mathbf u`.
+    qcr : mat33d
+        QCR2000 stress per unit of :math:`c_\\mu\\mu_t` (zero without QCR).
+    Gu : mat33d
+        Velocity gradient (rows: directions).
+    gT, gnu : vec3d
+        Gradients of :math:`T` and :math:`\\tilde\\nu`.
+    mue, mut, k, cnu : vec3d
+        Total viscosity, eddy viscosity (both times :math:`c_\\mu`), heat conductivity and SA diffusivity: value, and
+        derivatives by :math:`T` and by :math:`\\rho\\tilde\\nu`.
+    """
+
+    u: wp.vec3d
+    strain: wp.mat33d
+    qcr: wp.mat33d
+    Gu: wp.mat33d
+    gT: wp.vec3d
+    gnu: wp.vec3d
+    mue: wp.vec3d
+    mut: wp.vec3d
+    k: wp.vec3d
+    cnu: wp.vec3d
+
+
+@wp.func
+def viscous_point(Q: vec6d, GQ: mat36d, q: wp.float64, p: ViscousParams) -> ViscousPoint:
+    """:class:`ViscousPoint` for the primitive state ``Q``, its gradient ``GQ`` and :math:`q = \\rho\\tilde\\nu`."""
+    zero = wp.float64(0.0)
+    one = wp.float64(1.0)
+    s = ViscousPoint()
+    s.u = wp.vec3d(Q[1], Q[2], Q[3])
+    Gu = wp.mat33d(GQ[0, 1], GQ[0, 2], GQ[0, 3], GQ[1, 1], GQ[1, 2], GQ[1, 3], GQ[2, 1], GQ[2, 2], GQ[2, 3])
+    s.Gu = Gu
+    s.strain = _strain(Gu, Gu[0, 0] + Gu[1, 1] + Gu[2, 2])
+    s.gT = wp.vec3d(GQ[0, 4], GQ[1, 4], GQ[2, 4])
+    mu = wp.vec3d(viscosity(Q[4], p.law, p.S), viscosity_dT(Q[4], p.law, p.S), zero)
+    mut = wp.vec3d()
+    if p.turb != 0:
+        s.gnu = wp.vec3d(GQ[0, 5], GQ[1, 5], GQ[2, 5])
+        mut = wp.vec3d(sa_eddy_viscosity(q, mu[0]), sa_eddy_viscosity_tangent(q, mu[0], zero, mu[1]),
+                       sa_eddy_viscosity_tangent(q, mu[0], one, zero))
+        mi = one / mu[0]
+        chi = q * mi
+        fn = sa_fn(chi)
+        qdfn = q * sa_fn_dchi(chi) * mi
+        s.cnu = p.c_mu / SIGMA * wp.vec3d(mu[0] + q * fn, mu[1] * (one - qdfn * chi), fn + qdfn)
+    s.mue = p.c_mu * (mu + mut)
+    s.mut = p.c_mu * mut
+    s.k = p.c_q * mu + p.c_qt * mut
+    if p.qcr != 0:
+        s.qcr = _qcr_stress(Gu, s.strain)
+    return s
+
+
+@wp.func
+def viscous_flux_dstate(s: ViscousPoint, v: vec6d, dq: wp.float64) -> mat36d:
+    """Derivative of :func:`viscous_flux` along a change ``v`` of the primitive state at a fixed primitive gradient.
+
+    ``dq`` is the change of :math:`\\rho\\tilde\\nu`.
+    """
+    du = wp.vec3d(v[1], v[2], v[3])
+    dmut = s.mut[1] * v[4] + s.mut[2] * dq
+    tau = s.mue[0] * s.strain + s.mut[0] * s.qcr  # symmetric
+    dt = (s.mue[1] * v[4] + s.mue[2] * dq) * s.strain + dmut * s.qcr
+    dk = s.k[1] * v[4] + s.k[2] * dq
+    dc = s.cnu[1] * v[4] + s.cnu[2] * dq
+    e = tau * du + dt * s.u + dk * s.gT
+    return mat36d(wp.float64(0.0), dt[0, 0], dt[0, 1], dt[0, 2], e[0], dc * s.gnu[0],
+                  wp.float64(0.0), dt[1, 0], dt[1, 1], dt[1, 2], e[1], dc * s.gnu[1],
+                  wp.float64(0.0), dt[2, 0], dt[2, 1], dt[2, 2], e[2], dc * s.gnu[2])
+
+
+@wp.func
+def viscous_flux_dgradient(s: ViscousPoint, v: vec6d, k: int, qcr: int) -> mat36d:
+    """Derivative of :func:`viscous_flux` along a change ``v`` of the primitive gradient in direction ``k``."""
+    a = wp.vec3d(v[1], v[2], v[3])
+    ds = wp.mat33d()
+    for i in range(3):
+        ds[k, i] += a[i]
+        ds[i, k] += a[i]
+    for i in range(3):
+        ds[i, i] -= (wp.float64(2.0) / wp.float64(3.0)) * a[k]
+    dt = s.mue[0] * ds
+    if qcr != 0:
+        dGu = wp.mat33d()
+        for i in range(3):
+            dGu[k, i] = a[i]
+        dt += _qcr_tangent(s.Gu, dGu, s.mut[0] * s.strain, s.mut[0] * ds)
+    e = dt * s.u
+    dF = mat36d(wp.float64(0.0), dt[0, 0], dt[0, 1], dt[0, 2], e[0], wp.float64(0.0),
+                wp.float64(0.0), dt[1, 0], dt[1, 1], dt[1, 2], e[1], wp.float64(0.0),
+                wp.float64(0.0), dt[2, 0], dt[2, 1], dt[2, 2], e[2], wp.float64(0.0))
+    dF[k, 4] += s.k[0] * v[4]
+    dF[k, 5] = s.cnu[0] * v[5]
     return dF

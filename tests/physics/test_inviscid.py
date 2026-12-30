@@ -9,6 +9,7 @@ from rans_warp.physics.gas import (
     GAMMA, FreeStream, conservative_to_primitive, entropy, mach_number, pressure, primitive_to_conservative,
     sound_speed,
 )
+from rans_warp.physics.variables import state_conservative, state_gradient, state_second, state_tangent
 from rans_warp.types import mat36d, mat66d, vec6d
 
 
@@ -220,3 +221,32 @@ def test_flux_tensor_functions_match_the_flux_jacobian(device):
         np.testing.assert_allclose(d2F[:, j], np.einsum("irc,ic->ir", r["D"], v), **tol)
     np.testing.assert_allclose(div, sum(np.einsum("irc,ic->ir", r["A"], G[:, j]) for j, r in enumerate(axes)), **tol)
     np.testing.assert_allclose(ddiv, sum(np.einsum("irc,ic->ir", r["D"], G[:, j]) for j, r in enumerate(axes)), **tol)
+
+
+@wp.kernel
+def _divergence_kernel(Q: wp.array(dtype=vec6d), GQ: wp.array(dtype=mat36d), v: wp.array(dtype=vec6d),
+                       d: wp.array(dtype=vec6d), ref: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    d[i] = inv.flux_divergence_dprim(Q[i], GQ[i], v[i])
+    U = state_conservative(Q[i], 1)
+    dG = mat36d()  # change of the conservative gradient at a fixed primitive one
+    for j in range(3):
+        g = state_second(Q[i], GQ[i][j], v[i], 1)
+        for c in range(6):
+            dG[j, c] = g[c]
+    ref[i] = (inv.flux_divergence_tangent(U, state_gradient(Q[i], GQ[i], 1), state_tangent(Q[i], v[i], 1))
+              + inv.flux_divergence(U, dG))
+
+
+def test_flux_divergence_by_the_primitive_variables(device):
+    """The product rule in primitive variables against the second derivatives of the conservative flux."""
+    m = 40
+    rng = np.random.default_rng(10)
+    Q = np.column_stack([rng.uniform(0.3, 2.0, m), rng.uniform(-1, 1, (m, 3)), rng.uniform(0.4, 2.5, m), rng.uniform(-2, 5, m)])
+    GQ, v = rng.standard_normal((m, 3, 6)), rng.standard_normal((m, 6))
+    out = [wp.empty(m, dtype=vec6d, device=device) for _ in range(2)]
+    wp.launch(_divergence_kernel, dim=m,
+              inputs=[wp.array(Q, dtype=vec6d, device=device), wp.array(GQ, dtype=mat36d, device=device),
+                      wp.array(v, dtype=vec6d, device=device)], outputs=out, device=device)
+    d, ref = (o.numpy() for o in out)
+    np.testing.assert_allclose(d, ref, rtol=0, atol=1e-13 * np.abs(ref).max())

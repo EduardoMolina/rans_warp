@@ -7,6 +7,7 @@
 * factors in single precision take half the memory;
 * a volume source that is not there takes one element;
 * the frozen cell coefficients of the Jacobian are freed before the linear solve;
+* the buffer of the Jacobian assembly is not there during the linear solve;
 * a Krylov vector takes one nodal array, two with ``ilub`` (twice that for the
   complex solves of the frequency domain).
 """
@@ -21,6 +22,7 @@ import numpy as np
 import pytest
 import warp as wp
 
+from rans_warp.discretization import element_matrix
 from rans_warp.discretization.distributed import DistributedDiscretization, rans_factory
 from rans_warp.discretization.euler import EulerSettings
 from rans_warp.discretization.rans import RANSDiscretization
@@ -43,6 +45,14 @@ VECTOR = 48  # bytes per node of a nodal array
 @pytest.fixture(scope="module")
 def mesh():
     return flat_plate_mesh("hex", (3, 8, 8))
+
+
+@pytest.fixture(autouse=True)
+def small_buffer(monkeypatch):
+    """On this mesh the buffer of the Jacobian assembly would be larger than all else, and hide it in the peaks."""
+    default = dict(element_matrix.BUFFER_BYTES)
+    monkeypatch.setattr(element_matrix, "BUFFER_BYTES", dict.fromkeys(default, 1 << 16))
+    return default
 
 
 def _rans(mesh, device, parts):
@@ -158,6 +168,19 @@ def test_one_set_of_coefficients_in_matrix_free_products(mesh, cpu_device, monke
     h = solve_ptc(disc, U0, dataclasses.replace(SETTINGS, jfnk_below=float("inf"), max_iterations=1)).history
     assert h[0].operator == "jfnk" and h[0].linear.iterations == 5
     assert max(alive[parts:6 * parts]) == 0  # five products, one partition after the other
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+def test_assembly_buffer_is_not_there_during_the_solve(mesh, cpu_device, monkeypatch, small_buffer, parts):
+    """With as many vectors as on a real grid (more than the buffer), its size does not change the peak of two steps."""
+    disc = _rans(mesh, cpu_device, parts)
+    U0 = disc.freestream_state()
+    st = dataclasses.replace(SETTINGS, linear_restart=1500)
+    peaks = []
+    for size in (1 << 16, 1 << 16, small_buffer["cpu"]):  # the first run fills caches
+        monkeypatch.setattr(element_matrix, "BUFFER_BYTES", dict.fromkeys(small_buffer, size))
+        peaks.append(_peak(lambda: solve_ptc(disc, U0, st)))
+    assert peaks[2] == peaks[1] > 1500 * VECTOR * mesh.n_nodes
 
 
 @pytest.mark.parametrize("parts", [1, 3])

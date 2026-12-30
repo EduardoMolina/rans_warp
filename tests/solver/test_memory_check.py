@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from rans_warp.config.case import load_case
+from rans_warp.discretization import element_matrix
 from rans_warp.io.mesh_io import write_mesh
 from rans_warp.mesh.generators import flat_plate_mesh
 from rans_warp.solver.driver import build_discretization
@@ -49,7 +50,9 @@ def script():
     return mod
 
 
-def test_peaks(script, tmp_path, capsys):
+def test_peaks(script, tmp_path, capsys, monkeypatch):
+    # the plate has 216 nodes: the buffer of the Jacobian assembly would be larger than the arrays of the linear solve
+    monkeypatch.setattr(element_matrix, "BUFFER_BYTES", dict.fromkeys(element_matrix.BUFFER_BYTES, 1 << 16))
     mesh = flat_plate_mesh("hex", (3, 8, 8))
     write_mesh(tmp_path / "plate.su2", mesh)
     (tmp_path / "case.toml").write_text(CASE)

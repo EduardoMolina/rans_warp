@@ -81,6 +81,7 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
+from rans_warp.discretization.element_matrix import assemble_element_matrices, mat34d
 from rans_warp.linalg.bsr_tools import block_entries
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity, find_block
 from rans_warp.mesh.elements import CellType, FaceType
@@ -92,8 +93,8 @@ from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.inviscid import (
     GAMMA1, abs_jacobian, abs_jacobian_apply, abs_jacobian_inverse, abs_jacobian_terms, flux, flux_divergence,
-    flux_divergence_tangent, flux_jacobian, flux_tensor, flux_tensor_second, flux_tensor_tangent, sound_speed, vec11d,
-    velocity,
+    flux_divergence_dprim, flux_divergence_tangent, flux_jacobian, flux_tensor, flux_tensor_second, flux_tensor_tangent,
+    sound_speed, vec11d, velocity,
 )
 from rans_warp.physics.sa_neg import SIGMA, sa_eddy_viscosity, sa_fn, sa_source_tangent
 from rans_warp.physics.variables import (
@@ -350,16 +351,6 @@ def _unit(c: int) -> vec6d:
 
 
 @wp.func
-def _gradient_tangent(X: vec6d, GX: mat36d, v: vec6d, Mv: vec6d, Nb: wp.float64, gb: wp.vec3d, vs: int) -> mat36d:
-    """Derivative of the conservative gradient along ``v`` at a node with shape function ``Nb`` and its gradient ``gb``.
-
-    :math:`\\delta(\\partial_j U) = \\partial_j\\phi_b\\, M v + \\phi_b\\, M'[\\partial_j X]\\, v`, with ``Mv`` = :math:`M v`.
-    """
-    return wp.matrix_from_rows(gb[0] * Mv + Nb * state_second(X, GX[0], v, vs), gb[1] * Mv + Nb * state_second(X, GX[1], v, vs),
-                               gb[2] * Mv + Nb * state_second(X, GX[2], v, vs))
-
-
-@wp.func
 def _interp_scalar(v: wp.array(dtype=wp.float64), conn: wp.array2d(dtype=wp.int32), e: int,
                    N: wp.array2d(dtype=wp.float64), q: int) -> wp.float64:
     s = wp.float64(0.0)
@@ -458,15 +449,41 @@ def _supg_flux(U: vec6d, G: mat36d, S: vec6d, tau: mat66d, nu: wp.float64, sc_h:
 
 
 @wp.func
-def _supg_flux_tangent(U: vec6d, G: mat36d, tau: mat66d, tZ: vec6d, nu: wp.float64, sc_h: int, dU: vec6d,
-                       dG: mat36d) -> mat36d:
-    """Derivative of :func:`_supg_flux` along :math:`(\\delta U, \\delta\\nabla U)`, with ``tZ`` = :math:`\\tau_e Z`."""
-    dZ = flux_divergence(U, dG) + flux_divergence_tangent(U, G, dU)
-    dP = flux_tensor_tangent(U, tau * dZ - dU) + flux_tensor_second(U, tZ, dU) + nu * dG
+def _supg_flux_dstate(U: vec6d, G: mat36d, X: vec6d, GX: mat36d, tau: mat66d, tZ: vec6d, nu: wp.float64, w: wp.float64,
+                      sc_h: int, vs: int, v: vec6d, m: vec6d) -> mat36d:
+    """Derivative of ``w`` times :func:`_supg_flux` along a change ``v`` of the unknowns at a fixed gradient of them.
+
+    ``m`` is the change of the conservative state; ``tau``, ``tZ`` = :math:`\\tau_e Z` and ``nu`` contain the weight ``w``.
+    """
+    if vs == 1:
+        dZ = flux_divergence_dprim(X, GX, v)
+    else:
+        dZ = flux_divergence_tangent(U, G, m)
+    dP = flux_tensor_tangent(U, tau * dZ - w * m) + flux_tensor_second(U, tZ, m)
+    if nu != wp.float64(0.0):
+        dG = mat36d()
+        if vs == 1:  # the conservative gradient changes with the state
+            dG = wp.matrix_from_rows(state_second(X, GX[0], v, vs), state_second(X, GX[1], v, vs),
+                                     state_second(X, GX[2], v, vs))
+        dP += nu * dG
+        if sc_h != 0:
+            dgp = nu * (dG * _dp_du(U))
+            for j in range(3):
+                dP[j, 4] += dgp[j] + nu * wp.dot(_dp_du_dir(U, _row(G, j)), m)
+    return dP
+
+
+@wp.func
+def _supg_flux_dgradient(U: vec6d, Am: mat36d, tau: mat66d, nu: wp.float64, sc_h: int, m: vec6d, k: int) -> mat36d:
+    """Derivative of :func:`_supg_flux` along :math:`\\delta(\\partial_k U) = m` at a fixed state; ``Am[j]`` = :math:`A_j m`.
+
+    ``tau`` and ``nu`` may contain a weight.
+    """
+    dP = flux_tensor_tangent(U, tau * Am[k])
+    for c in range(6):
+        dP[k, c] += nu * m[c]
     if sc_h != 0:
-        dgp = nu * (dG * _dp_du(U))
-        for j in range(3):
-            dP[j, 4] += dgp[j] + nu * wp.dot(_dp_du_dir(U, _row(G, j)), dU)
+        dP[k, 4] += nu * wp.dot(_dp_du(U), m)
     return dP
 
 
@@ -823,7 +840,7 @@ def _residual_kernel(
 
 
 @wp.kernel(enable_backward=False)
-def _jacobian_kernel(
+def _linearization_kernel(
     coords: wp.array(dtype=wp.vec3d),
     conn: wp.array2d(dtype=wp.int32),
     weights: wp.array(dtype=wp.float64),
@@ -836,36 +853,37 @@ def _jacobian_kernel(
     tau: wp.array(dtype=mat66d),
     nu: wp.array(dtype=wp.float64),
     sc_h: int,
-    blocks: wp.array2d(dtype=wp.int32),
-    values: wp.array3d(dtype=wp.float64),
+    first: int,
+    grad: wp.array3d(dtype=wp.vec3d),
+    flux: wp.array4d(dtype=mat36d),
+    source: wp.array3d(dtype=wp.vec4d),
+    energy: wp.array3d(dtype=mat34d),
 ):
-    """One column of the element matrix, component ``c`` of node ``b``, for all test functions."""
-    e, b, c = wp.tid()
-    nv = conn.shape[1]
-    K = mat86d()
-    v = _unit(c)
-    for q in range(weights.shape[0]):
-        J = cell_jacobian(coords, conn, e, dN, q)
-        jinv_t = wp.transpose(wp.inverse(J))
-        w = weights[q] * wp.determinant(J)
-        Xh = _interp_state(U, conn, e, N, q)
-        GX = _gradient(U, conn, e, jinv_t, dN, q)
-        Uh = state_conservative(Xh, vs)
-        G = state_gradient(Xh, GX, vs)
-        tZ = tau[e] * (flux_divergence(Uh, G) - S[e, q] - Sz[e, q])
-        gb = _grad_n(jinv_t, dN, q, b)
-        Nb = N[q, b]
-        Mv = state_tangent(Xh, v, vs)
-        dU = Nb * Mv
-        dG = _gradient_tangent(Xh, GX, v, Mv, Nb, gb, vs)
-        dP = w * _supg_flux_tangent(Uh, G, tau[e], tZ, nu[e], sc_h, dU, dG)
-        for a in range(8):
-            if a < nv:
-                K[a] += _grad_n(jinv_t, dN, q, a) * dP
-    for a in range(8):
-        if a < nv:
-            for r in range(6):
-                wp.atomic_add(values, blocks[e, a * nv + b], r, c, K[a, r])
+    """Derivatives of the flux at one quadrature point by the unknowns and their gradients.
+
+    See :mod:`rans_warp.discretization.element_matrix`.
+    """
+    i, q = wp.tid()
+    e = first + i
+    J = cell_jacobian(coords, conn, e, dN, q)
+    Ji = wp.transpose(wp.inverse(J))
+    w = weights[q] * wp.determinant(J)
+    Xh = _interp_state(U, conn, e, N, q)
+    GX = _gradient(U, conn, e, Ji, dN, q)
+    Uh = state_conservative(Xh, vs)
+    G = state_gradient(Xh, GX, vs)
+    tau_w = w * tau[e]  # the derivatives are linear in these: the weight costs nothing per direction
+    nu_w = w * nu[e]
+    tZ = tau_w * (flux_divergence(Uh, G) - S[e, q] - Sz[e, q])
+    for a in range(conn.shape[1]):
+        grad[i, q, a] = _grad_n(Ji, dN, q, a)
+    for c in range(flux.shape[2]):  # not a constant: one copy of the body, and what does not depend on c is hoisted
+        v = _unit(c)
+        m = state_tangent(Xh, v, vs)
+        flux[i, q, c, 0] = _supg_flux_dstate(Uh, G, Xh, GX, tau_w, tZ, nu_w, w, sc_h, vs, v, m)
+        Am = flux_tensor_tangent(Uh, m)
+        for k in range(3):
+            flux[i, q, c, 1 + k] = _supg_flux_dgradient(Uh, Am, tau_w, nu_w, sc_h, m, k)
 
 
 @wp.kernel
@@ -1047,11 +1065,14 @@ class EulerDiscretization:
     cgns_bc_kinds: dict[str, BCKind] = CGNS_BC_KINDS
     #: Whether the discretization has viscous terms (no-slip walls allowed).
     viscous: bool = False
-    #: Kernels of all volume integrals of the residual (one thread per cell) and of the Jacobian (one per column of
-    #: the element matrix). They take the arguments of :meth:`_volume_args`, then those of :meth:`_physics_args`.
+    #: Whether the equations include the Spalart-Allmaras model (set by the RANS subclass).
+    turbulent: bool = False
+    #: Kernels of all volume integrals of the residual (one thread per cell) and of the derivatives that the Jacobian is
+    #: assembled from (one per quadrature point, see :mod:`rans_warp.discretization.element_matrix`). They take the
+    #: arguments of :meth:`_volume_args`, then those of :meth:`_physics_args`.
     #: Each class has its own pair, so that a point's geometry, state and gradient are evaluated once for all terms.
     _volume_residual_kernel = _residual_kernel
-    _volume_jacobian_kernel = _jacobian_kernel
+    _volume_linearization_kernel = _linearization_kernel
     #: Nodes with the reduced energy equation of ``wall_energy = "diffusive"``, and 1 at these in an array of all nodes.
     _diffusive_nodes: wp.array | None = None
     _diffusive_mask: wp.array | None = None
@@ -1409,9 +1430,10 @@ class EulerDiscretization:
                       inputs=[self._diffusive_nodes, self.pattern.offsets], outputs=[A.values], device=self.device)
         extra = self._physics_args(U, coeffs)
         for ct, conn in self.dmesh.cells.items():
-            wp.launch(self._volume_jacobian_kernel, dim=(*conn.shape, 6),
-                      inputs=self._volume_args(ct, U, coeffs) + extra + [self.pattern.element_blocks[ct]],
-                      outputs=[block_entries(A.values)], device=self.device)
+            ref = device_reference(ct, deg, self.device)
+            assemble_element_matrices(self._volume_linearization_kernel, self._volume_args(ct, U, coeffs) + extra, conn, ref.N,
+                                      self.pattern.element_blocks[ct], block_entries(A.values), self.turbulent,
+                                      self._diffusive_mask)
         return A
 
     def nodal_time_scale(self, coeffs: CellCoefficients) -> wp.array:

@@ -63,6 +63,7 @@ __all__ = [
     "abs_jacobian_terms",
     "flux",
     "flux_divergence",
+    "flux_divergence_dprim",
     "flux_divergence_tangent",
     "flux_jacobian",
     "flux_jacobian_dir",
@@ -298,6 +299,40 @@ def flux_divergence_tangent(U: vec6d, G: mat36d, w: vec6d) -> vec6d:
     out[4] = e
     out[5] = s
     return out
+
+
+@wp.func
+def flux_divergence_dprim(Q: vec6d, GQ: mat36d, v: vec6d) -> vec6d:
+    """Derivative of :func:`flux_divergence` along a change ``v`` of the primitive state at a fixed primitive gradient.
+
+    With the mass term :math:`Z_0 = \\rho\\nabla\\cdot\\mathbf u + \\mathbf u\\cdot\\nabla\\rho` the divergence is
+    :math:`(Z_0,\\; \\mathbf u Z_0 + \\rho\\,\\mathbf u\\cdot\\nabla\\mathbf u + \\nabla p,\\;
+    h_t Z_0 + \\rho\\,\\mathbf u\\cdot\\nabla h_t,\\; \\tilde\\nu Z_0 + \\rho\\,\\mathbf u\\cdot\\nabla\\tilde\\nu)`.
+    """
+    gam = GAMMA1 + wp.float64(1.0)
+    cp = wp.float64(1.0) / GAMMA1
+    Ti = wp.float64(1.0) / Q[4]
+    rho = gam * Q[0] * Ti
+    u = wp.vec3d(Q[1], Q[2], Q[3])
+    Gu = wp.mat33d(GQ[0, 1], GQ[0, 2], GQ[0, 3], GQ[1, 1], GQ[1, 2], GQ[1, 3], GQ[2, 1], GQ[2, 2], GQ[2, 3])
+    gT = wp.vec3d(GQ[0, 4], GQ[1, 4], GQ[2, 4])
+    gn = wp.vec3d(GQ[0, 5], GQ[1, 5], GQ[2, 5])
+    gr = Ti * (gam * wp.vec3d(GQ[0, 0], GQ[1, 0], GQ[2, 0]) - rho * gT)  # density
+    div = Gu[0, 0] + Gu[1, 1] + Gu[2, 2]
+    ugr = wp.dot(u, gr)
+    ugT = wp.dot(u, gT)
+    a = u * Gu  # u . grad u
+    Z0 = rho * div + ugr
+    H = cp * Q[4] + wp.float64(0.5) * wp.dot(u, u)
+    du = wp.vec3d(v[1], v[2], v[3])
+    drho = Ti * (gam * v[0] - rho * v[4])
+    dZ0 = drho * div + wp.dot(du, gr) - Ti * (drho * ugT + v[4] * ugr)
+    da = du * Gu
+    dm = Z0 * du + dZ0 * u + drho * a + rho * da
+    dH = cp * v[4] + wp.dot(u, du)
+    e = dH * Z0 + H * dZ0 + drho * (cp * ugT + wp.dot(u, a)) + rho * (cp * wp.dot(du, gT) + wp.dot(du, a) + wp.dot(u, da))
+    return vec6d(dZ0, dm[0], dm[1], dm[2], e,
+                 v[5] * Z0 + Q[5] * dZ0 + drho * wp.dot(u, gn) + rho * wp.dot(du, gn))
 
 
 @wp.func
