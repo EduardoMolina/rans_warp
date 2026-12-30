@@ -492,7 +492,9 @@ operations, not by memory. The rules that follow from it:
   stores the derivatives, one thread per column combines them. Counted in
   the machine code of the RANS kernels (SA without corrections, primitive unknowns),
   this takes 4 (tetrahedra), 5 (prisms) and 6 (hexahedra) times fewer ``float64``
-  operations. The derivatives take 3.5 KB per point, so the cells
+  operations. An A10G is 2.0, 2.6 and 3.0 times faster: the operations are not the
+  only limit of these kernels, probably because many values do not fit into the
+  registers (see below). The derivatives take 3.5 KB per point, so the cells
   go through one buffer of 256 MB in batches (``BUFFER_BYTES``). It is freed after
   the assembly. The Krylov vectors do not exist at that time and take more, so it
   does not raise the peak memory above about 55,000 nodes per GPU with 100 vectors.
