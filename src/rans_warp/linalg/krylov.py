@@ -182,8 +182,18 @@ class VectorSpace:
         """Local arrays of a vector."""
         return [v]
 
+    @property
+    def batched(self) -> bool:
+        """bool: Whether :meth:`inner` is the Euclidean product, which the basis computes for many vectors at once."""
+        return type(self).inner is VectorSpace.inner
+
     def dots(self, V, w, k: int) -> np.ndarray:
-        """Inner products :meth:`inner` of ``w`` with the first ``k`` vectors of the basis ``V``."""
+        """Inner products :meth:`inner` of ``w`` with the first ``k`` vectors of the basis ``V``.
+
+        One by one if a subclass has an inner product of its own (not :attr:`batched`).
+        """
+        if not self.batched:
+            return np.array([self.inner(w, V[i]) for i in range(k)], dtype=self.scalar)
         return read_sums(V.launch_dots(self._parts(w), k))
 
     def subtract(self, V, k: int, h: np.ndarray, w, scale: float = 1.0) -> None:
@@ -290,7 +300,13 @@ class ComplexSpace(VectorSpace):
     def basis(self, v: ComplexVector, m: int) -> _ComplexBasis:
         return _ComplexBasis(self.real.basis(v.re, m), self.real.basis(v.im, m))
 
+    @property
+    def batched(self) -> bool:
+        return self.real.batched and type(self).inner is ComplexSpace.inner
+
     def dots(self, V: _ComplexBasis, w: ComplexVector, k: int) -> np.ndarray:
+        if not self.batched:
+            return super().dots(V, w, k)
         re, im = self.real._parts(w.re), self.real._parts(w.im)
         # start all four before the first is read
         rr, ii = V.re.launch_dots(re, k, 0), V.im.launch_dots(im, k, 0)

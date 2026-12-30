@@ -323,6 +323,10 @@ class DistributedLayout(VectorSpace):
             inner_product(a.owned(p), b.owned(p), out=self._dots[p])
         return float(sum(d.numpy()[0] for d in self._dots))
 
+    @property
+    def batched(self) -> bool:
+        return type(self).inner is DistributedLayout.inner  # the basis counts the owned values only
+
     def norm(self, v: DistributedVector) -> float:
         return math.sqrt(max(self.inner(v, v), 0.0))
 

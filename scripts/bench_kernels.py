@@ -13,12 +13,17 @@ Usage::
     python scripts/bench_kernels.py --device cuda:0 --nodes 150000
     python scripts/bench_kernels.py --device cpu --nodes 2000 --kinds tet,hex
     python scripts/bench_kernels.py --device cuda:0 --json before.json     # then compare two versions of the code
+    PYTHONPATH=../other_version/src python scripts/bench_kernels.py        # another version of the code
+
+Without ``PYTHONPATH`` the script times the code of its own folder, also if another copy is installed. The first line of
+the output names the folder that was timed.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,8 +31,10 @@ from pathlib import Path
 import numpy as np
 import warp as wp
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if not any(Path(p, "rans_warp").is_dir() for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import rans_warp  # noqa: E402
 from rans_warp.runtime import initialize  # noqa: E402
 
 initialize(quiet=True)
@@ -158,6 +165,7 @@ def main() -> None:
     ap.add_argument("--json", type=Path, help="also write the results to this file")
     args = ap.parse_args()
     out = {k: bench(k, args) for k in args.kinds.split(",")}
+    print(Path(rans_warp.__file__).parent)
     print(f"{args.device}, ms per call\n{'':16}" + "".join(f"{k:>12}" for k in out))
     for row in ("nodes", "cells", "blocks", "levels"):
         print(f"{row:16}" + "".join(f"{r[row]:12d}" for r in out.values()))

@@ -121,6 +121,7 @@ With ``--json`` two versions of the code can be compared:
 .. code-block:: bash
 
    python scripts/bench_kernels.py --device cuda:0 --nodes 150000 --json after.json
+   PYTHONPATH=../other_version/src python scripts/bench_kernels.py --device cuda:0 --nodes 150000 --json before.json
 
 Multi-GPU scaling
 ^^^^^^^^^^^^^^^^^
