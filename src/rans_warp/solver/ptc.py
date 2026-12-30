@@ -954,6 +954,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         if smoothing is not None:
             smoothing.add_matrix(A, coeffs.dt, cfl, mask, Tm)
             irs = (smoothing, coeffs.dt)
+        # not needed during the linear solves, where the JFNK products evaluate coefficients of their own: a second set
+        # at the peak of the memory (3.4 GB per GPU for 2 million nodes)
+        coeffs = None
         scaling.matrix(A)
         bk.launch(_scaled_sum_kernel, [R, R, wp.float64(-1.0), wp.float64(0.0)], [rhs])
         if scaling.active:
@@ -1015,6 +1018,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             R, Rt = Rt, R
             coeffs, r = coeffs_t, rt
         else:
+            coeffs = disc.coefficients(U)
             omega = 0.0
             if ahrabi:
                 new_cfl = next_cfl_ahrabi(st, cfl, None)

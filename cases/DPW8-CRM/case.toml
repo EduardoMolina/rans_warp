@@ -16,6 +16,9 @@
 # 4 partitions need about 24 GB each, or 21 GB with ilu_precision = "single" in [solver], and about 1 GB more per card: 4 GPUs
 # of 48 GB, or 8 partitions on GPUs of 24 GB. To measure it, in two steps:
 #   python scripts/memory_check.py cases/DPW8-CRM/case.toml [--ilu-precision single]
+# Level 2 (8.3 million nodes) on 4 GPUs of 48 GB (user, 2026-12-30): 311 steps with the assembled Jacobian fit, the first one with
+# exact products (step 312) did not. It needed 2.9 GB more per GPU (estimated), and 0.7 GB more since the frozen coefficients are
+# freed before the linear solve. Set ilu_precision = "single" there: 6.1 GB less per GPU.
 # Status (2026-12-28, user, GPUs): from the uniform free stream the run stopped after 28 steps at cfl_min, residual 1.1e3. The
 # limiter acted on one node in every step: (1511, 423.3, 178.3), in the middle of the blunt trailing edge (two cells high),
 # where the density kept falling. Pieces of the grid around it (4000 to 10000 nodes, far field on the cut, CPU) show the same:
