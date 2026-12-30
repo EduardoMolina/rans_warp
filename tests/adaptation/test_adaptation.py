@@ -15,7 +15,8 @@ import numpy as np
 import pytest
 
 from rans_warp.adaptation import loop
-from rans_warp.adaptation.remesher import AdaptationError, TucanosRemesher, _check_result, mach_number, make_remesher
+from rans_warp.adaptation.remesher import (AdaptationError, TucanosRemesher, _check_result, mach_number, make_remesher,
+                                           sharp_edges)
 from rans_warp.cli import main
 from rans_warp.config.adaptation import AdaptationConfig
 from rans_warp.config.case import CaseError, load_case, parse_case
@@ -95,7 +96,7 @@ def stand_in(monkeypatch):
         np.testing.assert_allclose(field, mach_number(state))
         return new, state[near]
 
-    monkeypatch.setattr(loop, "make_remesher", lambda mesh, settings: remesh)
+    monkeypatch.setattr(loop, "make_remesher", lambda mesh, settings, walls: remesh)
     return calls
 
 
@@ -103,10 +104,18 @@ def stand_in(monkeypatch):
 @pytest.mark.parametrize("bad, match", [
     ({"cells": ()}, "cells"), ({"cells": (0,)}, "cells"), ({"cells": (10.5,)}, "cells"), ({"remesher": "mmg"}, "remesher"),
     ({"norm": 0}, "norm"), ({"h_min": -1.0}, "h_min"), ({"h_min": 2.0, "h_max": 1.0}, "larger"), ({"gradation": 1.0}, "gradation"),
-    ({"restart_cfl": 0.0}, "restart_cfl"), ({"retries": -1}, "retries"), ({"force_window": 1}, "force_window")])
+    ({"restart_cfl": 0.0}, "restart_cfl"), ({"retries": -1}, "retries"), ({"force_window": 1}, "force_window"),
+    ({"surface_tol": 0.0}, "surface_tol"), ({"surface": "s.meshb", "remesher": "refine"}, "tucanos"),
+    ({"surface_tol": 1e-3, "remesher": "refine"}, "tucanos")])
 def test_settings_errors(bad, match):
     with pytest.raises(ValueError, match=match):
         AdaptationConfig(**{"cells": (100,), **bad})
+
+
+def test_unknown_marker(wedge):
+    case = wedge("1000")
+    with pytest.raises(AdaptationError, match="unknown markers.*nose"):
+        loop.run_adaptation(replace(case, boundaries=case.boundaries | {"nose": "slip_wall"}), verbose=False)
 
 
 def test_case_section(tmp_path):
@@ -114,6 +123,8 @@ def test_case_section(tmp_path):
     assert parse_case(data, tmp_path).adaptation is None
     case = parse_case(data | {"adaptation": {"cells": [10, 20], "norm": 2}}, tmp_path)
     assert case.adaptation == AdaptationConfig((10, 20), norm=2)
+    case = parse_case(data | {"adaptation": {"cells": [10], "surface": "s.meshb"}}, tmp_path)
+    assert case.adaptation.surface == (tmp_path / "s.meshb").resolve()
     for bad in ({}, {"cells": [10], "size": 3}, {"cells": [-1]}):
         with pytest.raises(CaseError, match="adaptation"):
             parse_case(data | {"adaptation": bad}, tmp_path)
@@ -340,6 +351,72 @@ def test_remesher(remesher):
     assert _interpolation_error(again) < 0.1 * _interpolation_error(uniform)  # measured: 0.04 (Tucanos), 0.02 (refine)
 
 
+def _bump(n, radius=1.0):
+    """The unit cube with a cylindrical bottom of the given radius around the y axis (marker ``zmin``)."""
+    m = box_mesh("tet", n)
+    x = m.coords.copy()
+    x[:, 2] += (1.0 - x[:, 2]) * (np.sqrt(radius**2 - (x[:, 0] - 0.5) ** 2) - np.sqrt(radius**2 - 0.25))
+    return UnstructuredMesh(x, m.cells, m.faces, m.face_markers, m.markers)
+
+
+def _off_cylinder(points, radius=1.0):
+    center = np.sqrt(radius**2 - 0.25)
+    return np.abs(np.hypot(points[:, 0] - 0.5, points[:, 2] + center) - radius).max()
+
+
+def test_curved_surface(tmp_path):
+    """Nodes on the triangles of the surface file, faces within the tolerance; without them the facets of the first mesh stay."""
+    pytest.importorskip("pytucanos")
+    write_mesh(tmp_path / "fine.meshb", _bump(48))
+    first = _bump(4)
+    off = {}
+    for name, extra in {"file": {"surface": tmp_path / "fine.meshb", "surface_tol": 1e-3}, "first": {}}.items():
+        remesh = make_remesher(first, AdaptationConfig((8000,), h_min=0.01, h_max=0.3, **extra), ["zmin"])
+        assert remesh.warnings == []
+        mesh, U = first, _layer(first.coords)
+        for _ in range(2):
+            mesh, U = remesh(mesh, U, mach_number(_layer(mesh.coords)), 8000)
+        faces = mesh.coords[mesh.faces[FaceType.TRI][mesh.face_markers[FaceType.TRI] == mesh.marker_index("zmin")]]
+        off[name] = _off_cylinder(faces.reshape(-1, 3)), _off_cylinder(faces.mean(axis=1)), *remesh.distance(mesh)
+    nodes, centers, d_nodes, d_centers = off["file"]
+    fine = (1 / 48 / np.cos(np.radians(30.0))) ** 2 / 8  # the edges of the file from the cylinder, where it is steepest
+    assert nodes < 1.01 * fine and d_nodes < 1e-8
+    assert centers < 1.5e-3 and d_centers == pytest.approx(centers, abs=1.01 * fine)
+    assert off["first"][0] > 5e-3 and off["first"][2] < 1e-8  # up to 0.01: on the facets, not on the cylinder
+
+
+def test_surface_errors(tmp_path):
+    pytest.importorskip("pytucanos")
+    first = _bump(3)
+    with pytest.raises(AdaptationError, match="not found"):
+        make_remesher(first, AdaptationConfig((100,), surface=tmp_path / "none.meshb"))
+    write_mesh(tmp_path / "quads.lb8.ugrid", box_mesh("hex", 2))
+    with pytest.raises(AdaptationError, match="triangles"):
+        make_remesher(first, AdaptationConfig((100,), surface=tmp_path / "quads.lb8.ugrid"))
+    m = _bump(4)
+    markers = [replace(k, name="other") if k.name == "zmin" else k for k in m.markers]
+    write_mesh(tmp_path / "names.meshb", UnstructuredMesh(m.coords, m.cells, m.faces, m.face_markers, markers))
+    with pytest.raises(AdaptationError, match="markers zmin of the first mesh; its markers are other, xmax"):
+        make_remesher(first, AdaptationConfig((100,), surface=tmp_path / "names.meshb"))
+    remesh = make_remesher(first, AdaptationConfig((500,), surface_tol=1e-6), ["zmin"])
+    with pytest.raises(AdaptationError, match="alone needs about .* cells, more than the 500"):
+        remesh(first, _layer(first.coords), mach_number(_layer(first.coords)), 500)
+
+
+def test_sharp_edges():
+    """Between markers they are not reported; with one marker for the whole cube all twelve are."""
+    m = box_mesh("tet", 3)
+    assert sharp_edges(m) == {}
+    one = {ft: np.zeros_like(k) for ft, k in m.face_markers.items()}
+    cube = UnstructuredMesh(m.coords, m.cells, m.faces, one, m.markers[:1])
+    assert sharp_edges(cube) == {m.markers[0].name: pytest.approx(12.0)}
+    flipped = {FaceType.TRI: np.where(np.arange(len(one[FaceType.TRI]))[:, None] % 3 == 0, m.faces[FaceType.TRI][:, ::-1],
+                                      m.faces[FaceType.TRI])}
+    assert sharp_edges(UnstructuredMesh(m.coords, m.cells, flipped, one, m.markers[:1])) == sharp_edges(cube)
+    if __import__("importlib").util.find_spec("pytucanos"):
+        assert "divide it there" in make_remesher(cube, AdaptationConfig((100,))).warnings[0]
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("remesher", ["tucanos", pytest.param("refine", marks=needs_refine)])
 def test_wedge_with_remesher(wedge, remesher):
@@ -352,6 +429,12 @@ def test_wedge_with_remesher(wedge, remesher):
     errors = [abs(c.CD / exact - 1.0) for c in r.cycles]
     # measured 1.3 % (Tucanos) and 1.2 % (refine); 0.2 % after three adaptations to 42,400 cells
     assert errors[1] < 0.02 and errors[1] < 0.5 * errors[0], errors
+    if remesher == "tucanos":
+        assert all(c.wall_nodes < 1e-9 for c in r.cycles)
+        assert r.cycles[0].wall_faces < 1e-9 < r.cycles[1].wall_faces < 3e-3  # cuts the corner, which is inside a marker
+        assert "wall_faces" in r.files["table"].read_text().splitlines()[0]
+    else:
+        assert r.cycles[1].wall_faces is None
 
 
 @pytest.mark.slow

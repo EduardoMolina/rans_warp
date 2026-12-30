@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 __all__ = ["REMESHERS", "AdaptationConfig"]
 
@@ -28,6 +29,13 @@ class AdaptationConfig:
         Smallest and largest edge (``None``: 1e-6 and 0.25 times the largest extent of the first mesh). Tucanos only.
     gradation : float
         Largest ratio of the wanted sizes of neighbouring edges.
+    surface : pathlib.Path or None
+        Mesh whose boundary faces are the geometry: new boundary nodes are put on them. It needs every marker of the first mesh,
+        and sharp edges only between markers. ``None``: the boundary of the first mesh. Tucanos only.
+    surface_tol : float or None
+        Distance wanted between the boundary faces and the geometry, in mesh units: limits the edges on curved boundaries, within
+        ``h_min`` and ``h_max``. These cells count in ``cells``. The Mach number does not show the curvature of a wall, because it
+        is zero on the whole wall. ``None``: no such limit. Tucanos only.
     restart_cfl : float
         First CFL number of a run that starts from an interpolated solution.
     retries : int
@@ -56,6 +64,8 @@ class AdaptationConfig:
     h_min: float | None = None
     h_max: float | None = None
     gradation: float = 2.0
+    surface: Path | None = None
+    surface_tol: float | None = None
     restart_cfl: float = 10.0
     retries: int = 1
     require_convergence: bool = True
@@ -73,7 +83,11 @@ class AdaptationConfig:
             raise ValueError(f"remesher must be one of {REMESHERS}, got {self.remesher!r}")
         if self.norm < 1:
             raise ValueError("norm must be at least 1")
-        for name in ("h_min", "h_max", "force_tol"):
+        if self.surface is not None:
+            object.__setattr__(self, "surface", Path(self.surface))
+        if self.remesher != "tucanos" and (self.surface is not None or self.surface_tol is not None):
+            raise ValueError("surface and surface_tol need remesher = \"tucanos\"")
+        for name in ("h_min", "h_max", "force_tol", "surface_tol"):
             if getattr(self, name) is not None and not getattr(self, name) > 0.0:
                 raise ValueError(f"{name} must be positive")
         if self.h_min is not None and self.h_max is not None and self.h_min > self.h_max:

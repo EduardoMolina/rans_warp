@@ -562,6 +562,8 @@ starts on the mesh of the case and repeats: converge the flow, remesh for the Ma
    h_min = 1e-6                         # smallest and largest edge, in the unit of the mesh (Tucanos only)
    h_max = 10.0
    gradation = 2.0                      # largest ratio of the sizes of neighbouring edges
+   surface = "wing_surface.meshb"       # optional: fine surface mesh, the geometry of curved walls (Tucanos only)
+   surface_tol = 3e-4                   # optional: distance wanted between wall faces and geometry (Tucanos only)
    restart_cfl = 10.0                   # first CFL number on every mesh but the first
    retries = 1                          # attempts with a tenth of the CFL number if a run does not converge
    require_convergence = true           # stop at a mesh whose flow does not converge
@@ -572,8 +574,22 @@ starts on the mesh of the case and repeats: converge the flow, remesh for the Ma
 Only ``cells`` is required. ``cells`` may repeat a size: the mesh of a given size improves over two or three adaptations, because the first one is based on
 a solution that had not resolved the features. Expect up to 20 % more or fewer cells than asked for.
 
-**First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells, but its surface is the geometry of the whole loop: the
-remesher puts new nodes on the triangles of this surface, so that curved walls keep its facets. Curved walls from a separate, fine surface mesh are milestone M19.
+**First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells. Without ``surface`` its boundary is the geometry of the whole loop: the
+remesher puts new nodes on these triangles, so that curved walls keep its facets.
+
+**Curved walls** need ``surface`` and ``surface_tol``, in the unit of the mesh:
+
+* ``surface`` is a mesh file (``.meshb``, ``.ugrid``, ...) whose boundary triangles cover the whole boundary, far field included, much finer than the finest adapted
+  mesh. Its markers have the names of those of the first mesh; for ``.meshb`` and ``.ugrid`` the names are in the ``.mapbc`` file next to it.
+* Sharp edges must lie between two markers. A warning names markers that have edges of more than 40 degrees inside them. Smaller angles give no
+  warning, because the facets of a coarse mesh have them too, but the remesher does not keep these edges either: it cuts the 10-degree corner of the wedge of
+  :ref:`sec-results-adaptation-loop`, which is inside a marker, by 0.001 lengths. The column ``to wall`` shows it.
+* Without ``surface_tol`` the wall faces grow until they cut through the body: on the ONERA M6 wing, 1.5 % of the root chord after three adaptations.
+  If the tolerance needs more cells than ``cells`` allows, the loop ends with a message that says how many.
+* The column ``to wall`` of the table is the largest distance measured, at the centers of the wall faces. Single faces can be two to three times above the tolerance
+  where the radius of curvature changes quickly, less so after another adaptation.
+
+``cases/onera_m6/adapted.toml`` is an example. Its two meshes come from the CAD file with ``scripts/onera_m6_meshes.py``, which needs gmsh.
 
 **Remeshers.** Neither is on PyPI. *Tucanos* (https://github.com/tucanos/tucanos, LGPL-2.1) needs Rust: ``pip install ./pytucanos`` in a clone. *refine*
 (https://github.com/nasa/refine, Apache-2.0) is the program ``ref``; ``refine_command`` gives its path if it is not on the ``PATH``.
@@ -582,7 +598,8 @@ Both run on the host.
 **Output**, in the output directory of the case:
 
 * ``cycle_00``, ``cycle_01``, ...: per mesh, the mesh ``<name>.lb8.ugrid`` and the files of ``rans-warp run``;
-* ``<name>_adaptation.csv``: one line per mesh with nodes, cells, steps, residual, CL, CD, CM and times;
+* ``<name>_adaptation.csv``: one line per mesh with nodes, cells, steps, residual, CL, CD, CM, times and the distances
+  of the wall nodes and faces from the geometry;
 * ``<name>_adaptation.json``: the state of the loop for ``--resume``.
 
 **Going on with one of the meshes**, for example with a restart or the adjoint: name it in ``[mesh] file`` of a copy of the case, with

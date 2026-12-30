@@ -1,0 +1,82 @@
+# ONERA M6 wing with mesh adaptation, RANS (M19): Case 2308 of the NASA Turbulence Modeling Resource,
+# https://turbmodels.larc.nasa.gov/onerawingnumerics_val.html
+# M 0.84, alpha 3.06 deg, Re 14.6e6 on the root chord, T 540 R, sharp trailing edge, lengths in root chords.
+# Meshes: python scripts/onera_m6_meshes.py  (needs gmsh)
+# Run:    rans-warp [--device cuda:0] adapt cases/onera_m6/adapted.toml
+
+[mesh]
+file = "om6_first.lb8.ugrid"           # no boundary-layer cells
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.84
+alpha = 3.06
+reynolds = 14.6e6
+reference_temperature = 300.0
+sutherland_temperature = 110.33
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+
+[boundaries]
+wing_upper = "no_slip_adiabatic"
+wing_lower = "no_slip_adiabatic"
+te_upper = "no_slip_adiabatic"
+te_lower = "no_slip_adiabatic"
+tip_upper = "no_slip_adiabatic"
+tip_lower = "no_slip_adiabatic"
+tip_nose_upper = "no_slip_adiabatic"
+tip_nose_lower = "no_slip_adiabatic"
+tip_te_upper = "no_slip_adiabatic"
+tip_te_lower = "no_slip_adiabatic"
+farfield = "farfield"
+symmetry = "slip_wall"
+
+[reference]
+area = 1.15315084119231
+length = 0.801672958512342
+moment_center = [0.0, 0.0, 0.0]
+
+[discretization]
+variables = "primitive"
+viscous_strong_residual = false
+shock_capturing = true
+sc_method = "pressure"
+sc_pressure_kappa = 0.5
+sc_pressure_ramp = [0.05, 0.2]
+
+[solver]
+preconditioner = "iluk"
+ilu_fill = 1
+rel_tol = 1e-8
+abs_tol = 1e-16
+max_iterations = 200
+linear_tol = 1e-2
+linear_restart = 200
+linear_maxiter = 400
+jfnk_below = inf
+line_search_residual = "unsteady"
+cfl_growth_min = 1.3
+cfl_floor_above = 1e-9
+cfl_omega_keep = 0.1
+turbulence_scale = 1000.0
+
+[adaptation]
+cells = [100000, 100000, 200000, 200000, 400000, 400000]
+surface = "om6_surface.meshb"          # the geometry: triangles within 9e-5 of the CAD surface
+surface_tol = 3e-4
+h_min = 1e-6
+h_max = 20.0
+force_tol = 2e-5
+force_residual = 1e-4
+
+[output]
+directory = "output/adapted"
+name = "om6"
+
+[runtime]
+device = "cpu"

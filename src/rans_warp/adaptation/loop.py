@@ -22,12 +22,15 @@ import os
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
-from rans_warp.adaptation.remesher import AdaptationError, mach_number, make_remesher
+from rans_warp.adaptation.remesher import AdaptationError, TucanosRemesher, mach_number, make_remesher
 from rans_warp.config.adaptation import AdaptationConfig
 from rans_warp.config.case import CaseConfig
+from rans_warp.discretization.euler import BCKind, EulerDiscretization
+from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.io.mesh_io import read_mesh, write_mesh
 from rans_warp.io.restart import read_restart
 from rans_warp.mesh.mesh import UnstructuredMesh
@@ -69,6 +72,8 @@ class Cycle:
         Wall time of the runs.
     remesh_seconds : float
         Wall time of the remeshing that made the mesh (0 for the first).
+    wall_nodes, wall_faces : float or None
+        Largest distance of the nodes and of the face centers of the walls from the geometry (``None`` with refine).
     """
 
     index: int
@@ -85,6 +90,8 @@ class Cycle:
     CM: float | None
     seconds: float
     remesh_seconds: float
+    wall_nodes: float | None = None
+    wall_faces: float | None = None
 
 
 @dataclass
@@ -141,6 +148,18 @@ def _write_json(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def _wall_markers(case: CaseConfig, mesh: UnstructuredMesh) -> list[str]:
+    """Slip and no-slip walls of a case; symmetry planes are slip walls."""
+    viscous = case.flow.equations != "euler"
+    kind = NavierStokesDiscretization if viscous else EulerDiscretization
+    probe = SimpleNamespace(mesh=mesh, cgns_bc_kinds=kind.cgns_bc_kinds, viscous=viscous)
+    walls = (BCKind.SLIP_WALL, BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
+    try:
+        return [name for name, k in kind._resolve_bcs(probe, case.boundaries).items() if k in walls]
+    except ValueError as exc:
+        raise AdaptationError(f"{case.mesh.file}: {exc}") from exc
+
+
 class _Loop:
     """Files and state of one adaptation run."""
 
@@ -152,7 +171,9 @@ class _Loop:
         self.cycles: list[Cycle] = []
         self.ready: dict | None = None  # {"index", "remesh_seconds"}: mesh written, run not finished
         self.first = self._ordered(read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device))[0]
-        self.remesh = make_remesher(self.first, self.settings)
+        self.remesh = make_remesher(self.first, self.settings, _wall_markers(case, self.first))
+        for text in getattr(self.remesh, "warnings", ()):
+            print(f"warning: {text}", flush=True)
 
     def _ordered(self, mesh: UnstructuredMesh, values: np.ndarray | None = None):
         if self.case.mesh.reorder != "rcm":
@@ -241,15 +262,17 @@ class _Loop:
         return Cycle(index, mesh.n_nodes, mesh.n_cells, self.settings.cells[index - 1] if index else None,
                      bool(sol.converged or sol.stopped), bool(sol.stopped), len(sol.history), attempt + 1,
                      float(sol.residual / sol.initial_residual), *(forces.get(k) for k in _FORCES),
-                     time.perf_counter() - t0, self.ready["remesh_seconds"])
+                     time.perf_counter() - t0, self.ready["remesh_seconds"],
+                     *(self.remesh.distance(mesh) if isinstance(self.remesh, TucanosRemesher) else ()))
 
     def print_table(self) -> None:
         print(f"\n{'cycle':>5} {'nodes':>9} {'cells':>10} {'steps':>5} {'residual':>9} {'CL':>10} {'CD':>10} {'CM':>10} "
-              f"{'run s':>8} {'mesh s':>7}")
+              f"{'to wall':>8} {'run s':>8} {'mesh s':>7}")
         for c in self.cycles:
             f = " ".join(f"{'-' if v is None else format(v, '.6f'):>10}" for v in (c.CL, c.CD, c.CM))
             note = "  forces settled" if c.settled else "" if c.converged else "  NOT converged"
-            print(f"{c.index:5d} {c.nodes:9d} {c.cells:10d} {c.steps:5d} {c.residual:9.1e} {f} {c.seconds:8.1f} "
+            off = "-" if c.wall_faces is None else f"{c.wall_faces:.1e}"
+            print(f"{c.index:5d} {c.nodes:9d} {c.cells:10d} {c.steps:5d} {c.residual:9.1e} {f} {off:>8} {c.seconds:8.1f} "
                   f"{c.remesh_seconds:7.1f}{note}", flush=True)
 
 

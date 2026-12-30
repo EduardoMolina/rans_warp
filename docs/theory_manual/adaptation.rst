@@ -30,6 +30,27 @@ The sizes are then limited (``h_min``, ``h_max``, Tucanos only) and their growth
 This metric controls the interpolation error of one field, not the error of a force. The metric for a force coefficient, weighted with the adjoint, is
 milestone M21.
 
+.. _sec-adaptation-walls:
+
+Curved walls
+------------
+
+The remesher takes its geometry from triangles, by default those of the first mesh. New nodes are put on them, and a curved wall keeps the facets of
+the first mesh. ``surface`` names a separate, finer triangulation instead. Its triangles are the geometry, so that its distance from the real
+surface, :math:`h^2/(8R)` for edges :math:`h` on a radius :math:`R`, bounds what the loop can reach. Edges between markers are kept. An edge inside a marker is not: nodes slide over
+it and round it off, so that a trailing edge has to lie between two markers. A warning names markers with such edges.
+
+Nodes on the geometry are not enough. The Mach number is zero on the whole wall, so its Hessian says nothing about the curvature of the wall, and the remesher makes edges
+along it as long as the flow allows. The faces then cut through the body. ``surface_tol`` (:math:`\varepsilon`) limits the edges along the two principal directions of the curvature to
+
+.. math::
+
+   h_i = \sqrt{3 R_i\,\varepsilon} .
+
+The center of an equilateral triangle on a sphere is :math:`h^2/(6R)` from it, on a cylinder half of that, and the remesher accepts edges up to :math:`\sqrt2` times longer than asked for.
+The size normal to the wall is the smaller of the two. This metric holds as an upper bound of the sizes at the walls, grows into the volume with ``gradation``, and its
+cells count in ``cells``. A number of edges per radius would not do: the distance would then grow with :math:`R`, and gently curved panels would be the worst.
+
 .. _sec-adaptation-interpolation:
 
 Interpolation and the next run

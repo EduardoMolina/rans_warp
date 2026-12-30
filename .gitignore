@@ -17,6 +17,7 @@ cases/**/*.su2
 cases/**/*.cgns
 cases/**/*.ugrid
 cases/**/*.mapbc
+cases/**/*.meshb
 cases/**/output/
 cases/**/*.zip
 

@@ -718,7 +718,9 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
     if "adaptation" in data:
         if "cells" not in data["adaptation"]:
             raise CaseError("[adaptation] needs 'cells', the number of cells wanted after each remeshing")
-        adaptation = _build(AdaptationConfig, data["adaptation"], "adaptation")
+        surface = data["adaptation"].get("surface")
+        adaptation = _build(AdaptationConfig, data["adaptation"], "adaptation",
+                            surface=None if surface is None else (base / str(surface)).resolve())
     return CaseConfig(mesh_cfg, flow, boundaries, walls, disc, solver, out_cfg, runtime.get("device"), turbulence,
                       reference, restart, parallel, adjoint, design, _build(LFDConfig, data.get("lfd", {}), "lfd"),
                       aeroelastic, flutter, adaptation, float(layer))
