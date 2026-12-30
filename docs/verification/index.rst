@@ -859,6 +859,94 @@ RANS cases. Findings so far:
 The OAT15A Level-1 grid has 64 faces around the airfoil; workshop results
 need the finer levels in any case.
 
+CRM wing-body (DPW-8 test case 2a)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``cases/DPW8-CRM`` (:math:`M_\infty = 0.85`, :math:`Re = 5\times10^6`, :math:`\alpha = 2.5^\circ`, HeldenMesh
+Level 1, 3.7 million nodes) has converged forces; the residual is at 1.3e-5 of its first value. The first two user runs on GPUs stopped at the smallest CFL number:
+
+* From the uniform free stream after 28 steps, because the density of a node on the blunt wing trailing edge fell. The
+  edge is two cells high and the node is in its middle.
+* With ``initial_layer = 5.0`` after 119 steps, limited by the temperature next to the wing-fuselage junction.
+
+Pieces of the grid with the far-field condition on the cut were run on a CPU with the settings of the case:
+
+=================================  =============  ==================  ===================  ================  ===============
+Piece (nodes)                      Start          ``wall_energy``     Residual             Wall temperature  Lowest density
+=================================  =============  ==================  ===================  ================  ===============
+Trailing edge, kink (3825)         uniform        full                stops at step 28     0.11 to 1.20      0.004
+Trailing edge, kink (3825)         uniform        diffusive           stops at step 40     0.61 to 2.21      0.0004
+Trailing edge, kink (3825)         layer 5.0      full                stalls at 4e-4       0.007 to 1.37     0.56
+Trailing edge, kink (3825)         layer 5.0      diffusive           3e-10 in 46 steps    0.93 to 1.19      0.57
+Trailing edge, tip (6640)          layer 5.0      diffusive           4e-10 in 41 steps    0.98 to 1.20      0.50
+Fuselage tail end (9949)           layer 5.0      diffusive           8e-10 in 49 steps    1.03 to 1.16      0.60
+Wing-fuselage junction (3484)      uniform        full                converged            1.10 to 1.15      0.84
+Wing-fuselage junction (3484)      uniform        diffusive           4e-10 in 46 steps    1.11 to 1.19      0.84
+Wing-fuselage junction (17939)     uniform        diffusive           converged            1.11 to 1.18      0.83
+=================================  =============  ==================  ===================  ================  ===============
+
+The first row stops at the same step and the same node, (1511, 423.3, 178.3), as the run of the whole grid.
+
+The full energy equation of the wall node at the trailing edge loses heat to the flow through the first cell layer
+(:ref:`sec-cold-wall-nodes`). Shock capturing, the entropy fix and the viscous strong residual make no difference to it.
+
+What the diffusive form changes where both converge:
+
+* Junction piece: pressure force by 0.005 %, friction by 0.2 %. The wall is 0.6 % warmer on average and up to 5 % at one
+  node in the corner.
+* Turbulent flat plate at Mach 0.85 (first cell :math:`y^+ = 1.05`, 6 + 16 by 24 cells): the same drag, 0.0026935, and
+  wall temperature, 1.1306 to 1.1312.
+* Manufactured solution with an adiabatic wall (hexahedra and prisms, 4, 8 and 16 cells): order 2.4 for the field and
+  the wall temperature with both forms. On the finest mesh the errors of the diffusive form are 1.6 to 1.8 times larger.
+
+The failure at the junction did not occur on the pieces. A third run, with both settings, passed steps 28 and 119. The time
+limit of the machine ended it at step 448, at 0.6 % of the first residual (656, computed on a CPU) after a rise to 3,700. The
+forces were still creeping. The references with the same turbulence model (SA-neg, all from the
+`DPW8-Scatter repository <https://github.com/Drag-Prediction-Workshop/DPW8-Scatter/tree/main/TestCase2a>`__) are:
+
+=============================================  ==============  ===========  ============  ===========
+Solution                                       Nodes           :math:`C_L`  :math:`C_D`   :math:`C_M`
+=============================================  ==============  ===========  ============  ===========
+rans_warp, HeldenMesh Level 1, step 624        3.68 million    0.5156       0.02667       -0.1023
+FELight, HeldenMesh Level 1 (003.07)           3.68 million    0.5089       0.02674       -0.0982
+FELight, HeldenMesh Level 2 (003.07)           8.33 million    0.5119       0.02638       -0.0996
+FELight, HeldenMesh Level 6 (003.07)           520 million     0.5170       0.02621       -0.1027
+FELight, Cadence Level 5 (003.08)              279 million     0.5162       0.02619       -0.1021
+OVERFLOW, Ames Level 5 (003.09)                414 million     0.5159       0.02636       -0.1021
+=============================================  ==============  ===========  ============  ===========
+
+On the same grid the lift is 1.3 % above that of FELight, the drag 0.7 counts below and the moment 0.004 more nose-down. All
+three are closer to FELight's finest grid, except the drag, which is 4.5 counts above it. At the lift of that grid (drag
+corrected by 6.3 counts per 0.01 of :math:`C_L`, from the FELight polar of entry 003.01 between 2.50 and 2.75 degrees) the drag
+of Level 1 is 5 counts above it here, 10 with FELight on Level 1 and 5 with FELight on Level 2. Whether both codes tend to the
+same values needs a second level.
+
+From step 335 to 448 the CFL number stayed at 657 with the assembled Jacobian: the line search took 0.25 to 0.75 of each step,
+in the same pattern while the residual fell from 47 to 4. A nonlinearity would fade with the residual, an error of the
+Jacobian does not. The RAE 2822 airfoil (27,874 nodes, :math:`M_\infty` = 0.729, :math:`\alpha` = 2.31°, solver settings of
+the CRM case without ``initial_layer``, CPU) shows the same pattern, and exact products (JFNK) from the same state remove it:
+
+========================  ====================  ===================  ===================  ====================
+From step 66              Residual at step 66   Residual at step 81  Later                CFL number
+========================  ====================  ===================  ===================  ====================
+Assembled Jacobian        8.0e-4                6.4e-4               3.9e-4 (step 104)    195 to 438
+Exact products (JFNK)     8.0e-4                1.9e-7               --                   195 to 10,000
+========================  ====================  ===================  ===================  ====================
+
+With JFNK every step but the first was taken in full. ``jfnk_below`` of the CRM case is therefore 1e-1 instead of 1e-3.
+
+On the full grid this holds only up to CFL 657. There the JFNK steps 447 and 453 were taken in full, each with 18 %
+less residual. At CFL 985 to 2217 every JFNK solve failed, with true linear residuals of 1 to 26 after 100 vectors, and the
+assembled ones ended at 0.03 to 0.7; the CFL number fell back to 657 every six steps. The cause is not known. The airfoil does
+not show it, neither with a finite-difference step 11 times larger (the ratio of the norms of the two grids; up to CFL 2217)
+nor with an uncapped preconditioner (``cfl_cap``, up to CFL 4989). ``cfl_max`` of the case is therefore 657. With a ``cfl_cap`` below that as well (300 was suggested; the log shows that a cap was
+active) steps 590 to 624 were full JFNK steps with 58 vectors to the tolerance of 1e-3, where 100 had left 0.008 to 0.03, so the
+ILU(0) preconditioner was at least part of the problem. The residual falls by 2.8 % per step at the end. On the airfoil, JFNK
+held at this CFL number takes 10 to 16 % off the residual in every step (steps 81 to 94) and does not stall.
+
+A piece at the wing-root trailing edge (17,887 nodes, initial state kept on the cut) does not converge: its residual
+stalls at 1.3e-4 of the first value. The largest residuals are in the wake next to the cut, so this may come from the cut.
+
 Turbulent ONERA M6: deep convergence with the Ahrabi-Mavriplis strategy
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

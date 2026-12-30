@@ -526,6 +526,41 @@ def _strong_bc_jacobian_kernel(nodes: wp.array(dtype=wp.int32), rows: wp.array(d
 # ----------------------------------------------------------------------------
 # Host-side face tables
 # ----------------------------------------------------------------------------
+@wp.kernel
+def _clear_energy_residual_kernel(nodes: wp.array(dtype=wp.int32), R: wp.array(dtype=vec6d)):
+    """Remove what the energy equation of the given nodes holds so far (``wall_energy = "diffusive"``)."""
+    i = nodes[wp.tid()]
+    R0 = R[i]
+    R[i] = vec6d(R0[0], R0[1], R0[2], R0[3], wp.float64(0.0), R0[5])
+
+
+@wp.kernel
+def _energy_source_kernel(coords: wp.array(dtype=wp.vec3d), conn: wp.array2d(dtype=wp.int32),
+                          weights: wp.array(dtype=wp.float64), N: wp.array2d(dtype=wp.float64),
+                          dN: wp.array3d(dtype=wp.float64), S: wp.array2d(dtype=vec6d), diffusive: wp.array(dtype=wp.int32),
+                          R: wp.array(dtype=vec6d)):
+    """Put the body source back into the cleared rows; without it a nonzero source acts like a wall heat flux."""
+    e, a = wp.tid()
+    i = conn[e, a]
+    if diffusive[i] == 0:
+        return
+    s = wp.float64(0.0)
+    for q in range(weights.shape[0]):
+        s += weights[q] * wp.determinant(cell_jacobian(coords, conn, e, dN, q)) * N[q, a] * S[e, q][4]
+    wp.atomic_add(R, i, vec6d(wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), -s, wp.float64(0.0)))
+
+
+@wp.kernel
+def _clear_energy_jacobian_kernel(nodes: wp.array(dtype=wp.int32), offsets: wp.array(dtype=wp.int32),
+                                  values: wp.array(dtype=mat66d)):
+    i = nodes[wp.tid()]
+    for blk in range(offsets[i], offsets[i + 1]):
+        B = values[blk]
+        for c in range(6):
+            B[4, c] = wp.float64(0.0)
+        values[blk] = B
+
+
 def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Owner-cell nodes, shape functions and reference gradients at the face quadrature points.
 
@@ -795,6 +830,13 @@ class NavierStokesDiscretization(EulerDiscretization):
         self.wall_temperature = T_w
         self._strong_rows, self._strong_coef, self._strong_dirichlet = rows, coef, dirichlet.astype(bool)
         s, dev = strong_nodes, self.device
+        if self.settings.wall_energy == "diffusive":
+            adiabatic = self.wall_nodes[~iso[self.wall_nodes]].astype(np.int32)
+            if len(adiabatic):
+                self._diffusive_nodes = wp.array(adiabatic, dtype=wp.int32, device=dev)
+                mask = np.zeros(n, dtype=np.int32)
+                mask[adiabatic] = 1
+                self._diffusive_mask = wp.array(mask, dtype=wp.int32, device=dev)
         self._strong_dev = (
             wp.array(s, dtype=wp.int32, device=dev),
             wp.array(rows[s], dtype=vec6d, device=dev),
@@ -886,6 +928,15 @@ class NavierStokesDiscretization(EulerDiscretization):
             ``vec6d`` residual per node.
         """
         R = super().residual(U, coeffs, out)
+        if self._diffusive_nodes is not None:  # before the viscous terms, which these rows keep
+            wp.launch(_clear_energy_residual_kernel, dim=len(self._diffusive_nodes), inputs=[self._diffusive_nodes],
+                      outputs=[R], device=self.device)
+            if self._has_source:
+                for ct, conn in self.dmesh.cells.items():
+                    ref = device_reference(ct, self.settings.degree, self.device)
+                    wp.launch(_energy_source_kernel, dim=conn.shape,
+                              inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, self._source_q[ct],
+                                      self._diffusive_mask], outputs=[R], device=self.device)
         deg, law = self.settings.degree, self._law_args()
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, deg, self.device)
@@ -924,6 +975,9 @@ class NavierStokesDiscretization(EulerDiscretization):
             ``mat66d`` block matrix.
         """
         A = super().jacobian(U, coeffs, out)
+        if self._diffusive_nodes is not None:
+            wp.launch(_clear_energy_jacobian_kernel, dim=len(self._diffusive_nodes),
+                      inputs=[self._diffusive_nodes, self.pattern.offsets], outputs=[A.values], device=self.device)
         deg, law = self.settings.degree, self._law_args()
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, deg, self.device)

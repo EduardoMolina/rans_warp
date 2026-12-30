@@ -207,3 +207,24 @@ def test_velocity_hessian_exact_for_quadratics(kind, variables, cpu_device):
     H = disc.velocity_hessian(wp.array(X0, dtype=vec6d, device=cpu_device)).numpy()
     expected = np.stack([Hs[:, 0, 0], Hs[:, 1, 1], Hs[:, 2, 2], Hs[:, 0, 1], Hs[:, 0, 2], Hs[:, 1, 2]], axis=1)
     np.testing.assert_allclose(H, np.broadcast_to(expected, H.shape), atol=1e-9 * np.abs(Hs).max())
+
+
+def test_diffusive_wall_energy(cpu_device):
+    """Only the energy rows of adiabatic wall nodes change; they hold what the full rows have without convection."""
+    with pytest.raises(ValueError, match="wall_energy"):
+        EulerSettings(wall_energy="none")
+    st = dict(variables="primitive", sc_method="pressure")
+    m, full = _all_bcs_disc(cpu_device, EulerSettings(**st))
+    _, red = _all_bcs_disc(cpu_device, EulerSettings(**st, wall_energy="diffusive"))
+    adiabatic = np.zeros(m.n_nodes, dtype=bool)
+    adiabatic[full.wall_nodes[~full.wall_isothermal[full.wall_nodes]]] = True
+    assert 0 < adiabatic.sum() < len(full.wall_nodes)
+    U = _state(m.coords)
+    R0, R1 = (d.residual(d.solver_state(U)).numpy() for d in (full, red))
+    row = np.zeros_like(R0, dtype=bool)
+    row[adiabatic, 4] = True
+    np.testing.assert_array_equal(R1[~row], R0[~row])
+    assert np.abs(R1[row] - R0[row]).max() > 0.1 * np.abs(R0[row]).max()
+    # the convective part, from the residual without viscous fluxes, is what the reduced rows lack
+    part = super(NavierStokesDiscretization, full).residual(full.solver_state(U)).numpy()
+    np.testing.assert_allclose(R1[row], (R0 - part)[row], rtol=0, atol=1e-13 * np.abs(R0).max())

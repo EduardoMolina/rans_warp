@@ -286,6 +286,9 @@ def _check_model(disc) -> None:
     if getattr(disc, "turbulent", False) and disc.turbulence.rc:
         raise ValueError("unsteady flow needs a turbulence model without RC: the time derivative of the strain rate in "
                          "the rotation term is not implemented")
+    if disc.viscous and disc.settings.wall_energy != "full":
+        raise ValueError("unsteady flow needs wall_energy = 'full': the reduced energy equation of adiabatic walls has "
+                         "no time derivative")
 
 
 def _strong_points(disc: EulerDiscretization, U: wp.array) -> tuple[dict, dict]:

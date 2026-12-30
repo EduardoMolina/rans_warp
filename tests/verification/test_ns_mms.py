@@ -3,8 +3,12 @@
 import numpy as np
 import pytest
 
-from rans_warp.physics.gas import GAMMA
+from rans_warp.discretization.euler import EulerSettings
+from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
+from rans_warp.mesh.generators import box_mesh
+from rans_warp.physics.gas import GAMMA, FreeStream
 from rans_warp.physics.viscous import ViscousGas, viscous_flux_numpy
+from rans_warp.solver.ptc import PTCSettings, solve_ptc
 from rans_warp.verification.blasius import BLASIUS_FPP0, blasius_cf, blasius_profile
 from rans_warp.verification.euler_mms import euler_flux_numpy
 from rans_warp.verification.ns_mms import (
@@ -103,3 +107,63 @@ def test_couette_second_order_primitive(kind, axis, cpu_device):
     r = couette_convergence_study(kind, (4, 8, 16), normal_axis=axis, device=cpu_device, variables="primitive")
     assert np.all(r.orders > 1.55), (r.errors, r.orders)
     assert r.errors[-1] < 3e-5
+
+
+class _AdiabaticWallSolution(NavierStokesManufacturedSolution):
+    """Manufactured solution with u = 0 and dT/dy = 0 on the plane y = 0, and p, T varying along it."""
+
+    def _temperature(self, x):
+        a, (X, Y, Z) = self.amplitude, x.T
+        c, s = np.cos(1.1 * X + 0.3), np.sin(1.1 * X + 0.3)
+        T = 1.0 + a * c * (1.0 + Y**2) + a * np.cos(2.0 * Z)
+        return T, np.stack([-1.1 * a * s * (1.0 + Y**2), 2.0 * a * Y * c, -2.0 * a * np.sin(2.0 * Z)], 1)
+
+    def primitive(self, x):
+        a, (X, Y, Z) = self.amplitude, x.T
+        nut, p = super().primitive(x)[3], super().primitive(x)[2]
+        vel = np.stack([self.mach * (2.0 * Y - Y**2), a * Y**2 * np.sin(0.8 * X), a * Y * np.cos(0.9 * X + Z)], 1)
+        return self.gamma * p / self._temperature(x)[0], vel, p, nut
+
+    def primitive_gradient(self, x):
+        a, (X, Y, Z) = self.amplitude, x.T
+        _, _, gp, gn = super().primitive_gradient(x)
+        p, (T, gT), zero = super().primitive(x)[2], self._temperature(x), 0.0 * X
+        grho = self.gamma * (gp / T[:, None] - (p / T**2)[:, None] * gT)
+        gu = np.stack([zero, self.mach * (2.0 - 2.0 * Y), zero], 1)
+        gv = np.stack([0.8 * a * Y**2 * np.cos(0.8 * X), 2.0 * a * Y * np.sin(0.8 * X), zero], 1)
+        c, s = np.cos(0.9 * X + Z), np.sin(0.9 * X + Z)
+        gw = np.stack([-0.9 * a * Y * s, a * c, -a * Y * s], 1)
+        return grho, np.stack([gu, gv, gw], axis=2), gp, gn
+
+
+@pytest.mark.parametrize("wall_energy", ["full", "diffusive"])
+@pytest.mark.parametrize("kind", ["hex", "prism"])
+def test_adiabatic_wall_second_order(kind, wall_energy, cpu_device):
+    """Both energy equations of adiabatic wall nodes keep second order, for the field and the wall temperature."""
+    ms = _AdiabaticWallSolution(gas=ViscousGas(reynolds=100.0))
+    x0, h = np.random.default_rng(0).random((5, 3)), 1e-30
+    for j in range(3):  # the gradient belongs to the state
+        xc = x0.astype(complex)
+        xc[:, j] += 1j * h
+        np.testing.assert_allclose(ms.state_gradient(x0)[:, j], ms.state(xc).imag / h, atol=1e-13)
+    errors = []
+    for n in (4, 8):
+        m = box_mesh(kind, n, perturb=0.1, seed=n)
+        wall = next(mk.name for mk in m.markers if np.allclose(m.coords[m.boundary_nodes([mk.name]), 1], 0.0))
+        bcs = {mk.name: "no_slip_adiabatic" if mk.name == wall else "dirichlet" for mk in m.markers}
+        disc = NavierStokesDiscretization(m, FreeStream(mach=ms.mach), ms.gas, bcs,
+                                          EulerSettings(shock_capturing=False, variables="primitive",
+                                                        wall_energy=wall_energy), device=cpu_device)
+        Ue = ms.state(m.coords)
+        disc.set_boundary_state(Ue)
+        disc.set_source(ms.source)
+        res = solve_ptc(disc, disc.freestream_state(), PTCSettings(linear_tol=1e-4))
+        assert res.converged
+        vol, w = disc.volumes.numpy(), m.boundary_nodes([wall])
+        d = disc.conservative(res.U) - Ue
+        T = res.U.numpy()[w, 4] - ms._temperature(m.coords[w])[0]
+        errors.append([np.sqrt(vol @ np.sum(d[:, :5] ** 2, 1) / vol.sum()), np.sqrt(np.mean(T**2))])
+    orders = np.log2(np.array(errors[:-1]) / np.array(errors[1:]))
+    print(f"{kind} {wall_energy}: errors (field, wall temperature) {errors}, orders {orders.tolist()}")
+    # 2.4 to 2.9; without the body source in the reduced rows 1.9 here and 1.3 on the next mesh
+    assert np.all(orders[-1] > 2.0), (errors, orders)
