@@ -7,7 +7,7 @@ from warp.optim.linear import LinearOperator
 
 from rans_warp.linalg import block_vectors as bv
 from rans_warp.linalg.bsr_tools import block_entries
-from rans_warp.linalg.krylov import LOCAL_SPACE, ComplexSpace, ComplexVector, fgmres
+from rans_warp.linalg.krylov import LOCAL_SPACE, ComplexSpace, ComplexVector, VectorSpace, fgmres, fgmres_core
 from rans_warp.types import mat66d, vec6d
 
 
@@ -58,6 +58,51 @@ def test_only_owned_entries_count(device):
     X = np.random.default_rng(0).normal(size=(3, 40, 6))
     V = _basis(X, device, owned=[25])
     np.testing.assert_allclose(LOCAL_SPACE.dots(V, V[2], 2), np.einsum("inr,nr->i", X[:2, :25], X[2, :25]), rtol=1e-12)
+
+
+def test_all_entries_of_an_array_with_two_axes_count(device):
+    X = np.random.default_rng(1).normal(size=(3, 40, 6))
+    V = bv.Basis([wp.zeros((40, 6), dtype=wp.float64, device=device)], 3, lambda parts: parts[0])
+    V.data[0].assign(X)
+    np.testing.assert_allclose(LOCAL_SPACE.dots(V, V[2], 2), np.einsum("inr,nr->i", X[:2], X[2]), rtol=1e-12)
+
+
+class _Weighted(VectorSpace):
+    """Inner product of its own: four times the Euclidean one."""
+
+    def inner(self, a, b):
+        return 4.0 * super().inner(a, b)
+
+
+def test_a_space_with_its_own_inner_product(device):
+    """The basis is orthonormal in that inner product, in real and complex arithmetic."""
+    assert LOCAL_SPACE.batched and ComplexSpace(LOCAL_SPACE).batched
+    space = _Weighted()
+    assert not space.batched and not ComplexSpace(space).batched
+    X = np.random.default_rng(5).normal(size=(2, 6, 50))
+    V = _basis(X[0], device)
+    _orthonormalize(space, V, 6)
+    Q = V.data[0].numpy()
+    np.testing.assert_allclose(4.0 * Q @ Q.T, np.eye(6), rtol=0, atol=1e-14)
+    zero = [wp.zeros(50, dtype=wp.float64, device=device) for _ in range(2)]
+    Z = ComplexSpace(space).basis(ComplexVector(*zero), 6)
+    Z.re.data[0].assign(X[0])
+    Z.im.data[0].assign(X[1])
+    _orthonormalize(ComplexSpace(space), Z, 6)
+    Q = Z.re.data[0].numpy() + 1j * Z.im.data[0].numpy()
+    np.testing.assert_allclose(4.0 * Q.conj() @ Q.T, np.eye(6), rtol=0, atol=1e-14)
+
+    # the identity needs one iteration in any inner product
+    def identity(x, y, z, alpha, beta):
+        out = alpha * x.numpy()
+        z.assign(out + beta * y.numpy() if beta else out)
+
+    b = wp.array(X[0, 0], dtype=wp.float64, device=device)
+    x = wp.zeros_like(b)
+    op = LinearOperator(shape=(50, 50), dtype=wp.float64, device=device, matvec=identity)
+    res = fgmres_core(op, b, x, None, 1e-12, 0.0, 5, 5, space)
+    assert res.converged and res.iterations == 1
+    np.testing.assert_allclose(x.numpy(), X[0, 0], rtol=1e-14)
 
 
 def test_rejects_other_dtypes(cpu_device):

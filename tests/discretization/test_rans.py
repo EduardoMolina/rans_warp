@@ -221,9 +221,9 @@ def test_residual_evaluates_the_strong_sa_source_itself(settings, model, device)
     X = disc.solver_state(_state(m.coords, 0.5))
     full, short = disc.coefficients(X), disc._coefficients_for_residual(X)
     assert full.sa_in_source and not short.sa_in_source
-    for ct in full.nu:
-        np.testing.assert_array_equal(full.nu[ct].numpy(), short.nu[ct].numpy())
-        np.testing.assert_array_equal(full.tau[ct].numpy(), short.tau[ct].numpy())
+    for ct in full.nu:  # a GPU adds the cells of the reconstructed viscous flux in any order
+        for x, y in ((full.nu[ct].numpy(), short.nu[ct].numpy()), (full.tau[ct].numpy(), short.tau[ct].numpy())):
+            np.testing.assert_allclose(y, x, rtol=0, atol=0 if device.is_cpu else 1e-11 * np.abs(x).max())
     a, b = disc.residual(X, full).numpy(), disc.residual(X).numpy()
     scale = np.abs(a).max(axis=0)
     np.testing.assert_allclose(b / scale, a / scale, rtol=0, atol=1e-13)

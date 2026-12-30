@@ -129,7 +129,7 @@ class Basis:
         self.data = [wp.zeros((m, *a.shape), dtype=a.dtype, device=a.device) for a in like]
         self.vectors = [wrap([d[i] for d in self.data]) for i in range(m)]
         self._flat = [_flat(d, m) for d in self.data]
-        self._count = [(a.shape[0] if owned is None else owned[p]) * _numbers(a) for p, a in enumerate(like)]
+        self._count = [(a.size if owned is None else owned[p]) * _numbers(a) for p, a in enumerate(like)]
         self._sums: dict[tuple[int, int], tuple[wp.array, wp.array]] = {}
 
     def __len__(self) -> int:

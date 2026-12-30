@@ -26,6 +26,7 @@ from rans_warp.discretization import element_matrix
 from rans_warp.discretization.distributed import DistributedDiscretization, rans_factory
 from rans_warp.discretization.euler import EulerSettings
 from rans_warp.discretization.rans import RANSDiscretization
+from rans_warp.linalg import block_vectors
 from rans_warp.linalg.precond import ILU_KINDS
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.generators import flat_plate_mesh
@@ -200,8 +201,10 @@ def test_shifted_frequency_matrix_takes_no_memory(mesh, cpu_device, matrices, pa
 def test_arrays_per_krylov_vector(mesh, cpu_device, kind, parts):
     """The peak grows with ``linear_restart`` by one array per vector, two if the preconditioner may vary.
 
-    Besides, the inner products with each vector are summed in one number per partition on the CPU (four in complex arithmetic).
+    Besides, the inner products with each vector are summed in one number per partition on the CPU, in more on a GPU (four times
+    as many in complex arithmetic).
     """
+    number = 8 * (block_vectors._LANES + block_vectors._HOST_SUMS if cpu_device.is_cuda else 1)
     disc = _rans(mesh, cpu_device, parts)
     array = VECTOR * (mesh.n_nodes if parts == 1 else sum(disc.layout.n_local))
     U0, few, many = disc.freestream_state(), 600, 1000  # enough for the peak to be in GMRES, not in the assembly
@@ -220,7 +223,7 @@ def test_arrays_per_krylov_vector(mesh, cpu_device, kind, parts):
     for run, arrays, sums in ((steady, sets, parts), (frequency, 2 * sets, 4 * parts)):
         run(few)  # fills caches
         small, large = (_peak(partial(run, m)) for m in (few, many))
-        assert large - small == (arrays * array + 8 * sums) * (many - few)
+        assert large - small == (arrays * array + number * sums) * (many - few)
 
 
 def test_absent_source_takes_one_element(mesh, cpu_device):
