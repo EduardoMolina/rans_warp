@@ -11,7 +11,7 @@ triangles are from the CAD surface. It needs gmsh (``pip install gmsh``; GPL-2.0
 
 Usage::
 
-    python scripts/onera_m6_meshes.py [--deviation 1e-5] [--out cases/onera_m6]
+    python scripts/onera_m6_meshes.py [--h-max 0.012] [--h-min 4e-4] [--first-size 0.08] [--out cases/onera_m6]
 """
 
 from __future__ import annotations

@@ -532,6 +532,8 @@ boundary layer and no layers to order them. The steady solver converges on them,
   node more than ILU(0).
 * **Shocks.** Use ``sc_method = "pressure"`` with ``jfnk_below = inf``. On an adapted grid of a supersonic
   wedge this converged in 52 steps from the free stream, while the default ``"yzbeta"`` had not after 80.
+* **A shock on an adapted grid** can keep the forces moving at large CFL numbers: on the ONERA M6 wing (15,873 nodes) the lift and drag coefficients wandered by 5e-5
+  above a CFL number of about 4000 and the residual stopped falling. With ``cfl_max = 1000`` the same run took the same steps up to the limit and then converged.
 * **Starting from the solution on another grid** with a shock, begin at a CFL number of about 10. From 100 the run can stall, because the
   interpolated shock does not fit the new cells.
 

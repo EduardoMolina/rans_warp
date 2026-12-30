@@ -73,7 +73,8 @@ class Cycle:
     remesh_seconds : float
         Wall time of the remeshing that made the mesh (0 for the first).
     wall_nodes, wall_faces : float or None
-        Largest distance of the nodes and of the face centers of the walls from the geometry (``None`` with refine).
+        Largest distance of the nodes and of the face centers of the walls that are not flat from the geometry (``None`` with
+        refine).
     """
 
     index: int

@@ -371,8 +371,9 @@ def test_curved_surface(tmp_path):
     first = _bump(4)
     off = {}
     for name, extra in {"file": {"surface": tmp_path / "fine.meshb", "surface_tol": 1e-3}, "first": {}}.items():
-        remesh = make_remesher(first, AdaptationConfig((8000,), h_min=0.01, h_max=0.3, **extra), ["zmin"])
+        remesh = make_remesher(first, AdaptationConfig((8000,), h_min=0.01, h_max=0.3, **extra))
         assert remesh.warnings == []
+        assert [first.markers[i].name for i in remesh.walls] == ["zmin"]  # the flat ones have nothing to follow
         mesh, U = first, _layer(first.coords)
         for _ in range(2):
             mesh, U = remesh(mesh, U, mach_number(_layer(mesh.coords)), 8000)

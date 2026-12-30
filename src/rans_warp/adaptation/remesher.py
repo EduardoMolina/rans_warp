@@ -120,6 +120,16 @@ def sharp_edges(surface: UnstructuredMesh, angle: float = 40.0) -> dict[str, flo
             for i, (m, v) in enumerate(zip(surface.markers, total)) if v > 0.0}
 
 
+def _is_flat(surface: UnstructuredMesh, marker: int) -> bool:
+    """Whether the triangles of a marker lie in one plane (also if it has none)."""
+    x = surface.coords[np.unique(surface.faces[FaceType.TRI][surface.face_markers[FaceType.TRI] == marker])]
+    if not len(x):
+        return True
+    x = x - x.mean(axis=0)
+    normal = np.linalg.eigh(x.T @ x)[1][:, 0]
+    return bool(np.abs(x @ normal).max() < 1e-6 * np.ptp(x, axis=0).max())
+
+
 class TucanosRemesher:
     """Tucanos, with the surface of the first mesh or a separate surface mesh as the geometry.
 
@@ -130,7 +140,7 @@ class TucanosRemesher:
     settings : AdaptationConfig
         Norm, size limits, gradation, surface and its tolerance.
     walls : sequence of str, optional
-        Markers that ``surface_tol`` applies to and whose distance is measured (default: all).
+        Markers that ``surface_tol`` applies to and whose distance is measured, if they are not flat (default: all).
 
     Attributes
     ----------
@@ -172,7 +182,7 @@ class TucanosRemesher:
             np.zeros((0, 2), dtype=pytucanos.Idx), np.zeros(0, dtype=np.int16))
         surface.fix()
         self.geometry = pytucanos.LinearGeometry3d(surface)
-        self.walls = [i for i, m in enumerate(mesh.markers) if walls is None or m.name in walls]
+        self.walls = [i for i, m in enumerate(mesh.markers) if (walls is None or m.name in walls) and not _is_flat(fine, i)]
         self.change = 0.01 if settings.surface is None else self.VOLUME_CHANGE
 
     @staticmethod
@@ -205,7 +215,7 @@ class TucanosRemesher:
         -------
         nodes, centers : float
             Largest distance of a node and of the center of a face to the triangles of its marker. The first says whether the
-            nodes are on the geometry, the second how well the faces follow its curvature.
+            nodes are on the geometry, the second how well the faces follow its curvature. 0 if all walls are flat.
         """
         tri, mark = mesh.faces[FaceType.TRI], mesh.face_markers[FaceType.TRI]
         out = [0.0, 0.0]
