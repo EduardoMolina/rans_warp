@@ -53,6 +53,7 @@ from rans_warp.runtime import initialize
 from rans_warp.solver.driver import build_discretization, build_distributed_discretization, load_restart
 from rans_warp.solver.frequency import FrequencySolver
 from rans_warp.solver.linearized import LinearizedSettings
+from rans_warp.solver.newton import residual_norm
 from rans_warp.solver.shape import build_motion
 from rans_warp.types import mat66d, vec6d
 
@@ -401,7 +402,7 @@ def open_state(case: CaseConfig, state: str | Path | None = None, mesh: Unstruct
     disc = build(case, mesh)
     path = Path(state) if state is not None else case.output.restart_file
     X, start, _ = load_restart(path, disc, case.flow.equations)
-    residual = float(np.linalg.norm(disc.residual(X).numpy()))
+    residual = residual_norm(disc.residual(X).numpy(), case.solver.turbulence_scale)
     drop = residual / start.initial_residual if start.initial_residual > 0 else 0.0
     say(f"state {path}: step {start.iteration}, {mesh.n_nodes} nodes, residual {residual:.3e} ({drop:.1e} of the initial one)")
     return disc, X, start, drop
@@ -423,8 +424,8 @@ def solver_settings(case: CaseConfig) -> LinearizedSettings:
     cfg = case.lfd
     return LinearizedSettings(
         linear_tol=cfg.linear_tol, linear_restart=cfg.linear_restart, linear_maxiter=cfg.linear_maxiter,
-        preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, turbulence_scale=case.solver.turbulence_scale,
-        schwarz_overlap=case.solver.schwarz_overlap)
+        preconditioner=cfg.preconditioner, ilu_fill=cfg.ilu_fill, ilu_precision=cfg.ilu_precision,
+        turbulence_scale=case.solver.turbulence_scale, schwarz_overlap=case.solver.schwarz_overlap)
 
 
 def run_lfd(case: CaseConfig, state: str | Path | None = None, mesh: UnstructuredMesh | None = None, verbose: bool = True,

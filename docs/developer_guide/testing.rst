@@ -118,6 +118,15 @@ error, so one failure does not stop the run. Its stages (``--stages``):
    python scripts/gpu_check.py --quick --stages info,bench,consistency   # minutes
    python scripts/gpu_check.py                                            # everything
 
+``scripts/bench_kernels.py`` times the building blocks of a Newton-Krylov step (residual,
+matrix-free product, Jacobian, orthogonalization, ILU) on boxes of one cell type.
+With ``--json`` two versions of the code can be compared:
+
+.. code-block:: bash
+
+   python scripts/bench_kernels.py --device cuda:0 --nodes 150000 --json after.json
+   PYTHONPATH=../other_version/src python scripts/bench_kernels.py --device cuda:0 --nodes 150000 --json before.json
+
 Multi-GPU scaling
 ^^^^^^^^^^^^^^^^^
 
@@ -154,6 +163,20 @@ rejected (``--failures``: against the CFL number). Use it to compare solver sett
 
    python scripts/compare_histories.py results/gpu_scaling/*/p4
 
+``scripts/memory_check.py`` measures the peak memory of a case on every GPU with two nonlinear steps, one with the
+assembled Jacobian and one with matrix-free products, instead of a full run:
+
+.. code-block:: bash
+
+   python scripts/memory_check.py cases/HLPW6-TC1/case.toml                            # the partitions of the case
+   python scripts/memory_check.py cases/HLPW6-TC1/case.toml --ilu-precision single
+   PYTHONPATH=../other_version/src python scripts/memory_check.py cases/HLPW6-TC1/case.toml   # another version of the code
+
+It prints the largest use of Warp's memory pool and, for the whole card, what is in use at the end. On the CPU the turbulent ONERA M6 case
+(46,417 nodes, ``ilub``, 100 stored vectors) peaks at 1.325 GB, and at 1.146 GB with ``ilu_precision = "single"``.
+The HLPW-6 case above (1.1 million nodes, ``ilu0``, 100 vectors) peaks at 6.76 GB on the fullest of four L40S and at 24.4 GB on one,
+and at 5.97 and 21.5 GB with single-precision factors; the whole card shows about 1 GB more (user run, 2026-12-28).
+
 ``scripts/jfnk_step_check.py`` repeats one step from a restart file with several
 finite-difference steps of the JFNK products (``jfnk_epsilon``) and tabulates the true
 linear residuals. Use it when JFNK linear solves fail:
@@ -178,8 +201,8 @@ remainder, which must fall with the square of the step:
 
 .. code-block:: bash
 
-   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.004,0.002 mach=4e-4,2e-4
-   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=1e-5,5e-6
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps alpha=0.002,0.001 mach=1e-4,5e-5
+   python scripts/adjoint_check.py case.toml --state results/case_restart.h5 --steps twist=0.002,0.001 bump=4e-6,2e-6
 
 ``scripts/design_check.py`` is the exit gate of M14. It compares the total gradients of a ``[design]`` section, at a shape away
 from the undeformed one, with central differences of converged flows, for single variables and random directions:
@@ -189,6 +212,13 @@ from the undeformed one, with central differences of converged flows, for single
    python scripts/design_check.py cases/naca0012/case.toml --variables alpha,shape_4_0_1 --random 1
    python scripts/design_check.py CASE --design results/case_design.json --random 2
 
+Both scripts converge the flows to round-off: their tolerance (``--drop``, ``--flow-tol``) is 1e-12 of the first residual, and
+:func:`~rans_warp.solver.newton.solve_newton` accepts a residual above it if the last step did not halve it and a change of the state in its last
+digit changes it by a similar amount. A looser tolerance spoils the comparison. The flows on both sides of the design then stop after the same
+inexact Newton step, and their error is proportional to the step of the difference, so that smaller steps do not remove it. On RAE 2822 a
+tolerance of 1e-9 left up to 1.4 % in the drag derivative of the variables whose flows stopped after one Newton step. Converged to round-off, two random
+directions in all variables agree to 7e-6.
+
 ``tests/design/test_sqp.py`` compares both optimizers on a standard problem if ``cyipopt`` is installed.
 
 ``scripts/lfd_check.py`` is the exit gate of M15. It compares pitch at zero frequency with the derivative in the angle of attack, and amplitude and
@@ -196,7 +226,13 @@ phase of the loads with a BDF2 integration of the same small motion (:ref:`sec-b
 
 .. code-block:: bash
 
-   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --periods 3 --steps 24
+   python scripts/lfd_check.py cases/naca0012/case.toml --frequencies 0.1 --periods 9 --steps 12      # from the steady flow
+   python scripts/lfd_check.py cases/onera_m6/turb_hexa.toml --frequencies 0.1 --steps 12 --from-lfd 12   # from the predicted states
+
+The last line says ``passed``, or ``FAILED`` with every reason. Time steps that stall on the :ref:`jump of SA without ft2 <sec-sa-slope-jump>` are accepted
+below ``--stall-tol`` (1e-3) and reported.
+
+From the steady flow the initial transient has to die out first: at a reduced frequency of 0.1, three periods are not enough (:ref:`sec-results-lfd`).
 
 ``scripts/agard_445_6.py`` is the exit gate of M16: grid, steady flow, generalized forces and flutter point of the AGARD wing 445.6 at the
 Mach numbers of the experiment (:ref:`sec-results-aeroelastic`). Finished parts are used again.

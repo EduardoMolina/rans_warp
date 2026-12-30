@@ -88,6 +88,7 @@ from rans_warp.types import mat36d, vec6d
 __all__ = [
     "SA_CONSTANTS",
     "SAModel",
+    "SAPartials",
     "parse_model_name",
     "sa_rotation_function",
     "sa_rotation_function_numpy",
@@ -96,6 +97,7 @@ __all__ = [
     "sa_fn",
     "sa_fn_dchi",
     "sa_source",
+    "sa_source_partials",
     "sa_source_numpy",
     "sa_source_tangent",
 ]
@@ -370,24 +372,26 @@ def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: ve
     one = wp.float64(1.0)
     rho = U[0]
     drho = dU[0]
+    ri = one / rho
+    mi = one / mu
     q = U[5]
     dq = dU[5]
-    nut = q / rho
-    dnut = (dq - nut * drho) / rho
-    nu = mu / rho
-    dnu = (dmu - nu * drho) / rho
-    chi = q / mu
-    dchi = (dq - chi * dmu) / mu
-    u = wp.vec3d(U[1], U[2], U[3]) / rho
-    du = (wp.vec3d(dU[1], dU[2], dU[3]) - u * drho) / rho
+    nut = q * ri
+    dnut = ri * (dq - nut * drho)
+    nu = mu * ri
+    dnu = ri * (dmu - nu * drho)
+    chi = q * mi
+    dchi = mi * (dq - chi * dmu)
+    u = ri * wp.vec3d(U[1], U[2], U[3])
+    du = ri * (wp.vec3d(dU[1], dU[2], dU[3]) - u * drho)
 
     # velocity gradient Gu[j, i] = d_j u_i and the vorticity
     Gu = wp.mat33d()
     dGu = wp.mat33d()
     for j in range(3):
         for i in range(3):
-            Gu[j, i] = (G[j, 1 + i] - u[i] * G[j, 0]) / rho
-            dGu[j, i] = (dG[j, 1 + i] - du[i] * G[j, 0] - u[i] * dG[j, 0] - Gu[j, i] * drho) / rho
+            Gu[j, i] = ri * (G[j, 1 + i] - u[i] * G[j, 0])
+            dGu[j, i] = ri * (dG[j, 1 + i] - du[i] * G[j, 0] - u[i] * dG[j, 0] - Gu[j, i] * drho)
     w = wp.vec3d(Gu[1, 2] - Gu[2, 1], Gu[2, 0] - Gu[0, 2], Gu[0, 1] - Gu[1, 0])
     dw = wp.vec3d(dGu[1, 2] - dGu[2, 1], dGu[2, 0] - dGu[0, 2], dGu[0, 1] - dGu[1, 0])
     Om = wp.length(w)
@@ -401,8 +405,8 @@ def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: ve
     grho = wp.vec3d(G[0, 0], G[1, 0], G[2, 0])
     dgrho = wp.vec3d(dG[0, 0], dG[1, 0], dG[2, 0])
     for j in range(3):
-        gnu[j] = (G[j, 5] - nut * G[j, 0]) / rho
-        dgnu[j] = (dG[j, 5] - dnut * G[j, 0] - nut * dG[j, 0] - gnu[j] * drho) / rho
+        gnu[j] = ri * (G[j, 5] - nut * G[j, 0])
+        dgnu[j] = ri * (dG[j, 5] - dnut * G[j, 0] - nut * dG[j, 0] - gnu[j] * drho)
     fn = sa_fn(chi)
     dfn = sa_fn_dchi(chi) * dchi
     gg = wp.dot(gnu, gnu)
@@ -448,7 +452,7 @@ def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: ve
         g = r + CW2 * (r5 * r - r)
         dg = dr * (one + CW2 * (wp.float64(6.0) * r5 - one))
         g6 = g * g * g * g * g * g
-        fac = wp.pow((one + CW3_6) / (g6 + CW3_6), wp.float64(1.0) / wp.float64(6.0))
+        fac = wp.cbrt(wp.sqrt((one + CW3_6) / (g6 + CW3_6)))  # power 1/6, in far fewer operations than wp.pow
         fw = g * fac
         dfw = fac * CW3_6 / (g6 + CW3_6) * dg
         ft2 = zero
@@ -476,6 +480,99 @@ def sa_source_tangent(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, dU: ve
     S = rho * (P - Dn) + cross
     dS = drho * (P - Dn) + rho * (dP - dDn) + dcross
     return wp.vec2d(S, dS)
+
+
+@wp.struct
+class SAPartials:
+    """Partial derivatives of the SA-neg source :math:`S(\\rho, \\tilde\\nu, \\mu, \\mathbf u, \\nabla\\mathbf u,
+    \\nabla\\tilde\\nu, \\nabla\\rho)`.
+
+    Attributes
+    ----------
+    rho, nut, mu : float64
+        By the density, :math:`\\tilde\\nu` and the laminar viscosity.
+    u : vec3d
+        By the velocity (RC only).
+    Gu : mat33d
+        By the velocity gradient :math:`\\partial_j u_i` (rows: directions ``j``).
+    gnu, grho : vec3d
+        By the gradients of :math:`\\tilde\\nu` and of the density.
+    """
+
+    rho: wp.float64
+    nut: wp.float64
+    mu: wp.float64
+    u: wp.vec3d
+    Gu: wp.mat33d
+    gnu: wp.vec3d
+    grho: wp.vec3d
+
+
+@wp.func
+def sa_source_partials(U: vec6d, G: mat36d, d: wp.float64, mu: wp.float64, c_mu: wp.float64, ft2_on: int, rc_on: int,
+                       gSx: wp.mat33d, gSy: wp.mat33d, gSz: wp.mat33d) -> SAPartials:
+    """:class:`SAPartials` at a conservative state and gradient (arguments: see :func:`sa_source_tangent`).
+
+    From derivatives along directions that change one argument at a time. Without RC the velocity gradient enters through
+    the vorticity magnitude only, so one direction gives all nine derivatives.
+    """
+    zero = wp.float64(0.0)
+    one = wp.float64(1.0)
+    rho = U[0]
+    ri = one / rho
+    u = ri * wp.vec3d(U[1], U[2], U[3])
+    nut = ri * U[5]
+    Gu = wp.mat33d()
+    gnu = wp.vec3d()
+    for j in range(3):
+        for i in range(3):
+            Gu[j, i] = ri * (G[j, 1 + i] - u[i] * G[j, 0])
+        gnu[j] = ri * (G[j, 5] - nut * G[j, 0])
+    w = wp.vec3d(Gu[1, 2] - Gu[2, 1], Gu[2, 0] - Gu[0, 2], Gu[0, 1] - Gu[1, 0])
+    Om = wp.length(w)
+    if Om > zero:
+        w = w / Om
+    # change of the velocity gradient that changes the vorticity magnitude by one
+    dOm = wp.float64(0.5) * wp.mat33d(zero, w[2], -w[1], -w[2], zero, w[0], w[1], -w[0], zero)
+    out = SAPartials()
+    calls = 4  # density, nu~, viscosity, vorticity
+    if rc_on != 0:
+        calls = 15  # density, nu~, viscosity, nine velocity derivatives, velocity
+    for n in range(calls):  # not a constant: one copy of the source function in the kernel
+        a = wp.where(n == 0, one, zero)
+        b = wp.where(n == 1, one, zero)
+        dU = vec6d(a, a * U[1] * ri, a * U[2] * ri, a * U[3] * ri, zero, a * nut + b * rho)
+        dG = mat36d()
+        for j in range(3):
+            for i in range(3):
+                g = a * Gu[j, i]
+                if rc_on == 0:
+                    g += wp.where(n == 3, rho * dOm[j, i], zero)
+                else:
+                    g += wp.where(n == 3 + 3 * j + i, rho, zero) + wp.where(n == 12 + i, G[j, 0], zero)
+                dG[j, 1 + i] = g
+            dG[j, 5] = a * gnu[j] + b * G[j, 0]
+        if rc_on != 0:
+            for i in range(3):
+                dU[1 + i] += wp.where(n == 12 + i, rho, zero)
+        dS = sa_source_tangent(U, G, d, mu, dU, dG, wp.where(n == 2, one, zero), c_mu, ft2_on, rc_on, gSx, gSy, gSz)[1]
+        out.rho += a * dS
+        out.nut += b * dS
+        out.mu += wp.where(n == 2, dS, zero)
+        if rc_on == 0:
+            out.Gu += wp.where(n == 3, wp.float64(2.0) * dS, zero) * dOm
+        else:
+            for j in range(3):
+                for i in range(3):
+                    out.Gu[j, i] += wp.where(n == 3 + 3 * j + i, dS, zero)
+            for i in range(3):
+                out.u[i] += wp.where(n == 12 + i, dS, zero)
+    cs = c_mu / SIGMA
+    diff = cs * (mu * ri + nut * sa_fn(U[5] / mu))
+    grho = wp.vec3d(G[0, 0], G[1, 0], G[2, 0])
+    out.gnu = wp.float64(2.0) * cs * CB2 * rho * gnu - diff * grho
+    out.grho = -diff * gnu
+    return out
 
 
 @wp.func

@@ -38,6 +38,7 @@ import warp as wp
 import warp.sparse as wps
 from warp.fem.linalg import array_axpy
 
+from rans_warp.linalg.block_vectors import Basis
 from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core, is_linear
 from rans_warp.linalg.precond import Preconditioner, StagedMatrix
 from rans_warp.linalg.reductions import inner_product
@@ -322,6 +323,10 @@ class DistributedLayout(VectorSpace):
             inner_product(a.owned(p), b.owned(p), out=self._dots[p])
         return float(sum(d.numpy()[0] for d in self._dots))
 
+    @property
+    def batched(self) -> bool:
+        return type(self).inner is DistributedLayout.inner  # the basis counts the owned values only
+
     def norm(self, v: DistributedVector) -> float:
         return math.sqrt(max(self.inner(v, v), 0.0))
 
@@ -329,6 +334,12 @@ class DistributedLayout(VectorSpace):
         # on the whole local arrays: consistent inputs give consistent results
         for a, b in zip(x.parts, y.parts):
             array_axpy(a, b, alpha, beta)
+
+    def basis(self, v: DistributedVector, m: int) -> Basis:
+        return Basis(v.parts, m, lambda parts: DistributedVector(parts, self), self.n_owned)
+
+    def _parts(self, v: DistributedVector) -> list[wp.array]:
+        return v.parts
 
 
 # ----------------------------------------------------------------------------

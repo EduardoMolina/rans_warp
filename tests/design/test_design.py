@@ -5,6 +5,7 @@ import importlib.util
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,6 +17,7 @@ from rans_warp.design.sqp import EvaluationError
 from rans_warp.io.mesh_io import read_mesh, write_mesh
 from rans_warp.mesh.extrude import extrude_plane_mesh
 from rans_warp.solver.driver import run_case
+from rans_warp.solver.newton import NewtonResult
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "design_check.py"
 
@@ -145,6 +147,21 @@ def test_total_gradients(flow, variables, script, request, capsys):
             assert 3.2 < float(a[6]) / float(b[6]) < 5.0
 
 
+def test_gate_reports_flows_that_do_not_converge(script, euler, capsys, monkeypatch):
+    """The script ends with the residual that was reached, not with a traceback."""
+    from rans_warp.design import problem
+
+    ptc = problem.solve_ptc
+    monkeypatch.setattr(problem, "solve_ptc", lambda disc, U, st, **kw: ptc(
+        disc, U, replace(st, abs_tol=0.0, max_iterations=2), **kw))
+    monkeypatch.setattr(problem, "solve_newton", lambda disc, U, *args, **kw: NewtonResult(U, 1.0, False))
+    code = script.main([str(euler[0]), "--variables", "alpha", "--random", "0", "--flow-tol", "1e-30"])
+    text = capsys.readouterr().out
+    assert code == 1
+    assert "FAILED: the flow did not converge: residual" in text
+    assert "designs" not in text  # the shape did not change: no designs in between
+
+
 def test_geometric_constraints(euler):
     """Values and Jacobian of volume and thickness against the deformed mesh; limits in the scaled problem."""
     from rans_warp.design.geometry import thickness_points, volume_weights
@@ -270,3 +287,11 @@ def test_configuration_errors(change, match):
     parse_case({**base, "design": {}})
     with pytest.raises(CaseError, match=match):
         parse_case({**base, "design": change})
+
+
+def test_linear_solver_options():
+    """The adjoint solves of a design use the options of ``[adjoint]``."""
+    options = {"preconditioner": "ilu0", "ilu_precision": "single", "linear_restart": 50}
+    case = parse_case({"mesh": {"file": "m.su2"}, "adjoint": options})
+    settings = DesignProblem._settings(SimpleNamespace(case=case), 1e-5)
+    assert settings.linear_tol == 1e-5 and {k: getattr(settings, k) for k in options} == options

@@ -30,11 +30,18 @@ depend only on the geometry and are computed once.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import warp as wp
 import warp.sparse as wps
 
-from rans_warp.linalg.precond.staged import StagedMatrix, block_index
+from rans_warp.linalg.precond.staged import (
+    StagedMatrix,
+    add_to_block,
+    block_index,
+    block_overloads,
+)
 from rans_warp.mesh.reference import REFERENCE_CENTROID, quadrature, shape_gradients
 from rans_warp.types import mat66d, vec6d
 
@@ -96,7 +103,7 @@ def element_length(coords: np.ndarray, conn: np.ndarray, cell_type) -> np.ndarra
 def _irs_matrix_kernel(conn: wp.array2d(dtype=wp.int32), K: wp.array3d(dtype=wp.float64),
                        dt: wp.array(dtype=wp.float64), scale: wp.float64, mask: wp.array(dtype=vec6d),
                        Tm: wp.array(dtype=mat66d), use_tm: int, blocks: wp.array2d(dtype=wp.int32),
-                       target: wp.array(dtype=wp.int32), values: wp.array(dtype=mat66d)):
+                       target: wp.array(dtype=wp.int32), values: wp.array(dtype=Any)):
     e, a, b = wp.tid()
     i = conn[e, a]
     s = scale * K[e, a, b] / dt[e]
@@ -107,7 +114,10 @@ def _irs_matrix_kernel(conn: wp.array2d(dtype=wp.int32), K: wp.array3d(dtype=wp.
     for r in range(6):
         for c in range(6):
             blk[r, c] = s * mask[i][r] * T[r, c]
-    wp.atomic_add(values, block_index(target, blocks[e, a * conn.shape[1] + b]), blk)
+    add_to_block(values, block_index(target, blocks[e, a * conn.shape[1] + b]), blk)
+
+
+block_overloads(_irs_matrix_kernel, "values")
 
 
 @wp.kernel

@@ -98,7 +98,8 @@ def turbulent_plate_case(n=(12, 48, 48), first_spacing: float = 2.0e-6, kind: st
     settings : rans_warp.solver.ptc.PTCSettings, optional
         Nonlinear solver controls (default: ILU(0) on the reverse Cuthill-McKee
         node order with GMRES(80), CFL ramp of 1.2 per step through the
-        start-up transient, 300 steps).
+        start-up transient, 300 steps; assembled Jacobian only, because the JFNK
+        solves of this case do not converge and every step was repeated with it).
     discretization : rans_warp.discretization.euler.EulerSettings, optional
         Numerical settings (default: no shock capturing).
     turbulence : rans_warp.physics.sa_neg.SAModel, optional
@@ -129,7 +130,7 @@ def turbulent_plate_case(n=(12, 48, 48), first_spacing: float = 2.0e-6, kind: st
     # the residual rises while the turbulent boundary layer develops: keep ramping the CFL number through it
     st = settings or PTCSettings(rel_tol=1e-9, max_iterations=300, preconditioner="ilu0", cfl_initial=10.0,
                                  cfl_growth_min=1.2, cfl_floor_above=1e-7, linear_tol=1e-3, linear_restart=80,
-                                 linear_maxiter=400, verbose=False)
+                                 linear_maxiter=400, jfnk=False, verbose=False)
     res = solve_ptc(disc, disc.freestream_state(), st)
     _, force, area = disc.wall_forces(res.U)
     q = 0.5 * mach**2

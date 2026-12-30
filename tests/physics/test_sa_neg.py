@@ -74,7 +74,8 @@ def test_warp_source_matches_numpy(ft2, rc, device):
     S, _, S0 = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device, gS)
     ref = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2, gS)
     np.testing.assert_allclose(S, ref, rtol=1e-11, atol=1e-11 * np.max(np.abs(ref)))
-    np.testing.assert_array_equal(S, S0)
+    # the same source with and without its tangent: bitwise on the CPU; a GPU fuses multiply-adds differently in the two
+    np.testing.assert_allclose(S, S0, rtol=0.0 if device.is_cpu else 1e-13, atol=0.0)
     if rc:  # the correction changes the source at many points
         base = sa.sa_source_numpy(U, G, d, mu, C_MU, ft2)
         assert np.count_nonzero(np.abs(ref - base) > 1e-2 * np.abs(base)) > 50
@@ -252,3 +253,43 @@ def test_log_layer_equilibrium():
                 + scale * c["cb2"] / c["sigma"])
     assert S == pytest.approx(expected, rel=1e-12)
     assert S == pytest.approx(-scale / c["sigma"], rel=5e-2)
+
+
+@wp.kernel
+def _partials_kernel(U: wp.array(dtype=vec6d), G: wp.array(dtype=mat36d), d: wp.array(dtype=wp.float64),
+                     mu: wp.array(dtype=wp.float64), dU: wp.array(dtype=vec6d), dG: wp.array(dtype=mat36d),
+                     dmu: wp.array(dtype=wp.float64), c_mu: wp.float64, ft2: int, rc: int,
+                     gS: wp.array2d(dtype=wp.mat33d), dS: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    p = sa.sa_source_partials(U[i], G[i], d[i], mu[i], c_mu, ft2, rc, gS[i, 0], gS[i, 1], gS[i, 2])
+    ri = wp.float64(1.0) / U[i][0]
+    drho = dU[i][0]
+    nut = ri * U[i][5]
+    dnut = ri * (dU[i][5] - nut * drho)
+    out = p.rho * drho + p.nut * dnut + p.mu * dmu[i]
+    for c in range(3):
+        u = ri * U[i][1 + c]
+        du = ri * (dU[i][1 + c] - u * drho)
+        out += p.u[c] * du
+        for j in range(3):  # d_j u = (d_j(rho u) - u d_j rho) / rho, and its change
+            g = ri * (G[i][j, 1 + c] - u * G[i][j, 0])
+            out += p.Gu[j, c] * ri * (dG[i][j, 1 + c] - du * G[i][j, 0] - u * dG[i][j, 0] - g * drho)
+    for j in range(3):
+        g = ri * (G[i][j, 5] - nut * G[i][j, 0])
+        out += p.gnu[j] * ri * (dG[i][j, 5] - dnut * G[i][j, 0] - nut * dG[i][j, 0] - g * drho) + p.grho[j] * dG[i][j, 0]
+    dS[i] = out
+
+
+@pytest.mark.parametrize("ft2,rc", VARIANTS, ids=VARIANT_IDS)
+def test_partial_derivatives_add_up_to_the_tangent(ft2, rc, device):
+    U, G, d, mu, dU, dG, dmu = _random(400, seed=3)
+    G[0] = 0.0  # no vorticity: its magnitude has no derivative there, the tangent takes zero
+    gS = _strain_gradient(400, 7) if rc else np.zeros((400, 3, 3, 3))
+    _, ref, _ = _evaluate(U, G, d, mu, dU, dG, dmu, ft2, device, gS if rc else None)
+    out = wp.empty(400, dtype=wp.float64, device=device)
+    arr = lambda a, t: wp.array(a, dtype=t, device=device)  # noqa: E731
+    wp.launch(_partials_kernel, dim=400, inputs=[arr(U, vec6d), arr(G, mat36d), arr(d, wp.float64), arr(mu, wp.float64),
+                                                 arr(dU, vec6d), arr(dG, mat36d), arr(dmu, wp.float64), wp.float64(C_MU),
+                                                 int(ft2), int(rc), arr(gS, wp.mat33d)],
+              outputs=[out], device=device)
+    np.testing.assert_allclose(out.numpy(), ref, rtol=1e-9, atol=1e-13 * np.max(np.abs(ref)))

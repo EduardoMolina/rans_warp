@@ -237,7 +237,7 @@ class BlockILUK(BlockILU0):
         (:func:`multicolor_order` with distance :math:`k + 1`). The matrix and the
         vectors keep their order.
     **options
-        ``capture``, ``component_threads`` and ``sequential`` of :class:`BlockILU0`.
+        ``capture``, ``component_threads``, ``sequential`` and ``precision`` of :class:`BlockILU0`.
 
     Attributes
     ----------

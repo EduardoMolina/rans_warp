@@ -73,6 +73,8 @@ def main(argv=None) -> int:
     ap.add_argument("--restart", type=Path, required=True, help="restart file of a converged run of this case and mesh")
     ap.add_argument("--fill", default="1", help="comma-separated levels of fill of ILU(k) (default 1)")
     ap.add_argument("--ordering", default="mesh", help=f"comma-separated orders of elimination, of {ORDERINGS} (default mesh)")
+    ap.add_argument("--ilu-precision", default="double", choices=("double", "single"),
+                    help="precision of the stored factors (default double)")
     ap.add_argument("--coefficient", default="CL_pressure", choices=COEFFICIENTS,
                     help="force coefficient of the transposed system (default CL_pressure)")
     ap.add_argument("--tol", type=float, default=1e-8)
@@ -113,15 +115,16 @@ def main(argv=None) -> int:
     U = X.numpy()
     b, c = alpha_rhs(build, case, mesh, U), lift_rhs(disc, case, U, args.coefficient)
     C = case.solver.turbulence_scale
-    print(f"{args.restart}: step {start.iteration}, {mesh.n_nodes} nodes, {case.parallel.partitions} partition(s), "
+    devices = ", ".join(dict.fromkeys(str(d) for d in (disc.layout.devices if case.parallel.partitions > 1 else [disc.device])))
+    print(f"{args.restart}: step {start.iteration}, {mesh.n_nodes} nodes, {case.parallel.partitions} partition(s) on {devices}, "
           f"|R| = {np.linalg.norm(disc.residual(X).numpy()):.2e}\n")
     print(f"| fill | system | converged | vectors | residual | seconds | set-up (s) | d{args.coefficient}/dalpha per degree | order |")
     print("|" + " --- |" * 9)
     ok = True
     for k, ordering in ((k, o) for k in fills for o in orderings):
         st = LinearizedSettings(linear_tol=args.tol, linear_restart=args.krylov, linear_maxiter=args.maxiter, ilu_fill=k,
-                                ilu_ordering=ordering,
-                                turbulence_scale=C, schwarz_overlap=case.solver.schwarz_overlap)
+                                ilu_ordering=ordering, ilu_precision=args.ilu_precision, turbulence_scale=C,
+                                schwarz_overlap=case.solver.schwarz_overlap)
         s = LinearizedSolver(disc, X, st)
         slopes = []
         for name, rhs, other, solve in (("J x = b", b, c, s.solve), ("J^T y = c", c, b, s.solve_transpose)):

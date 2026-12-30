@@ -253,8 +253,8 @@ class DesignProblem:
         a, s = self.case.adjoint, self.case.solver
         return LinearizedSettings(
             linear_tol=tol, linear_restart=a.linear_restart, linear_maxiter=a.linear_maxiter,
-            preconditioner=a.preconditioner, ilu_fill=a.ilu_fill, turbulence_scale=s.turbulence_scale,
-            schwarz_overlap=s.schwarz_overlap)
+            preconditioner=a.preconditioner, ilu_fill=a.ilu_fill, ilu_precision=a.ilu_precision,
+            turbulence_scale=s.turbulence_scale, schwarz_overlap=s.schwarz_overlap)
 
     def _case(self, d):
         return replace(self.case, flow=replace(self.case.flow, alpha=self.split(d)[0]))
@@ -289,7 +289,7 @@ class DesignProblem:
                 dt *= 1.5
                 if steps >= _NEWTON_BUDGET and t < 0.5:  # pseudo-time stepping will be cheaper than the rest
                     return None, r.residual, method
-            elif steps >= _NEWTON_BUDGET or dt < 1.0 / 16.0:
+            elif steps >= _NEWTON_BUDGET or dt < 1.0 / 16.0 or np.array_equal(a, d):
                 return None, r.residual, method
             else:
                 dt *= 0.5

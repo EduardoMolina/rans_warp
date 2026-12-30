@@ -20,7 +20,8 @@ base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
 
 # the scheme has no unsteady rotation correction
-base.CASES = {k: c for k, c in base.CASES.items() if c[1] is None or not c[1].rc}
+DIFFUSIVE = base.CASES["rans-diffusive-wall"]
+base.CASES = {k: c for k, c in base.CASES.items() if (c[1] is None or not c[1].rc) and "wall_energy" not in c[2]}
 base.CASES["rans-everything"] = ("rans", base.SAModel(qcr2000=True), dict(sc_method="pressure", variables="primitive"))
 W = np.array([0.35, -0.2, 0.15])
 
@@ -139,6 +140,18 @@ def test_rotation_correction(device):
     X = disc.solver_state(base._state(disc.mesh.coords))
     for f in (unsteady_residual, mass_matrix):
         with pytest.raises(ValueError, match="without RC"):
+            f(disc, X)
+
+
+def test_needs_the_full_wall_energy_equation(cpu_device):
+    base.CASES["diffusive"] = DIFFUSIVE
+    try:
+        disc = base._disc("diffusive", cpu_device)
+    finally:
+        del base.CASES["diffusive"]
+    X = disc.solver_state(base._state(disc.mesh.coords))
+    for f in (unsteady_residual, mass_matrix):
+        with pytest.raises(ValueError, match="wall_energy"):
             f(disc, X)
 
 

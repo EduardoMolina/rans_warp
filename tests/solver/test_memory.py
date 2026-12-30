@@ -4,7 +4,10 @@
   (peak allocation and number of matrices, serial and partitioned), and the
   progress lines report it;
 * the shifted matrix of the frequency-domain preconditioner takes none either;
+* factors in single precision take half the memory;
 * a volume source that is not there takes one element;
+* the frozen cell coefficients of the Jacobian are freed before the linear solve;
+* the buffer of the Jacobian assembly is not there during the linear solve;
 * a Krylov vector takes one nodal array, two with ``ilub`` (twice that for the
   complex solves of the frequency domain).
 """
@@ -12,21 +15,26 @@
 import dataclasses
 import gc
 import re
+import weakref
 from functools import partial
 
 import numpy as np
 import pytest
 import warp as wp
 
+from rans_warp.discretization import element_matrix
 from rans_warp.discretization.distributed import DistributedDiscretization, rans_factory
 from rans_warp.discretization.euler import EulerSettings
 from rans_warp.discretization.rans import RANSDiscretization
+from rans_warp.linalg import block_vectors
+from rans_warp.linalg.precond import ILU_KINDS
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.generators import flat_plate_mesh
 from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.sa_neg import SAModel
 from rans_warp.physics.viscous import ViscousGas
+from rans_warp.solver.backend import make_backend
 from rans_warp.solver.frequency import FrequencySolver
 from rans_warp.solver.linearized import LinearizedSettings
 from rans_warp.solver.ptc import PTCSettings, solve_ptc
@@ -38,6 +46,14 @@ VECTOR = 48  # bytes per node of a nodal array
 @pytest.fixture(scope="module")
 def mesh():
     return flat_plate_mesh("hex", (3, 8, 8))
+
+
+@pytest.fixture(autouse=True)
+def small_buffer(monkeypatch):
+    """On this mesh the buffer of the Jacobian assembly would be larger than all else, and hide it in the peaks."""
+    default = dict(element_matrix.BUFFER_BYTES)
+    monkeypatch.setattr(element_matrix, "BUFFER_BYTES", dict.fromkeys(default, 1 << 16))
+    return default
 
 
 def _rans(mesh, device, parts):
@@ -115,6 +131,60 @@ def test_progress_lines_with_dual_cfl(mesh, cpu_device, capsys):
 
 
 @pytest.mark.parametrize("parts", [1, 3])
+@pytest.mark.parametrize("kind", ILU_KINDS)
+def test_single_precision_factors_take_half(mesh, cpu_device, matrices, kind, parts):
+    disc = _rans(mesh, cpu_device, parts)
+    U0 = disc.freestream_state()
+    peaks, made, saved = [], [], 0
+    for precision in ("double", "double", "single"):  # the first run fills caches
+        st = dataclasses.replace(SETTINGS, preconditioner=kind, cfl_cap=10.0, linear_restart=200, max_iterations=1,
+                                 ilu_precision=precision)
+        matrices.clear()
+        peaks.append(_peak(lambda s=st: solve_ptc(disc, U0, s)))
+        made.append(list(matrices))
+    assert made[2] == made[1]  # no conversion through another matrix
+    pre = make_backend(disc, U0).preconditioner(st)
+    for p in [pre] if parts == 1 else pre.local:
+        ilu = p.ilub.ilu if kind == "ilub" else p.ilu
+        copies = 2 if kind == "ilu0_iterative" else 1  # its sweeps keep the previous factors
+        saved += BLOCK // 2 * (copies * ilu.pattern.nnz + ilu.pattern.n_rows)
+    assert peaks[1] - peaks[2] == saved > 0
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+def test_one_set_of_coefficients_in_matrix_free_products(mesh, cpu_device, monkeypatch, parts):
+    """The products of JFNK evaluate coefficients of their own; those of the Jacobian must not exist next to them."""
+    disc = _rans(mesh, cpu_device, parts)
+    alive, sets = [], []
+    evaluate = RANSDiscretization.coefficients
+
+    def counted(self, U):
+        alive.append(sum(ref() is not None for ref in sets))
+        c = evaluate(self, U)
+        sets.append(weakref.ref(c))
+        return c
+
+    U0 = disc.freestream_state()
+    monkeypatch.setattr(RANSDiscretization, "coefficients", counted)
+    h = solve_ptc(disc, U0, dataclasses.replace(SETTINGS, jfnk_below=float("inf"), max_iterations=1)).history
+    assert h[0].operator == "jfnk" and h[0].linear.iterations == 5
+    assert max(alive[parts:6 * parts]) == 0  # five products, one partition after the other
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+def test_assembly_buffer_is_not_there_during_the_solve(mesh, cpu_device, monkeypatch, small_buffer, parts):
+    """With as many vectors as on a real grid (more than the buffer), its size does not change the peak of two steps."""
+    disc = _rans(mesh, cpu_device, parts)
+    U0 = disc.freestream_state()
+    st = dataclasses.replace(SETTINGS, linear_restart=1500)
+    peaks = []
+    for size in (1 << 16, 1 << 16, small_buffer["cpu"]):  # the first run fills caches
+        monkeypatch.setattr(element_matrix, "BUFFER_BYTES", dict.fromkeys(small_buffer, size))
+        peaks.append(_peak(lambda: solve_ptc(disc, U0, st)))
+    assert peaks[2] == peaks[1] > 1500 * VECTOR * mesh.n_nodes
+
+
+@pytest.mark.parametrize("parts", [1, 3])
 def test_shifted_frequency_matrix_takes_no_memory(mesh, cpu_device, matrices, parts):
     disc = _rans(mesh, cpu_device, parts)
     st = LinearizedSettings(preconditioner="iluk", linear_restart=5, linear_maxiter=5, turbulence_scale=100.0)
@@ -129,7 +199,12 @@ def test_shifted_frequency_matrix_takes_no_memory(mesh, cpu_device, matrices, pa
 @pytest.mark.parametrize("parts", [1, 3])
 @pytest.mark.parametrize("kind", ["ilu0", "iluk", "line", "block_jacobi_direct", "ilub"])
 def test_arrays_per_krylov_vector(mesh, cpu_device, kind, parts):
-    """The peak grows with ``linear_restart`` by one array per vector, two if the preconditioner may vary."""
+    """The peak grows with ``linear_restart`` by one array per vector, two if the preconditioner may vary.
+
+    Besides, the inner products with each vector are summed in one number per partition on the CPU, in more on a GPU (four times
+    as many in complex arithmetic).
+    """
+    number = 8 * (block_vectors._LANES + block_vectors._HOST_SUMS if cpu_device.is_cuda else 1)
     disc = _rans(mesh, cpu_device, parts)
     array = VECTOR * (mesh.n_nodes if parts == 1 else sum(disc.layout.n_local))
     U0, few, many = disc.freestream_state(), 600, 1000  # enough for the peak to be in GMRES, not in the assembly
@@ -145,10 +220,10 @@ def test_arrays_per_krylov_vector(mesh, cpu_device, kind, parts):
         solver.solve(0.1j, b)
 
     sets = 2 if kind == "ilub" else 1
-    for run, arrays in ((steady, sets), (frequency, 2 * sets)):
+    for run, arrays, sums in ((steady, sets, parts), (frequency, 2 * sets, 4 * parts)):
         run(few)  # fills caches
         small, large = (_peak(partial(run, m)) for m in (few, many))
-        assert large - small == arrays * array * (many - few)
+        assert large - small == (arrays * array + number * sums) * (many - few)
 
 
 def test_absent_source_takes_one_element(mesh, cpu_device):
@@ -163,10 +238,11 @@ def test_absent_source_takes_one_element(mesh, cpu_device):
     for ct, conn in disc.dmesh.cells.items():
         assert disc._source_q[ct].shape == disc._source_zero[ct].shape and disc._source_c[ct].shape == (conn.shape[0],)
         assert not np.any(disc._source_q[ct].numpy())
+    atol = 0.0 if cpu_device.is_cpu else 1e-13 * np.abs(R).max()  # a GPU adds the cells in any order
     disc.set_source(lambda x: np.zeros((len(x), 6)))  # the same source, stored
     assert not any(stored()[: 2 * len(disc.dmesh.cells)])
-    np.testing.assert_array_equal(disc.residual(U).numpy(), R)
+    np.testing.assert_allclose(disc.residual(U).numpy(), R, rtol=0.0, atol=atol)
     disc.set_source(lambda x: np.ones((len(x), 6)))
     assert np.any(disc.residual(U).numpy() != R)
     disc.set_source(None)
-    np.testing.assert_array_equal(disc.residual(U).numpy(), R)
+    np.testing.assert_allclose(disc.residual(U).numpy(), R, rtol=0.0, atol=atol)

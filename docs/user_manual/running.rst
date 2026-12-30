@@ -286,7 +286,11 @@ Sections
    ``viscous_strong_residual`` (include the divergence of the reconstructed
    viscous flux in the SUPG strong residual, default true; false gives the
    cheaper but less accurate inconsistent scheme, see
-   :doc:`../theory_manual/spatial_discretization`), and ``variables``:
+   :doc:`../theory_manual/spatial_discretization`), ``wall_energy``
+   (energy equation at adiabatic walls: ``"full"``, the default, or
+   ``"diffusive"``, heat conduction and friction work only; use it if the
+   log shows the limiter at the temperature of one wall node over many steps,
+   see :ref:`sec-cold-wall-nodes`; steady flow only), and ``variables``:
    ``"conservative"`` (default) or ``"primitive"`` (pressure, velocity,
    temperature and :math:`\tilde\nu` are the nodal unknowns). Use
    ``"primitive"`` for RANS runs on airfoils and wings: with conservative
@@ -312,6 +316,13 @@ Sections
       * - ``cfl_initial``
         - 10
         - First CFL number. Lower it (1–5) for strong start-up transients.
+      * - ``initial_layer``
+        - 0
+        - RANS: the initial velocity and :math:`\tilde\nu` are the free stream times
+          :math:`\tanh(d/\delta)`, with the wall distance :math:`d` and this thickness
+          :math:`\delta` in grid units (0: the uniform free stream). Use it when the first steps
+          are limited, at an ever lower density, next to a blunt trailing edge
+          (``cases/DPW8-CRM``). The converged solution does not depend on it; a restart ignores it.
       * - ``cfl_growth_min``
         - 1
         - CFL factor after a clean step even if the residual rose. ``1``
@@ -412,6 +423,13 @@ Sections
           ``"diag"`` or ``"none"``. ILU(0) is the strongest on
           the inviscid cases; on the laminar flat plate (stretched
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
+      * - ``ilu_precision``
+        - ``"double"``
+        - Precision in which the factors of ``"ilu0"``, ``"iluk"``, ``"ilub"`` and
+          ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
+          matrix, the vectors and all arithmetic stay double, so the solution and the
+          attainable residual are the same, but the number of Krylov vectors
+          can change (:ref:`sec-single-factors`). An error for the other preconditioners.
       * - ``schwarz_overlap``
         - 1
         - Partitioned runs (``[parallel]``): node levels of overlap of the
@@ -599,6 +617,7 @@ file (``--state FILE`` for another one) and prints the gradients with respect to
    linear_maxiter = 2000
    preconditioner = "iluk"
    ilu_fill = 1
+   ilu_precision = "double"             # "single": half the memory of the factors
 
 ``--coefficients CD,CL`` and ``--parameters alpha`` override the lists. Each coefficient takes one linear
 solve; parameters cost two residual evaluations each. ``turbulence_scale``, ``schwarz_overlap`` and
@@ -639,7 +658,7 @@ from complex linear solves (:doc:`../theory_manual/lfd`). The section ``[lfd]``:
    pitch_center = [0.25, 0.0, 0.0]          # default: [reference] moment_center
    mesh_motion = "rigid"                    # the whole mesh moves; "deforming": the far field stays at rest
    shift = 1.0                              # the preconditioner factorizes J + shift omega M
-   linear_tol = 1e-8                        # linear_restart, linear_maxiter, preconditioner, ilu_fill as in [adjoint]
+   linear_tol = 1e-8                        # linear_restart, linear_maxiter, preconditioner, ilu_fill, ilu_precision as in [adjoint]
 
 ``pitch`` turns the body about the :math:`y` axis, nose up, and gives loads per radian. ``plunge`` moves it along :math:`+z`, per
 reference length. A coefficient :math:`\hat C` means :math:`C(t)=C_0+\operatorname{Re}(\hat C\,a\,e^{i\omega t})` for the motion

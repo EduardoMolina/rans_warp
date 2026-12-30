@@ -51,6 +51,9 @@ CASES = {
                                                                      viscous_strong_residual=False)),
     "ns-yzbeta": ("ns", None, dict(sc_method="yzbeta", viscous_strong_residual=False)),
     "rans-larsson": ("rans", SAModel(ft2=False), dict(sc_method="larsson", viscous_strong_residual=False)),
+    "ns-diffusive-wall": ("ns", None, dict(sc_method="pressure", viscous_strong_residual=False, wall_energy="diffusive")),
+    "rans-diffusive-wall": ("rans", SAModel(), dict(sc_method="pressure", variables="primitive",
+                                                    viscous_strong_residual=False, wall_energy="diffusive")),
     "rans-everything": ("rans", SAModel(rc=True, qcr2000=True), dict(sc_method="pressure", variables="primitive")),
 }
 
@@ -115,7 +118,9 @@ def test_transposed_products(name, device):
     # coefficients differentiated: finite differences of the full residual
     v, Jv, w = _directions(disc, X0, None)
     tape = ResidualTape(disc, X)
-    np.testing.assert_array_equal(tape.residual.numpy(), disc.residual(X).numpy())
+    R = disc.residual(X).numpy()
+    # on a GPU two evaluations differ by round-off: the contributions of the cells are added in any order
+    np.testing.assert_allclose(tape.residual.numpy(), R, rtol=0, atol=0 if device.is_cpu else 1e-13 * np.abs(R).max())
     g = tape.vjp(wp.array(w, dtype=vec6d, device=device)).numpy()
     scale = np.linalg.norm(w) * np.linalg.norm(Jv * (w != 0)) / np.sqrt(w.size)
     lhs, rhs = np.sum(g * v), np.sum(w * Jv)
@@ -166,7 +171,7 @@ def test_exact_jacobian(name, device):
     np.testing.assert_allclose(B.values.numpy(), A.values.numpy(), rtol=0, atol=1e-13 * np.abs(A.values.numpy()).max())
 
 
-@pytest.mark.parametrize("name", ["euler-pressure-primitive", "rans-pressure-primitive"])
+@pytest.mark.parametrize("name", ["euler-pressure-primitive", "rans-pressure-primitive", "rans-diffusive-wall"])
 def test_exact_jacobian_partitioned(name, cpu_device):
     """Partitioned products J v equal the serial ones, with one cell layer of overlap."""
     serial = _disc(name, cpu_device)
@@ -210,7 +215,8 @@ def test_products_are_repeatable_and_linear(cpu_device):
     np.testing.assert_allclose(tape.vjp(arr(2 * a - b)).numpy(), 2 * ga - gb, atol=1e-12 * np.abs(ga).max())
     out = tape.vjp(wa, out=wa)  # in place
     assert out is wa
-    np.testing.assert_array_equal(out.numpy(), ga)
+    # bitwise on the CPU; a GPU adds the contributions of the cells in any order
+    np.testing.assert_allclose(out.numpy(), ga, rtol=0.0, atol=0.0 if cpu_device.is_cpu else 1e-12 * np.abs(ga).max())
     # recording leaves no gradient arrays behind in later evaluations
     assert not disc.residual(X).requires_grad
     assert not any(t.requires_grad for t in disc.coefficients(X).tau.values())

@@ -43,22 +43,26 @@ from dataclasses import replace
 
 import numpy as np
 import warp as wp
-import warp.sparse as wps
 
+from rans_warp.discretization.element_matrix import mat34d
 from rans_warp.discretization.euler import (
-    BCKind, CellCoefficients, EulerSettings, _grad_n, _interp_scalar, _interp_state,
+    BCKind, CellCoefficients, EulerSettings, _grad_n, _gradient, _interp_scalar,
+    _interp_state, _supg_flux, _supg_flux_dgradient, _supg_flux_dstate, _unit, mat86d,
 )
-from rans_warp.discretization.navier_stokes import (
-    NavierStokesDiscretization, _col, _cons_gradient, _grad_tangent, _gradient, _row,
-)
+from rans_warp.discretization.navier_stokes import NavierStokesDiscretization, _energy_flux, _test_flux
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.wall_distance import wall_distance as compute_wall_distance
 from rans_warp.physics.gas import FreeStream
-from rans_warp.physics.inviscid import GAMMA1
-from rans_warp.physics.sa_neg import SAModel, sa_eddy_viscosity, sa_source, sa_source_tangent
-from rans_warp.physics.variables import state_conservative, state_jacobian, state_jacobian_dir
-from rans_warp.physics.viscous import ViscousGas, ViscousParams, viscosity, viscosity_dT
+from rans_warp.physics.inviscid import GAMMA1, flux_divergence, flux_tensor_tangent
+from rans_warp.physics.sa_neg import SAModel, sa_eddy_viscosity, sa_source, sa_source_partials
+from rans_warp.physics.variables import (
+    cons_from_prim, prim_from_cons, prim_second, prim_tangent, state_conservative, state_gradient, state_tangent,
+)
+from rans_warp.physics.viscous import (
+    ViscousGas, ViscousParams, viscosity, viscosity_dT, viscous_flux, viscous_flux_dgradient, viscous_flux_dstate,
+    viscous_point,
+)
 from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = ["RANSDiscretization"]
@@ -255,17 +259,35 @@ def _strain_gradient(Hq: mat36d, k: int) -> wp.mat33d:
 def _temperature_tangent(U: vec6d, dU: vec6d) -> wp.vec2d:
     """Temperature :math:`T = \\gamma p/\\rho` and its derivative along :math:`\\delta U`."""
     rho = U[0]
-    u = wp.vec3d(U[1], U[2], U[3]) / rho
+    ri = wp.float64(1.0) / rho
+    u = ri * wp.vec3d(U[1], U[2], U[3])
     uu = wp.dot(u, u)
     p = GAMMA1 * (U[4] - wp.float64(0.5) * rho * uu)
     dp = GAMMA1 * (dU[4] - wp.dot(u, wp.vec3d(dU[1], dU[2], dU[3])) + wp.float64(0.5) * uu * dU[0])
     gam = GAMMA1 + wp.float64(1.0)
-    T = gam * p / rho
-    return wp.vec2d(T, (gam * dp - T * dU[0]) / rho)
+    T = gam * p * ri
+    return wp.vec2d(T, ri * (gam * dp - T * dU[0]))
+
+
+@wp.func
+def _sa_source_at(U: vec6d, G: mat36d, conn: wp.array2d(dtype=wp.int32), e: int, N: wp.array2d(dtype=wp.float64), q: int,
+                  wd: wp.array(dtype=wp.float64), vp: ViscousParams, Hp: wp.array(dtype=mat36d)) -> wp.float64:
+    """SA source at a point of a cell with state ``U`` and gradient ``G`` (``Hp``: nodal Hessians, read with RC only)."""
+    d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
+    mu = viscosity(_temperature_tangent(U, vec6d())[0], vp.law, vp.S)
+    gSx = wp.mat33d()
+    gSy = wp.mat33d()
+    gSz = wp.mat33d()
+    if vp.rc != 0:
+        Hq = _interp_hessian(Hp, conn, e, N, q)
+        gSx = _strain_gradient(Hq, 0)
+        gSy = _strain_gradient(Hq, 1)
+        gSz = _strain_gradient(Hq, 2)
+    return sa_source(U, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
 
 
 @wp.kernel
-def _sa_residual_kernel(
+def _rans_residual_kernel(
     coords: wp.array(dtype=wp.vec3d),
     conn: wp.array2d(dtype=wp.int32),
     weights: wp.array(dtype=wp.float64),
@@ -273,38 +295,48 @@ def _sa_residual_kernel(
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
     vs: int,
-    wd: wp.array(dtype=wp.float64),
+    S: wp.array2d(dtype=vec6d),
+    Sz: wp.array2d(dtype=vec6d),
+    tau: wp.array(dtype=mat66d),
+    nu: wp.array(dtype=wp.float64),
+    sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
+    wd: wp.array(dtype=wp.float64),
     Hp: wp.array(dtype=mat36d),
+    strong_sa: int,
     R: wp.array(dtype=vec6d),
 ):
-    e, a = wp.tid()
-    acc = wp.float64(0.0)
+    """All volume integrals of one cell: inviscid, viscous and SA source (see ``_residual_kernel`` of the Euler equations).
+
+    ``strong_sa = 1``: ``Sz`` lacks the SA source, which this kernel then adds to the strong residual.
+    """
+    e = wp.tid()
+    nv = conn.shape[1]
+    acc = mat86d()
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
+        w = weights[q] * wp.determinant(J)
         Xh = _interp_state(U, conn, e, N, q)
         Uh = state_conservative(Xh, vs)
-        G = _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs))
-        d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
-        mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
-        gSx = wp.mat33d()
-        gSy = wp.mat33d()
-        gSz = wp.mat33d()
-        if vp.rc != 0:
-            Hq = _interp_hessian(Hp, conn, e, N, q)
-            gSx = _strain_gradient(Hq, 0)
-            gSy = _strain_gradient(Hq, 1)
-            gSz = _strain_gradient(Hq, 2)
-        acc -= weights[q] * wp.determinant(J) * N[q, a] * sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy,
-                                                                     gSz)
-    r = vec6d()
-    r[5] = acc
-    wp.atomic_add(R, conn[e, a], r)
+        G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dN, q), vs)
+        sa = vec6d(wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), wp.float64(0.0),
+                   _sa_source_at(Uh, G, conn, e, N, q, wd, vp, Hp))
+        Fv = viscous_flux(Uh, G, vp)
+        P = w * (_supg_flux(Uh, G, S[e, q] + Sz[e, q] + wp.float64(strong_sa) * sa, tau[e], nu[e], sc_h) + Fv)
+        Fe = w * _energy_flux(Fv)
+        for a in range(8):
+            if a < nv:
+                acc[a] += (_test_flux(_grad_n(jinv_t, dN, q, a), P, Fe, diffusive, conn[e, a])
+                           - (w * N[q, a]) * (S[e, q] + sa))
+    for a in range(8):
+        if a < nv:
+            wp.atomic_add(R, conn[e, a], acc[a])
 
 
-@wp.kernel
-def _sa_jacobian_kernel(
+@wp.kernel(enable_backward=False)
+def _rans_linearization_kernel(
     coords: wp.array(dtype=wp.vec3d),
     conn: wp.array2d(dtype=wp.int32),
     weights: wp.array(dtype=wp.float64),
@@ -312,46 +344,96 @@ def _sa_jacobian_kernel(
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
     vs: int,
-    wd: wp.array(dtype=wp.float64),
+    S: wp.array2d(dtype=vec6d),
+    Sz: wp.array2d(dtype=vec6d),
+    tau: wp.array(dtype=mat66d),
+    nu: wp.array(dtype=wp.float64),
+    sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
+    wd: wp.array(dtype=wp.float64),
     Hp: wp.array(dtype=mat36d),
-    blocks: wp.array2d(dtype=wp.int32),
-    values: wp.array(dtype=mat66d),
+    first: int,
+    grad: wp.array3d(dtype=wp.vec3d),
+    flux: wp.array4d(dtype=mat36d),
+    source: wp.array3d(dtype=wp.vec4d),
+    energy: wp.array3d(dtype=mat34d),
 ):
-    e, a, b = wp.tid()
-    acc = mat66d()
-    for q in range(weights.shape[0]):
-        J = cell_jacobian(coords, conn, e, dN, q)
-        jinv_t = wp.transpose(wp.inverse(J))
-        Xh = _interp_state(U, conn, e, N, q)
-        GX = _gradient(U, conn, e, jinv_t, dN, q)
-        Uh = state_conservative(Xh, vs)
-        M = state_jacobian(Xh, vs)
-        G = _cons_gradient(GX, M)
-        Hx = state_jacobian_dir(Xh, _row(GX, 0), vs)
-        Hy = state_jacobian_dir(Xh, _row(GX, 1), vs)
-        Hz = state_jacobian_dir(Xh, _row(GX, 2), vs)
-        d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
-        gb = _grad_n(jinv_t, dN, q, b)
-        w = weights[q] * wp.determinant(J) * N[q, a]
-        T = _temperature_tangent(Uh, vec6d())[0]
-        mu = viscosity(T, vp.law, vp.S)
-        dmu_dT = viscosity_dT(T, vp.law, vp.S)
-        gSx = wp.mat33d()
-        gSy = wp.mat33d()
-        gSz = wp.mat33d()
-        if vp.rc != 0:
-            Hq = _interp_hessian(Hp, conn, e, N, q)
-            gSx = _strain_gradient(Hq, 0)
-            gSy = _strain_gradient(Hq, 1)
-            gSz = _strain_gradient(Hq, 2)
-        for c in range(6):
-            dU = N[q, b] * _col(M, c)
-            dG = _grad_tangent(M, Hx, Hy, Hz, N[q, b], gb, c)
-            dmu = dmu_dT * _temperature_tangent(Uh, dU)[1]
-            acc[5, c] = acc[5, c] - w * sa_source_tangent(Uh, G, d, mu, dU, dG, dmu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy,
-                                                          gSz)[1]
-    wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
+    """Derivatives of the flux and of the SA source at one quadrature point by the unknowns and their gradients.
+
+    See :mod:`rans_warp.discretization.element_matrix`.
+    """
+    i, q = wp.tid()
+    e = first + i
+    J = cell_jacobian(coords, conn, e, dN, q)
+    Ji = wp.transpose(wp.inverse(J))
+    w = weights[q] * wp.determinant(J)
+    Uh = _interp_state(U, conn, e, N, q)
+    G = _gradient(U, conn, e, Ji, dN, q)
+    Q = Uh  # primitive state and gradient
+    GQ = G
+    if vs == 1:
+        Uh = cons_from_prim(Q)
+        G = state_gradient(Q, GQ, 1)
+    else:
+        Q = prim_from_cons(Uh)
+        GQ = wp.matrix_from_rows(prim_tangent(Uh, G[0]), prim_tangent(Uh, G[1]), prim_tangent(Uh, G[2]))
+    tau_w = w * tau[e]  # the derivatives are linear in these: the weight costs nothing per direction
+    nu_w = w * nu[e]
+    vw = vp
+    vw.c_mu = w * vp.c_mu
+    vw.c_q = w * vp.c_q
+    vw.c_qt = w * vp.c_qt
+    pt = viscous_point(Q, GQ, Uh[5], vw)
+    tZ = tau_w * (flux_divergence(Uh, G) - S[e, q] - Sz[e, q])
+    for a in range(conn.shape[1]):
+        grad[i, q, a] = _grad_n(Ji, dN, q, a)
+    d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
+    dmu_dT = viscosity_dT(Q[4], vp.law, vp.S)
+    gSx = wp.mat33d()
+    gSy = wp.mat33d()
+    gSz = wp.mat33d()
+    if vp.rc != 0:
+        Hq = _interp_hessian(Hp, conn, e, N, q)
+        gSx = _strain_gradient(Hq, 0)
+        gSy = _strain_gradient(Hq, 1)
+        gSz = _strain_gradient(Hq, 2)
+    sa = sa_source_partials(Uh, G, d, viscosity(Q[4], vp.law, vp.S), vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
+    # the density gradient changes with the primitive state: -(drho grad T + dT grad rho) / T
+    r1 = wp.dot(sa.grho, wp.vec3d(GQ[0, 4], GQ[1, 4], GQ[2, 4])) / Q[4]
+    r2 = wp.dot(sa.grho, wp.vec3d(G[0, 0], G[1, 0], G[2, 0])) / Q[4]
+    for c in range(flux.shape[2]):  # see _linearization_kernel
+        v = _unit(c)  # change of the primitive state and of one primitive gradient
+        m = v  # change of the conservative state
+        if vs == 1:
+            m = state_tangent(Q, v, 1)
+        else:
+            v = prim_tangent(Uh, m)
+        Am = flux_tensor_tangent(Uh, m)
+        E = mat34d()  # viscous part of the energy flux
+        dF0 = viscous_flux_dstate(pt, v, m[5])
+        for k in range(3):
+            if vs != 1:  # the primitive gradient changes with the state
+                dF0 += viscous_flux_dgradient(pt, prim_second(Uh, G[k], m), k, vp.qcr)
+            dFv = viscous_flux_dgradient(pt, v, k, vp.qcr)
+            flux[i, q, c, 1 + k] = _supg_flux_dgradient(Uh, Am, tau_w, nu_w, sc_h, m, k) + dFv
+            for j in range(3):
+                E[j, 1 + k] = dFv[j, 4]
+        flux[i, q, c, 0] = _supg_flux_dstate(Uh, G, Q, GQ, tau_w, tZ, nu_w, w, sc_h, vs, v, m) + dF0
+        for j in range(3):
+            E[j, 0] = dF0[j, 4]
+        if energy.shape[0] > 0:
+            energy[i, q, c] = E
+        dv = wp.vec3d(v[1], v[2], v[3])
+        ds = sa.rho * m[0] + sa.nut * v[5] + sa.mu * dmu_dT * v[4] + wp.dot(sa.u, dv)
+        dsk = sa.Gu * dv + v[5] * sa.gnu + m[0] * sa.grho  # by the gradient in the three directions
+        if vs == 1:
+            ds -= m[0] * r1 + v[4] * r2
+        else:
+            for k in range(3):
+                dg = prim_second(Uh, G[k], m)
+                ds += sa.Gu[k, 0] * dg[1] + sa.Gu[k, 1] * dg[2] + sa.Gu[k, 2] * dg[3] + sa.gnu[k] * dg[5]
+        source[i, q, c] = w * wp.vec4d(ds, dsk[0], dsk[1], dsk[2])
 
 
 @wp.kernel
@@ -367,45 +449,27 @@ def _sa_strong_source_kernel(
     wd: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     Hp: wp.array(dtype=mat36d),
+    nq: int,
+    center: int,
     Sq: wp.array2d(dtype=vec6d),
     Sc: wp.array(dtype=vec6d),
 ):
-    """Add the SA source to the strong-residual source at the quadrature points and the cell center."""
+    """Add the SA source to the strong-residual source at the first ``nq`` quadrature points and, on request, the center."""
     e = wp.tid()
-    for q in range(Sq.shape[1]):
+    for q in range(nq):
         jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dN, q)))
         Xh = _interp_state(U, conn, e, N, q)
-        Uh = state_conservative(Xh, vs)
-        G = _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs))
-        d = wp.max(_interp_scalar(wd, conn, e, N, q), wp.float64(_D_FLOOR))
-        mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
-        gSx = wp.mat33d()
-        gSy = wp.mat33d()
-        gSz = wp.mat33d()
-        if vp.rc != 0:
-            Hq = _interp_hessian(Hp, conn, e, N, q)
-            gSx = _strain_gradient(Hq, 0)
-            gSy = _strain_gradient(Hq, 1)
-            gSz = _strain_gradient(Hq, 2)
+        G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dN, q), vs)
         s = Sq[e, q]
-        s[5] += sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
+        s[5] += _sa_source_at(state_conservative(Xh, vs), G, conn, e, N, q, wd, vp, Hp)
         Sq[e, q] = s
+    if center == 0:
+        return
     jinv_t = wp.transpose(wp.inverse(cell_jacobian(coords, conn, e, dNc, 0)))
     Xh = _interp_state(U, conn, e, Nc, 0)
-    Uh = state_conservative(Xh, vs)
-    G = _cons_gradient(_gradient(U, conn, e, jinv_t, dNc, 0), state_jacobian(Xh, vs))
-    d = wp.max(_interp_scalar(wd, conn, e, Nc, 0), wp.float64(_D_FLOOR))
-    mu = viscosity(_temperature_tangent(Uh, vec6d())[0], vp.law, vp.S)
-    gSx = wp.mat33d()
-    gSy = wp.mat33d()
-    gSz = wp.mat33d()
-    if vp.rc != 0:
-        Hq = _interp_hessian(Hp, conn, e, Nc, 0)
-        gSx = _strain_gradient(Hq, 0)
-        gSy = _strain_gradient(Hq, 1)
-        gSz = _strain_gradient(Hq, 2)
+    G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dNc, 0), vs)
     s = Sc[e]
-    s[5] += sa_source(Uh, G, d, mu, vp.c_mu, vp.ft2, vp.rc, gSx, gSy, gSz)
+    s[5] += _sa_source_at(state_conservative(Xh, vs), G, conn, e, Nc, 0, wd, vp, Hp)
     Sc[e] = s
 
 
@@ -456,6 +520,10 @@ class RANSDiscretization(NavierStokesDiscretization):
     """
 
     turbulent = True
+    # False while the coefficients of a residual at the same state are evaluated (see _strong_source_terms)
+    _sa_points: bool = True
+    _volume_residual_kernel = _rans_residual_kernel
+    _volume_linearization_kernel = _rans_linearization_kernel
 
     def __init__(
         self,
@@ -532,16 +600,31 @@ class RANSDiscretization(NavierStokesDiscretization):
         With RC they also hold the recovered velocity Hessian.
         """
         c = super().coefficients(U)
+        c.sa_in_source = self._sa_points
         if self.turbulence.rc:
             c.rc_hessian = self.velocity_hessian(U)
         return c
+
+    def _coefficients_for_residual(self, U: wp.array) -> CellCoefficients:
+        self._sa_points = False
+        try:
+            return self.coefficients(U)
+        finally:
+            self._sa_points = True
 
     def _wall_distance_dev(self) -> wp.array:
         return self._wd_dev
 
     def _strong_source_terms(self, U: wp.array):
-        """Reconstructed viscous-flux divergence plus the SA source (strong residual of the SUPG term)."""
+        """Reconstructed viscous-flux divergence plus the SA source (strong residual of the SUPG term).
+
+        The SA source at the cell centers is evaluated only for the shock sensor that reads it, and the one at the
+        quadrature points is left out while the coefficients of a residual at the same state are computed.
+        """
         base = super()._strong_source_terms(U)
+        sensor = self.settings.shock_capturing and self.settings.sc_method == "yzbeta"
+        if not (self._sa_points or sensor):
+            return base
         dev = self.device
         if base is None:
             center, points = {}, {}
@@ -557,30 +640,19 @@ class RANSDiscretization(NavierStokesDiscretization):
             ref = device_reference(ct, self.settings.degree, dev)
             wp.launch(_sa_strong_source_kernel, dim=conn.shape[0],
                       inputs=[self.dmesh.coords, conn, ref.N, ref.dN, ref.N_center, ref.dN_center, U, self._vs, self._wd_dev,
-                              self.viscous_params, Hp],
+                              self.viscous_params, Hp, points[ct].shape[1] if self._sa_points else 0, int(sensor)],
                       outputs=[points[ct], center[ct]], device=dev)
         return center, points
 
-    def _extra_residual(self, U: wp.array, R: wp.array, coeffs: CellCoefficients | None = None) -> None:
-        """Galerkin SA source term."""
-        Hp = self._rc_hessian(U, coeffs)
-        for ct, conn in self.dmesh.cells.items():
-            ref = device_reference(ct, self.settings.degree, self.device)
-            wp.launch(_sa_residual_kernel, dim=(conn.shape[0], conn.shape[1]),
-                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._wd_dev,
-                              self.viscous_params, Hp],
-                      outputs=[R], device=self.device)
+    def _physics_args(self, U: wp.array, coeffs: CellCoefficients) -> list:
+        """Further arguments of the volume kernels: those of the laminar equations, wall distance and RC Hessian.
 
-    def _extra_jacobian(self, U: wp.array, A: wps.BsrMatrix, coeffs: CellCoefficients | None = None) -> None:
-        """Jacobian of the Galerkin SA source term (exact; with RC, :math:`\\partial_k S_{ij}` held fixed)."""
-        Hp = self._rc_hessian(U, coeffs)
-        for ct, conn in self.dmesh.cells.items():
-            ref = device_reference(ct, self.settings.degree, self.device)
-            nv = conn.shape[1]
-            wp.launch(_sa_jacobian_kernel, dim=(conn.shape[0], nv, nv),
-                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, self._wd_dev,
-                              self.viscous_params, Hp, self.pattern.element_blocks[ct]],
-                      outputs=[A.values], device=self.device)
+        The Jacobian of the SA source is exact, except that with RC :math:`\\partial_k S_{ij}` is held fixed.
+        """
+        return [*super()._physics_args(U, coeffs), self._wd_dev, self._rc_hessian(U, coeffs)]
+
+    def _residual_args(self, coeffs: CellCoefficients) -> list:
+        return [int(not coeffs.sa_in_source)]
 
     def eddy_viscosity(self, U: wp.array) -> np.ndarray:
         """Nodal eddy viscosity :math:`\\mu_t/\\mu_\\infty`.

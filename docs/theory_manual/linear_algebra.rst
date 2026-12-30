@@ -26,9 +26,17 @@ restarted, right-preconditioned flexible GMRES (FGMRES) :cite:p:`saad1986`,
 implemented in :func:`rans_warp.linalg.krylov.fgmres` from Warp primitives:
 
 * Each cycle of :math:`m` (``restart``) iterations builds an Arnoldi basis
-  :math:`v_1,\dots,v_m` with modified Gram-Schmidt. The dot products use
-  :func:`rans_warp.linalg.reductions.inner_product` and the updates use
-  :func:`warp.fem.linalg.array_axpy`; all vectors stay on the device.
+  :math:`v_1,\dots,v_m` with classical Gram-Schmidt, applied twice: with
+  :math:`V_j = (v_1,\dots,v_j)`, :math:`h = V_j^T w`, :math:`w \leftarrow w - V_j h`,
+  then :math:`\delta h = V_j^T w`, :math:`w \leftarrow w - V_j\,\delta h`, and the
+  column of :math:`\bar H_m` is :math:`h + \delta h`. The second pass makes the
+  basis orthogonal to round-off :cite:p:`giraud2005`, which modified
+  Gram-Schmidt does not guarantee. The norm of the new vector follows from the
+  inner products of the second pass,
+  :math:`\|w\|^2 - \|\delta h\|^2`; if this loses digits (less than half of
+  :math:`\|w\|^2` is left) it is computed anew. The products with all vectors of
+  the basis are one kernel launch each (:mod:`rans_warp.linalg.block_vectors`), so
+  an iteration waits for the device twice instead of once per basis vector.
 * The update is :math:`x = x_0 + Z_m y` with :math:`y` minimizing
   :math:`\|\beta e_1 - \bar H_m y\|`, where the columns of :math:`Z_m` are the
   preconditioned directions :math:`z_j = M_j^{-1} v_j`. They are stored only if
@@ -278,7 +286,7 @@ of :math:`A` padded with zero blocks on that pattern, so the same
 level-scheduled kernels and graphs are used. The pattern is built once, on the
 host, by a breadth-first search from every row.
 
-The price is memory and parallelism. On the ONERA M6 hexahedral grid (46,417
+The price is memory (half with :ref:`sec-single-factors`) and parallelism. On the ONERA M6 hexahedral grid (46,417
 nodes, RCM order):
 
 .. list-table::
@@ -427,6 +435,76 @@ keeps the subdomain matrix, which it multiplies with. ``ilu0_iterative``,
 ``line``, ``line_gs`` and the block-Jacobi kinds do not factor in place: with a
 dual CFL number or on several partitions they hold one more matrix.
 
+.. _sec-single-factors:
+
+Factors in single precision
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The factors only have to approximate the matrix, and ILU(0) drops far more than
+the last digits of a double. With ``ilu_precision = "single"``
+(:attr:`~rans_warp.solver.ptc.PTCSettings.ilu_precision`; also in ``[adjoint]`` and
+``[lfd]``) the blocks of :math:`L`, :math:`U` and :math:`U_{ii}^{-1}` of ``ilu0``,
+``iluk``, ``ilub`` and ``ilu0_iterative`` are stored in single precision, half the
+memory. The default is ``"double"``.
+
+Only the stored numbers are rounded, by a relative :math:`6\times10^{-8}`:
+
+* The matrix, all vectors and the residuals stay in double precision, and so does every
+  operation of the factorization and of the triangular solves. GMRES measures its
+  convergence on :math:`\|b-Ax\|` with the double-precision matrix, so the solutions
+  reach the same tolerances, :math:`10^{-11}` included (tested), and the nonlinear
+  residual drops as far.
+* The preconditioner is the exact inverse of slightly different factors: still one
+  fixed matrix, linear to double-precision round-off, so one set of Krylov vectors is
+  enough as before (:ref:`sec-one-basis`).
+* The matrix to factor is built in the storage of the factors (:ref:`sec-staged`), so
+  the pseudo-time term, the residual smoothing and the scaling of the turbulence
+  unknown are added to blocks that are already rounded.
+
+What can change is the number of Krylov vectors. On ordinary cases it does by one or
+two (:doc:`../verification/index`). Where the factors amplify strongly, it depends on
+round-off in double precision too, and rounding to single precision moves it by more.
+Vectors of GMRES(80) to a tolerance of :math:`10^{-3}` with ILU(0), for four matrices of
+the turbulent flat plate (first cell :math:`2\times10^{-6}`), with the factors in double
+precision, in single precision, and in single precision with five random roundings:
+
+.. list-table::
+   :header-rows: 1
+
+   * - CFL number
+     - double
+     - single
+     - random roundings
+   * - :math:`6.7\times10^3`
+     - 150
+     - 150
+     - 68, 70, 72, 73, 77
+   * - :math:`9.0\times10^3`
+     - 79
+     - 133
+     - 80, 141, 143, 160, 318
+   * - :math:`1.2\times10^4`
+     - 146
+     - 141
+     - 146, 149, 152, 227, 230
+   * - :math:`1.3\times10^4`
+     - 139
+     - 145
+     - 80, 137, 144, 145, 148
+
+Single precision can thus cost vectors in a single solve of such a case. Over the whole
+flat plate run it did not (:doc:`../verification/index`). If the linear solves of
+a case reach ``linear_maxiter`` only in single precision, use the default.
+
+On a GPU the triangular solves gain time, but a factorization with fill takes longer: on
+ONERA M6 (L40S) the solves were 7 to 9 % faster and the set-up of ILU(1) and ILU(2) took 1.5
+times as long (:doc:`../verification/index`). On the high-lift wing of ``cases/HLPW6-TC1``, whose
+residual stalls in either precision, the only run with single precision converged worse than the
+one with double precision. The factors do not explain it: from the same two states and at CFL
+numbers of 100, :math:`10^3` and :math:`10^4`, the solves with double and single precision differ by at
+most three vectors and 6 % in the linear residual. Runs on a GPU differ by round-off, because the
+contributions of the cells are added in any order, and such a case magnifies that.
+
 On multiple GPUs, preconditioners act only within each partition (block
 Jacobi / additive Schwarz between partitions).
 
@@ -456,8 +534,8 @@ term, and the tolerance is much tighter than in a Newton step.
   :math:`D = \operatorname{diag}(1,1,1,1,1,C)`, as in the steady solver, and on its transpose
   :math:`D J^T D^{-1}`. The tolerance applies to the scaled residual.
 * **Preconditioner.** ILU(k), by default with :math:`k = 1`. ILU(0) does not converge on the
-  turbulent flat plate and takes almost twice the vectors on the ONERA M6 wing
-  (:ref:`sec-results-linearized`).
+  turbulent flat plate and takes almost twice the vectors on the ONERA M6 wing, where it is nevertheless the
+  fastest on a GPU (:ref:`sec-results-linearized`).
 
 For matching right-hand sides :math:`c \cdot x = b \cdot y`: a sensitivity computed both ways
 shows the error of the linear solves, because the two systems share no Krylov

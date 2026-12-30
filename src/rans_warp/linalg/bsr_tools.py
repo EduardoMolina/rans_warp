@@ -21,7 +21,25 @@ import warp.sparse as wps
 from rans_warp.mesh.connectivity import SparsityPattern, find_block
 from rans_warp.types import mat66d
 
-__all__ = ["BlockTranspose", "apply_dirichlet_rows", "csr_to_scipy"]
+__all__ = ["BlockTranspose", "apply_dirichlet_rows", "block_entries", "csr_to_scipy"]
+
+
+def block_entries(values: wp.array) -> wp.array:
+    """Scalar view of an array of ``mat66d`` blocks, for kernels that write single entries of them.
+
+    Parameters
+    ----------
+    values : warp.array
+        ``mat66d`` array of shape ``(n,)``.
+
+    Returns
+    -------
+    warp.array
+        ``float64`` array of shape ``(n, 6, 6)`` that shares its memory.
+    """
+    out = wp.array(ptr=values.ptr, dtype=wp.float64, shape=(values.shape[0], 6, 6), device=values.device, copy=False)
+    out._source = values  # keep the memory alive
+    return out
 
 
 @wp.kernel

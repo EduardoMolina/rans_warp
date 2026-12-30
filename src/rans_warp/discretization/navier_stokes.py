@@ -59,8 +59,10 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
+from rans_warp.discretization.element_matrix import mat34d
 from rans_warp.discretization.euler import (
-    BCKind, CGNS_BC_KINDS, CellCoefficients, EulerDiscretization, EulerSettings, _grad_n, _interp_state,
+    BCKind, CGNS_BC_KINDS, CellCoefficients, EulerDiscretization, EulerSettings, _cons_gradient, _grad_n,
+    _gradient, _interp_state, _row, _supg_flux, _supg_flux_dgradient, _supg_flux_dstate, _unit, mat86d,
 )
 from rans_warp.mesh.connectivity import find_block
 from rans_warp.mesh.elements import CellType, FaceType
@@ -69,10 +71,15 @@ from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.reference import REFERENCE_NODES, reference_face, shape_functions, shape_gradients
 from rans_warp.mesh.topology import _match, exterior_faces
 from rans_warp.physics.gas import GAMMA, FreeStream
+from rans_warp.physics.inviscid import flux_divergence, flux_tensor_tangent
 from rans_warp.physics.variables import (
-    prim_from_cons, primitive_from_conservative, state_conservative, state_jacobian, state_jacobian_dir,
+    cons_from_prim, prim_from_cons, prim_second, prim_tangent, primitive_from_conservative, state_conservative,
+    state_gradient, state_jacobian, state_jacobian_dir, state_tangent,
 )
-from rans_warp.physics.viscous import ViscousGas, ViscousParams, viscous_flux, viscous_flux_tangent, viscous_params
+from rans_warp.physics.viscous import (
+    ViscousGas, ViscousParams, viscous_flux, viscous_flux_dgradient, viscous_flux_dstate, viscous_flux_tangent, viscous_params,
+    viscous_point,
+)
 from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = ["NS_CGNS_BC_KINDS", "NavierStokesDiscretization"]
@@ -93,31 +100,6 @@ _MAX_NODES = 8  # nodes of the largest cell (hexahedron)
 # ----------------------------------------------------------------------------
 # Warp functions and kernels
 # ----------------------------------------------------------------------------
-@wp.func
-def _gradient(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), e: int, jinv_t: wp.mat33d,
-              dN: wp.array3d(dtype=wp.float64), q: int) -> mat36d:
-    """:math:`G_{jc} = \\partial_j U_c` at a quadrature point of a cell."""
-    G = mat36d()
-    for b in range(conn.shape[1]):
-        g = _grad_n(jinv_t, dN, q, b)
-        Ub = U[conn[e, b]]
-        for j in range(3):
-            for c in range(6):
-                G[j, c] += g[j] * Ub[c]
-    return G
-
-
-@wp.func
-def _row(G: mat36d, j: int) -> vec6d:
-    return vec6d(G[j, 0], G[j, 1], G[j, 2], G[j, 3], G[j, 4], G[j, 5])
-
-
-@wp.func
-def _cons_gradient(GX: mat36d, M: mat66d) -> mat36d:
-    """Conservative gradient :math:`\\partial_j U = M\\,\\partial_j X` (rows: directions)."""
-    return GX * wp.transpose(M)
-
-
 @wp.func
 def _col(M: mat66d, c: int) -> vec6d:
     return vec6d(M[0, c], M[1, c], M[2, c], M[3, c], M[4, c], M[5, c])
@@ -145,6 +127,26 @@ def _unit_tangent(U: vec6d, G: mat36d, M: mat66d, Hx: mat66d, Hy: mat66d, Hz: ma
     return viscous_flux_tangent(U, G, Nb * _col(M, c), _grad_tangent(M, Hx, Hy, Hz, Nb, gb, c), vp)
 
 
+@wp.func
+def _energy_flux(F: mat36d) -> wp.vec3d:
+    """Energy component of a flux tensor."""
+    return wp.vec3d(F[0, 4], F[1, 4], F[2, 4])
+
+
+@wp.func
+def _test_flux(g: wp.vec3d, P: mat36d, Fe: wp.vec3d, diffusive: wp.array(dtype=wp.int32), i: int) -> vec6d:
+    """Product of the gradient of node ``i``'s test function with the flux ``P``.
+
+    Nodes with ``diffusive[i] = 1`` (``wall_energy = "diffusive"``; an empty array: none) take the viscous part ``Fe``
+    of the energy flux instead of the whole.
+    """
+    F = g * P
+    if diffusive.shape[0] > 0:
+        if diffusive[i] != 0:
+            F = vec6d(F[0], F[1], F[2], F[3], wp.dot(g, Fe), F[5])
+    return F
+
+
 @wp.kernel
 def _viscous_residual_kernel(
     coords: wp.array(dtype=wp.vec3d),
@@ -154,26 +156,39 @@ def _viscous_residual_kernel(
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
     vs: int,
+    S: wp.array2d(dtype=vec6d),
+    Sz: wp.array2d(dtype=vec6d),
+    tau: wp.array(dtype=mat66d),
+    nu: wp.array(dtype=wp.float64),
+    sc_h: int,
     vp: ViscousParams,
+    diffusive: wp.array(dtype=wp.int32),
     R: wp.array(dtype=vec6d),
 ):
-    e, a = wp.tid()
-    acc = vec6d()
+    """Inviscid and viscous volume integrals of one cell (see ``_residual_kernel`` of the Euler discretization)."""
+    e = wp.tid()
+    nv = conn.shape[1]
+    acc = mat86d()
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
-        Xh = _interp_state(U, conn, e, N, q)
-        Fv = viscous_flux(state_conservative(Xh, vs),
-                          _cons_gradient(_gradient(U, conn, e, jinv_t, dN, q), state_jacobian(Xh, vs)), vp)
-        ga = _grad_n(jinv_t, dN, q, a)
         w = weights[q] * wp.determinant(J)
-        for c in range(6):
-            acc[c] += w * (ga[0] * Fv[0, c] + ga[1] * Fv[1, c] + ga[2] * Fv[2, c])
-    wp.atomic_add(R, conn[e, a], acc)
+        Xh = _interp_state(U, conn, e, N, q)
+        Uh = state_conservative(Xh, vs)
+        G = state_gradient(Xh, _gradient(U, conn, e, jinv_t, dN, q), vs)
+        Fv = viscous_flux(Uh, G, vp)
+        P = w * (_supg_flux(Uh, G, S[e, q] + Sz[e, q], tau[e], nu[e], sc_h) + Fv)
+        Fe = w * _energy_flux(Fv)
+        for a in range(8):
+            if a < nv:
+                acc[a] += _test_flux(_grad_n(jinv_t, dN, q, a), P, Fe, diffusive, conn[e, a]) - (w * N[q, a]) * S[e, q]
+    for a in range(8):
+        if a < nv:
+            wp.atomic_add(R, conn[e, a], acc[a])
 
 
-@wp.kernel
-def _viscous_jacobian_kernel(
+@wp.kernel(enable_backward=False)
+def _viscous_linearization_kernel(
     coords: wp.array(dtype=wp.vec3d),
     conn: wp.array2d(dtype=wp.int32),
     weights: wp.array(dtype=wp.float64),
@@ -181,34 +196,70 @@ def _viscous_jacobian_kernel(
     dN: wp.array3d(dtype=wp.float64),
     U: wp.array(dtype=vec6d),
     vs: int,
+    S: wp.array2d(dtype=vec6d),
+    Sz: wp.array2d(dtype=vec6d),
+    tau: wp.array(dtype=mat66d),
+    nu: wp.array(dtype=wp.float64),
+    sc_h: int,
     vp: ViscousParams,
-    blocks: wp.array2d(dtype=wp.int32),
-    values: wp.array(dtype=mat66d),
+    diffusive: wp.array(dtype=wp.int32),
+    first: int,
+    grad: wp.array3d(dtype=wp.vec3d),
+    flux: wp.array4d(dtype=mat36d),
+    source: wp.array3d(dtype=wp.vec4d),
+    energy: wp.array3d(dtype=mat34d),
 ):
-    e, a, b = wp.tid()
-    acc = mat66d()
-    nc = 5  # laminar F^v does not depend on (and has no) sixth component
-    if vp.turb != 0:
-        nc = 6
-    for q in range(weights.shape[0]):
-        J = cell_jacobian(coords, conn, e, dN, q)
-        jinv_t = wp.transpose(wp.inverse(J))
-        Xh = _interp_state(U, conn, e, N, q)
-        GX = _gradient(U, conn, e, jinv_t, dN, q)
-        Uh = state_conservative(Xh, vs)
-        M = state_jacobian(Xh, vs)
-        G = _cons_gradient(GX, M)
-        Hx = state_jacobian_dir(Xh, _row(GX, 0), vs)
-        Hy = state_jacobian_dir(Xh, _row(GX, 1), vs)
-        Hz = state_jacobian_dir(Xh, _row(GX, 2), vs)
-        ga = _grad_n(jinv_t, dN, q, a)
-        gb = _grad_n(jinv_t, dN, q, b)
-        w = weights[q] * wp.determinant(J)
-        for c in range(nc):
-            dF = _unit_tangent(Uh, G, M, Hx, Hy, Hz, N[q, b], gb, c, vp)
-            for r in range(nc):
-                acc[r, c] = acc[r, c] + w * (ga[0] * dF[0, r] + ga[1] * dF[1, r] + ga[2] * dF[2, r])
-    wp.atomic_add(values, blocks[e, a * conn.shape[1] + b], acc)
+    """Derivatives of the flux at one quadrature point by the unknowns and their gradients.
+
+    See :mod:`rans_warp.discretization.element_matrix`.
+    """
+    i, q = wp.tid()
+    e = first + i
+    J = cell_jacobian(coords, conn, e, dN, q)
+    Ji = wp.transpose(wp.inverse(J))
+    w = weights[q] * wp.determinant(J)
+    Uh = _interp_state(U, conn, e, N, q)
+    G = _gradient(U, conn, e, Ji, dN, q)
+    Q = Uh  # primitive state and gradient
+    GQ = G
+    if vs == 1:
+        Uh = cons_from_prim(Q)
+        G = state_gradient(Q, GQ, 1)
+    else:
+        Q = prim_from_cons(Uh)
+        GQ = wp.matrix_from_rows(prim_tangent(Uh, G[0]), prim_tangent(Uh, G[1]), prim_tangent(Uh, G[2]))
+    tau_w = w * tau[e]  # the derivatives are linear in these: the weight costs nothing per direction
+    nu_w = w * nu[e]
+    vw = vp
+    vw.c_mu = w * vp.c_mu
+    vw.c_q = w * vp.c_q
+    vw.c_qt = w * vp.c_qt
+    pt = viscous_point(Q, GQ, wp.float64(0.0), vw)
+    tZ = tau_w * (flux_divergence(Uh, G) - S[e, q] - Sz[e, q])
+    for a in range(conn.shape[1]):
+        grad[i, q, a] = _grad_n(Ji, dN, q, a)
+    for c in range(flux.shape[2]):  # see _linearization_kernel
+        v = _unit(c)  # change of the primitive state and of one primitive gradient
+        m = v  # change of the conservative state
+        if vs == 1:
+            m = state_tangent(Q, v, 1)
+        else:
+            v = prim_tangent(Uh, m)
+        Am = flux_tensor_tangent(Uh, m)
+        E = mat34d()  # viscous part of the energy flux
+        dF0 = viscous_flux_dstate(pt, v, wp.float64(0.0))
+        for k in range(3):
+            if vs != 1:  # the primitive gradient changes with the state
+                dF0 += viscous_flux_dgradient(pt, prim_second(Uh, G[k], m), k, 0)
+            dFv = viscous_flux_dgradient(pt, v, k, 0)
+            flux[i, q, c, 1 + k] = _supg_flux_dgradient(Uh, Am, tau_w, nu_w, sc_h, m, k) + dFv
+            for j in range(3):
+                E[j, 1 + k] = dFv[j, 4]
+        flux[i, q, c, 0] = _supg_flux_dstate(Uh, G, Q, GQ, tau_w, tZ, nu_w, w, sc_h, vs, v, m) + dF0
+        for j in range(3):
+            E[j, 0] = dF0[j, 4]
+        if energy.shape[0] > 0:
+            energy[i, q, c] = E
 
 
 @wp.func
@@ -217,7 +268,7 @@ def _center_flux(U: wp.array(dtype=vec6d), conn: wp.array2d(dtype=wp.int32), e: 
                  vp: ViscousParams) -> mat36d:
     Xc = _interp_state(U, conn, e, Nc, 0)
     return viscous_flux(state_conservative(Xc, vs),
-                        _cons_gradient(_gradient(U, conn, e, jinv_t, dNc, 0), state_jacobian(Xc, vs)), vp)
+                        state_gradient(Xc, _gradient(U, conn, e, jinv_t, dNc, 0), vs), vp)
 
 
 @wp.func
@@ -421,7 +472,7 @@ def _viscous_bc_residual_kernel(
         n = face_area_vector(coords, faces, f, dN, q)
         Xh = _face_state(U, own, fN, f, q)
         Fv = viscous_flux(state_conservative(Xh, vs),
-                          _cons_gradient(_face_gradient(U, own, fG, f, q), state_jacobian(Xh, vs)), vp)
+                          state_gradient(Xh, _face_gradient(U, own, fG, f, q), vs), vp)
         w = weights[q] * N[q, a]
         for c in range(6):
             acc[c] -= w * (n[0] * Fv[0, c] + n[1] * Fv[1, c] + n[2] * Fv[2, c])
@@ -625,8 +676,8 @@ class NavierStokesDiscretization(EulerDiscretization):
 
     cgns_bc_kinds = NS_CGNS_BC_KINDS
     viscous = True
-    #: Whether the equations include the Spalart-Allmaras model (set by the RANS subclass).
-    turbulent = False
+    _volume_residual_kernel = _viscous_residual_kernel
+    _volume_linearization_kernel = _viscous_linearization_kernel
 
     def __init__(
         self,
@@ -730,11 +781,9 @@ class NavierStokesDiscretization(EulerDiscretization):
     def _law_args(self) -> list:
         return [self.viscous_params]
 
-    def _extra_residual(self, U: wp.array, R: wp.array, coeffs: CellCoefficients | None = None) -> None:
-        """Add further volume terms to the residual before the strong rows are replaced (none here)."""
-
-    def _extra_jacobian(self, U: wp.array, A: wps.BsrMatrix, coeffs: CellCoefficients | None = None) -> None:
-        """Add the Jacobian of :meth:`_extra_residual` (none here)."""
+    def _physics_args(self, U: wp.array, coeffs: CellCoefficients) -> list:
+        """Further arguments of the volume kernels: viscous coefficients and the nodes of ``wall_energy = "diffusive"``."""
+        return [*self._law_args(), self._diffusive_mask]
 
     # ------------------------------------------------------- strong conditions
     def _setup_walls(self, wall_temperature, wall_velocity) -> None:
@@ -795,6 +844,13 @@ class NavierStokesDiscretization(EulerDiscretization):
         self.wall_temperature = T_w
         self._strong_rows, self._strong_coef, self._strong_dirichlet = rows, coef, dirichlet.astype(bool)
         s, dev = strong_nodes, self.device
+        if self.settings.wall_energy == "diffusive":
+            adiabatic = self.wall_nodes[~iso[self.wall_nodes]].astype(np.int32)
+            if len(adiabatic):
+                self._diffusive_nodes = wp.array(adiabatic, dtype=wp.int32, device=dev)
+                mask = np.zeros(n, dtype=np.int32)
+                mask[adiabatic] = 1
+                self._diffusive_mask = wp.array(mask, dtype=wp.int32, device=dev)
         self._strong_dev = (
             wp.array(s, dtype=wp.int32, device=dev),
             wp.array(rows[s], dtype=vec6d, device=dev),
@@ -887,11 +943,6 @@ class NavierStokesDiscretization(EulerDiscretization):
         """
         R = super().residual(U, coeffs, out)
         deg, law = self.settings.degree, self._law_args()
-        for ct, conn in self.dmesh.cells.items():
-            ref = device_reference(ct, deg, self.device)
-            wp.launch(_viscous_residual_kernel, dim=(conn.shape[0], conn.shape[1]),
-                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, *law], outputs=[R],
-                      device=self.device)
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
             active, own, fN, fG = self._face_tables[ft]
@@ -899,7 +950,6 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, self._vs,
                               *law],
                       outputs=[R], device=self.device)
-        self._extra_residual(U, R, coeffs)
         if strong and len(self.strong_nodes):
             wp.launch(_strong_bc_residual_kernel, dim=len(self.strong_nodes), inputs=[*self._strong_dev, U, self.Ub],
                       outputs=[R], device=self.device)
@@ -925,13 +975,6 @@ class NavierStokesDiscretization(EulerDiscretization):
         """
         A = super().jacobian(U, coeffs, out)
         deg, law = self.settings.degree, self._law_args()
-        for ct, conn in self.dmesh.cells.items():
-            ref = device_reference(ct, deg, self.device)
-            nv = conn.shape[1]
-            wp.launch(_viscous_jacobian_kernel, dim=(conn.shape[0], nv, nv),
-                      inputs=[self.dmesh.coords, conn, ref.weights, ref.N, ref.dN, U, self._vs, *law,
-                              self.pattern.element_blocks[ct]],
-                      outputs=[A.values], device=self.device)
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
             active, own, fN, fG = self._face_tables[ft]
@@ -939,7 +982,6 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, self._vs,
                               *law, self.pattern.offsets, self.pattern.columns],
                       outputs=[A.values], device=self.device)
-        self._extra_jacobian(U, A, coeffs)
         if len(self.strong_nodes):
             wp.launch(_strong_bc_jacobian_kernel, dim=len(self.strong_nodes),
                       inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],

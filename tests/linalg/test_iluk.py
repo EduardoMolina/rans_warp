@@ -191,6 +191,25 @@ def test_rejects_unknown_ordering(cpu_device):
         BlockILUK(pat, 1, "nope")
 
 
+@pytest.mark.parametrize("ordering", ["mesh", "multicolor"])
+def test_single_precision_with_every_option(ordering, cpu_device):
+    """Stored in single precision, the sweeps of a level, of a component and of all rows still agree to the last bit."""
+    pat = build_sparsity(box_mesh("tet", 3).to_device(cpu_device))
+    A, _ = _random_matrix(pat, dominance=14.0)
+    b = wp.array(np.random.default_rng(3).standard_normal((pat.n_rows, 6)), dtype=vec6d, device=cpu_device)
+    out = []
+    for precision, options in (("double", {}), ("single", {}), ("single", {"sequential": False}), ("single", {"component_threads": True})):
+        x = wp.zeros(pat.n_rows, dtype=vec6d, device=cpu_device)
+        ilu = BlockILUK(pat, 1, ordering, precision=precision, **options).factorize(A)
+        assert ilu.LU.numpy().dtype == {"double": np.float64, "single": np.float32}[precision]
+        ilu.apply(b, x)
+        out.append(x.numpy())
+    np.testing.assert_allclose(out[1], out[0], rtol=1e-4, atol=1e-7 * np.abs(out[0]).max())
+    assert not np.array_equal(out[1], out[0])
+    np.testing.assert_array_equal(out[2], out[1])
+    np.testing.assert_allclose(out[3], out[1], rtol=1e-10, atol=1e-13 * np.abs(out[0]).max())
+
+
 @pytest.mark.parametrize("level", [0, 1])
 def test_sequential_sweeps_are_the_levels(level, cpu_device):
     """One thread over all rows gives the level-scheduled factors and solution bit by bit."""

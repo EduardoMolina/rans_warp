@@ -153,8 +153,13 @@ entropy fix,
    \qquad \delta = \epsilon\, c\, |\mathbf n|,
 
 with :math:`\epsilon` = :attr:`~rans_warp.discretization.euler.EulerSettings.entropy_fix`
-(default 0.1). The :math:`6\times 6` inverse uses
-:func:`warp.fem.linalg.inverse_qr`. This definition follows
+(default 0.1). In the variables
+:math:`(\delta p/a, \rho\,\delta\mathbf u)` the sum of the
+:math:`|A_n|` is a symmetric positive definite :math:`4\times 4` matrix, and
+:math:`\delta\rho - \delta p/a^2` decouples from them, so
+:func:`~rans_warp.physics.inviscid.abs_jacobian_inverse` gets
+:math:`\tau_e` from a small :math:`LDL^T` factorization without pivoting. This
+definition follows
 :cite:t:`anderson2018` without the time-step term, which arrives with the
 unsteady solver; the viscous term is described in :ref:`sec-viscous-terms`.
 
@@ -349,8 +354,8 @@ derivative of the SUPG term needs the second derivative of the flux,
    = A'_{\nabla\phi_a}[w]\, \phi_b,
    \qquad A'_{\mathbf n}[w] = \frac{\partial (A_{\mathbf n}(U)\,w)}{\partial U},
 
-which is evaluated with
-:func:`rans_warp.physics.inviscid.flux_jacobian_dir`, using the symmetry of
+which is evaluated without forming a matrix
+(:func:`rans_warp.physics.inviscid.flux_tensor_second`), using the symmetry of
 the second derivative of the flux. Freezing :math:`\nu_e` makes the assembled
 Newton method converge only linearly near the solution of a flow with
 shocks. The nonlinear solver therefore switches to Jacobian-free products of
@@ -566,6 +571,18 @@ moves). On isothermal walls the energy equation is replaced as well, by
 * On adiabatic walls the energy equation is kept too. Its natural boundary
   condition is :math:`\mathbf q\cdot\mathbf n = 0`, since the work
   :math:`u_i\tau_{ij}n_j` vanishes at a wall at rest.
+* With ``wall_energy = "diffusive"`` the energy equation of adiabatic wall nodes
+  keeps the viscous terms only,
+
+  .. math::
+
+     R_{i,4} = \int_\Omega \nabla\phi_i\cdot(\boldsymbol\tau\mathbf u - \mathbf q)\,d\Omega
+
+  (and the body source, if any), without the convective, SUPG and
+  shock-capturing terms. No energy is convected through a wall at rest, so the
+  convective flux grows from zero across the first cells and the dropped terms
+  act like a wall heat flux of second order in their height. See
+  :ref:`sec-cold-wall-nodes` for the reason.
 * ``dirichlet`` markers replace all equations: :math:`R_i = U_i - U_{b,i}`.
   Their faces carry the far-field flux, which only the free rows of nodes
   shared with other markers see.
@@ -583,6 +600,28 @@ are :math:`R_{i,1+k} = u_{k,i} - u_{w,k}`, :math:`R_{i,4} = T_i - T_w`
 the adiabatic wall temperature as their unknowns. The initial state keeps
 the free-stream pressure at all wall nodes; with conservative unknowns
 isothermal wall nodes keep the free-stream density instead.
+
+.. _sec-cold-wall-nodes:
+
+Cold wall nodes
+^^^^^^^^^^^^^^^
+
+The full energy equation of an adiabatic wall node has no lower bound for its
+temperature where the first cells are coarse along the wall. The discrete
+continuity equation only makes the mass flux through the first cell layer
+vanish on average around the node. At a blunt trailing edge two cells high the
+nodes above the corners move with the wake, and the node above the middle
+moves towards the wall in return. Fluid enters the row of the middle wall node
+at its own temperature and leaves it at the temperature of the warmer corners,
+which takes heat from the node, and more of it the colder the node is. Only
+heat conduction opposes this. It loses when the Peclet number of the flow
+normal to the wall in the first cell, :math:`\rho |u_n| c_p h/k`, exceeds about
+one. The temperature then falls towards zero, the density grows without bound,
+and the continuity equation of the node has no solution.
+
+This was found on the CRM wing-body of DPW-8 (:doc:`../verification/index`),
+where :math:`|u_n| = 0.05\,a_\infty` one cell (:math:`y^+ \approx 1`) above the
+trailing-edge base. The diffusive form removes the exchange from the row.
 
 Wall forces
 ^^^^^^^^^^^
@@ -634,10 +673,12 @@ The Jacobian blocks of :eq:`eq-ns-residual` are
 
 where :math:`\delta F^v` is the forward-mode tangent of
 :func:`rans_warp.physics.viscous.viscous_flux_tangent`. The tangent is
-hand-written and checked against complex-step derivatives. Each quadrature
-point and node pair needs five tangent evaluations, because the flux does
-not depend on :math:`\rho\tilde\nu`. The boundary integral is linearized the
-same way, over the nodes of the owning cell. Two checks
+hand-written and checked against complex-step derivatives. The volume integrals
+use its parts, the derivatives by the state and by the gradient in one direction
+(:func:`rans_warp.physics.viscous.viscous_flux_dstate`,
+:func:`rans_warp.physics.viscous.viscous_flux_dgradient`), as described in
+:ref:`sec-element-integration`. The boundary integral is linearized with the
+tangent, over the nodes of the owning cell. Two checks
 (``tests/discretization/test_navier_stokes.py``):
 
 * the assembled Jacobian matches central differences of the residual, with
@@ -645,12 +686,29 @@ same way, over the nodes of the owning cell. Two checks
 * the momentum block of a fluid at rest equals the compressible Stokes
   stiffness matrix that ``warp.fem`` assembles on tetrahedra and hexahedra.
 
+.. _sec-element-integration:
+
 Element integration
 -------------------
 
 The residual and Jacobian are computed in raw Warp kernels, one launch per
-element type: one thread per element and test node for the residual, and
-one per element and (test, trial) node pair for the Jacobian. Residual
+element type for the residual, with one thread per element. The volume
+integrand depends on the unknowns :math:`X` of an element only through their
+value and gradient at the quadrature point, whatever the number of nodes. With
+the flux tensor :math:`P` that multiplies :math:`\nabla\phi_a` and the source
+:math:`s`, a block of the element matrix is
+
+.. math::
+
+   K_{ab} = \sum_q w_q \Big[\nabla\phi_a\cdot\Big(\phi_b\,\frac{\partial P}{\partial X}
+      + \partial_k\phi_b\,\frac{\partial P}{\partial(\partial_k X)}\Big)
+      - \phi_a\Big(\phi_b\,\frac{\partial s}{\partial X}
+      + \partial_k\phi_b\,\frac{\partial s}{\partial(\partial_k X)}\Big)\Big] .
+
+A first kernel evaluates these derivatives once per quadrature point, along the
+six components of :math:`X` and of its gradient in each direction, and a second
+one, the same for all equations, combines them for every pair of nodes
+(:mod:`rans_warp.discretization.element_matrix`). Residual
 contributions are scattered to the nodes with atomic adds. Jacobian blocks
 are scattered into the fixed BSR pattern, whose element-to-block map is built
 once at setup. Boundary faces have their own kernels, one per face type. The

@@ -48,11 +48,11 @@ import warp.sparse as wps
 
 from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.discretization.euler import (
-    CellCoefficients, EulerDiscretization, ShockParams, _center_diffusivities, _enthalpy_grad, _grad_n, _gradient_matrix,
-    _interp_scalar, _interp_state, _mat83d, _node_gradients, _sa_stiffness, _shock_viscosity, _strong_residual,
-    _temperature,
+    CellCoefficients, EulerDiscretization, ShockParams, _center_diffusivities, _cons_gradient, _enthalpy_grad, _grad_n,
+    _gradient, _gradient_matrix, _interp_scalar, _interp_state, _mat83d, _node_gradients, _row, _sa_stiffness,
+    _shock_viscosity, _strong_residual, _temperature,
 )
-from rans_warp.discretization.navier_stokes import _cons_gradient, _gradient, _row, _strong_bc_jacobian_kernel
+from rans_warp.discretization.navier_stokes import _strong_bc_jacobian_kernel
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
 from rans_warp.physics.inviscid import abs_jacobian_apply, flux_jacobian
@@ -270,10 +270,14 @@ def _coefficient_jacobian_kernel(
     hs: wp.array(dtype=wp.float64),
     vp: ViscousParams,
     wd: wp.array(dtype=wp.float64),
+    diffusive: wp.array(dtype=wp.int32),
     blocks: wp.array2d(dtype=wp.int32),
     values: wp.array(dtype=mat66d),
 ):
-    """Add the derivatives through tau, the shock-capturing viscosity and the SA source of the strong residual."""
+    """Add the derivatives through tau, the shock-capturing viscosity and the SA source of the strong residual.
+
+    ``diffusive``: 1 at nodes whose energy equation has none of these terms (``wall_energy``; ``None``: no such nodes).
+    """
     e, a = wp.tid()
     nv = conn.shape[1]
     zero = wp.float64(0.0)
@@ -292,6 +296,9 @@ def _coefficient_jacobian_kernel(
     rv = vec6d()  # factors of the derivatives of the diagonal terms of T: mean flow, SA
     rs = vec6d()
     rn = vec6d()  # factor of the derivative of nu_e
+    no_energy = 0
+    if diffusive.shape[0] > 0:
+        no_energy = diffusive[conn[e, a]]
     for q in range(weights.shape[0]):
         J = cell_jacobian(coords, conn, e, dN, q)
         jinv_t = wp.transpose(wp.inverse(J))
@@ -309,10 +316,15 @@ def _coefficient_jacobian_kernel(
             gsc = ga[0] * gx + ga[1] * gy + ga[2] * gz
             if sc_h != 0:
                 gsc = _enthalpy_grad(Uh, gsc)
+            if no_energy != 0:
+                gsc[4] = zero
             rn += w * gsc
         if supg == 0:
             continue
         At = w * (flux_jacobian(Uh, ga) * tau[e])
+        if no_energy != 0:
+            for c in range(6):
+                At[4, c] = zero
         y = tau[e] * _strong_residual(Uh, gx, gy, gz, S[e, q] + Sz[e, q])
         for r in range(6):
             z = _row6(At, r)
@@ -422,7 +434,8 @@ def exact_jacobian(disc: EulerDiscretization | DistributedDiscretization, U: wp.
                   inputs=[disc.dmesh.coords, conn, ref.weights, ref.N, ref.dN, ref.N_center, ref.dN_center, U, disc._vs,
                           disc._source_q[ct], disc._strong_source(coeffs, ct), disc._source_c[ct], coeffs.tau[ct],
                           wp.float64(st.entropy_fix), int(supg), disc._shock_params(), disc._sc_enthalpy,
-                          disc._shock_width(ct), *disc._viscous_coefficient_args(), disc.pattern.element_blocks[ct]],
+                          disc._shock_width(ct), *disc._viscous_coefficient_args(), disc._diffusive_mask,
+                          disc.pattern.element_blocks[ct]],
                   outputs=[A.values], device=disc.device)
     if disc.viscous and len(disc.strong_nodes):  # the replaced rows have no such terms
         wp.launch(_strong_bc_jacobian_kernel, dim=len(disc.strong_nodes),

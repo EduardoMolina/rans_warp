@@ -170,7 +170,8 @@ def test_jfnk_operator_ignores_y_when_beta_is_zero(cpu_device):
     op.matvec(x, ref, ref, 1.0, 0.0)
     y = wp.array(np.full((n, 6), np.nan), dtype=vec6d, device=cpu_device)
     op.matvec(x, y, y, 1.0, 0.0)
-    np.testing.assert_array_equal(y.numpy(), ref.numpy())
+    # on a GPU two residuals differ by round-off, which the finite difference divides by its small step
+    np.testing.assert_allclose(y.numpy(), ref.numpy(), rtol=0, atol=0 if cpu_device.is_cpu else 1e-6 * np.abs(ref.numpy()).max())
 
 
 @pytest.mark.parametrize("norm", ["state", "scaled"])
@@ -466,8 +467,13 @@ def test_ptc_attempts_of_clean_steps_and_history_columns(cpu_device, tmp_path, c
 @pytest.mark.parametrize("controller", ["ser", "ahrabi"])
 def test_ptc_restart_continues_bitwise(controller, cpu_device):
     """A run stopped after k steps and continued from its state and restart_state() repeats the
-    uninterrupted run exactly: same steps, CFL numbers, residuals and final state."""
+    uninterrupted run: same steps, CFL numbers, residuals and final state, bitwise on the CPU. On a GPU two
+    runs differ by round-off, because the contributions of the cells are added in any order."""
     from rans_warp.solver.ptc import PTCRestart
+
+    def same(a, b, rtol, atol=0.0):
+        exact = cpu_device.is_cpu
+        np.testing.assert_allclose(a, b, rtol=0.0 if exact else rtol, atol=0.0 if exact else atol)
 
     disc, _ = _mms_problem("mixed", 3, cpu_device, variables="primitive")
     kw = dict(rel_tol=1e-10, max_iterations=60)
@@ -483,17 +489,21 @@ def test_ptc_restart_continues_bitwise(controller, cpu_device):
     a = solve_ptc(disc, disc.freestream_state(), PTCSettings(**{**kw, "max_iterations": k}))
     assert not a.converged and a.iteration == k
     s = a.restart_state()
-    assert s == PTCRestart(k, full.history[k].cfl, full.initial_residual)
+    assert isinstance(s, PTCRestart) and s.iteration == k
+    same(s.initial_residual, full.initial_residual, 1e-10)
+    same(s.cfl, full.history[k].cfl, 1e-4)
     U0 = wp.array(a.U.numpy(), dtype=vec6d, device=cpu_device)
     b = solve_ptc(disc, U0, st, restart=s)
-    assert b.converged and b.first_iteration == k and b.initial_residual == full.initial_residual
-    assert b.start_residual == a.residual == full.history[k - 1].residual
+    assert b.converged and b.first_iteration == k and b.initial_residual == a.initial_residual
+    same(b.start_residual, a.residual, 1e-10)  # the same state
+    same(a.residual, full.history[k - 1].residual, 1e-6)  # the states of two runs: JFNK magnifies the round-off
     assert [h.iteration for h in b.history] == [h.iteration for h in full.history[k:]]
-    assert [h.cfl for h in a.history + b.history] == [h.cfl for h in full.history]
-    assert [h.residual for h in a.history + b.history] == [h.residual for h in full.history]
+    same([h.cfl for h in a.history + b.history], [h.cfl for h in full.history], 1e-4)
+    same([h.residual for h in a.history + b.history], [h.residual for h in full.history], 1e-6, 1e-13)
     assert [h.operator for h in a.history + b.history] == [h.operator for h in full.history]
-    np.testing.assert_array_equal(b.U.numpy(), full.U.numpy())
-    assert b.cfl == full.cfl and b.iteration == full.iteration
+    same(b.U.numpy(), full.U.numpy(), 0.0, 1e-11)
+    same(b.cfl, full.cfl, 1e-4)
+    assert b.iteration == full.iteration
 
 
 def test_ptc_restart_options_and_checkpoint(cpu_device):

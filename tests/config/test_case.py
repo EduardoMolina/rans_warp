@@ -1,6 +1,7 @@
 """Tests of case files, the run driver and the ``rans-warp run`` command."""
 
 import csv
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -8,13 +9,13 @@ import pytest
 import pyvista as pv
 
 from rans_warp.cli import main
-from rans_warp.config.case import CaseError, load_case, parse_case
+from rans_warp.config.case import CaseError, ParallelConfig, load_case, parse_case
 from rans_warp.discretization.euler import BCKind
-from rans_warp.io.mesh_io import write_mesh
+from rans_warp.io.mesh_io import read_mesh, write_mesh
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.physics.gas import FreeStream
 from rans_warp.post.fields import flow_fields
-from rans_warp.solver.driver import run_case
+from rans_warp.solver.driver import build_discretization, build_distributed_discretization, initial_state, run_case
 
 CASE = """
 [mesh]
@@ -87,6 +88,8 @@ def test_parse_case(tmp_path):
     ({"mesh": {"file": "m.su2"}, "output": {"restart_interval": -1}}, "restart_interval"),
     ({"mesh": {"file": "m.su2"}, "solver": {"restart_cfl": 10.0}}, "'restart_cfl' needs 'restart'"),
     ({"mesh": {"file": "m.su2"}, "solver": {"restart": "r.h5", "restart_cfl": -1.0}}, r"Invalid \[solver\]"),
+    ({"mesh": {"file": "m.su2"}, "solver": {"initial_layer": 1.0}}, "initial_layer needs equations = 'rans'"),
+    ({"mesh": {"file": "m.su2"}, "solver": {"initial_layer": -1.0}}, "initial_layer must be"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes"}}, "needs 'reynolds'"),
     ({"mesh": {"file": "m.su2"}, "flow": {"reynolds": 1e6}}, "only used with"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1e6, "viscosity_law": "x"}},
@@ -98,6 +101,8 @@ def test_parse_case(tmp_path):
       "walls": {"w": {"temperature": -1.0}}}, r"Invalid \[walls.w\]"),
     ({"mesh": {"file": "m.su2"}, "boundaries": {"w": "noslip"}}, "Unknown boundary condition"),
     ({"mesh": {"file": "m.su2"}, "solver": {"cfl": 3}}, r"Unknown key\(s\) in \[solver\]"),
+    ({"mesh": {"file": "m.su2"}, "solver": {"preconditioner": "line", "ilu_precision": "single"}},
+     r"Invalid \[solver\].*ilu_precision"),
     ({"mesh": {"file": "m.su2"}, "discretization": {"stabilization": "gls"}}, r"Invalid \[discretization\]"),
     ({"mesh": {"file": "m.su2"}, "runtime": {"threads": 4}}, r"Unknown key\(s\) in \[runtime\]"),
     ({"mesh": {"file": "m.su2"}, "flow": {"mach": -1.0}}, None),
@@ -263,6 +268,34 @@ def test_rans_case(tmp_path):
     assert summary["turbulence_model"] == "SA-neg-noft2"
     assert summary["forces"]["CD_viscous"] > 0.0  # skin friction drags the plate
     assert result.forces.CD == pytest.approx(summary["forces"]["CD"])
+
+
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_initial_layer(tmp_path, variables):
+    """``initial_layer`` slows the initial flow near walls at the free-stream p and T, on one or two partitions."""
+    from rans_warp.mesh.generators import flat_plate_mesh
+
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 8), beta_y=4.0))
+    path = tmp_path / "case.toml"
+    path.write_text(RANS_CASE.replace("[solver]", "[solver]\ninitial_layer = 0.05").replace(
+        "[discretization]", f'[discretization]\nvariables = "{variables}"'))
+    case = load_case(path)
+    assert case.initial_layer == 0.05
+    mesh = read_mesh(case.mesh.file)
+    disc = build_discretization(case, mesh, device="cpu")
+    U, U0 = disc.conservative(initial_state(case, disc)), disc.conservative(disc.freestream_state())
+    f = np.tanh(disc.wall_distance / 0.05)
+    assert f.min() == 0.0 and f.max() > 0.9
+    np.testing.assert_allclose(U[:, 0], U0[:, 0], rtol=1e-12)
+    np.testing.assert_allclose(U[:, 1:4], f[:, None] * U0[:, 1:4], atol=1e-12)
+    np.testing.assert_allclose(U[:, 5], f * U0[:, 5], atol=1e-12)
+    p, p0 = (u[:, 4] - 0.5 * np.sum(u[:, 1:4] ** 2, axis=1) / u[:, 0] for u in (U, U0))
+    np.testing.assert_allclose(p, p0, rtol=1e-12)
+    two = replace(case, parallel=ParallelConfig(partitions=2, devices=["cpu"]))
+    dist = build_distributed_discretization(two, mesh)
+    np.testing.assert_allclose(dist.conservative(initial_state(two, dist)), U, atol=1e-12)
+    off = replace(case, initial_layer=0.0)
+    np.testing.assert_array_equal(disc.conservative(initial_state(off, disc)), U0)
 
 
 def test_run_case_rcm_same_forces(tmp_path):

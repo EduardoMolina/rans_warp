@@ -7,6 +7,7 @@ import warp as wp
 from rans_warp.physics import viscous as vis
 from rans_warp.physics.gas import GAMMA, primitive_to_conservative
 from rans_warp.physics.sa_neg import SAModel
+from rans_warp.physics.variables import prim_from_cons, prim_second, prim_tangent
 from rans_warp.types import mat36d, vec6d
 
 MACH = 0.6
@@ -165,3 +166,31 @@ def test_qcr2000_zero_gradient(device):
     F0, _, _, _ = _evaluate(gas, U, G, dU, dG, device, SAModel())
     np.testing.assert_allclose(F, F0, rtol=1e-13, atol=1e-15)
     assert np.all(np.isfinite(dF))
+
+
+@wp.kernel
+def _partials_kernel(U: wp.array(dtype=vec6d), G: wp.array(dtype=mat36d), dU: wp.array(dtype=vec6d),
+                     dG: wp.array(dtype=mat36d), vp: vis.ViscousParams, dF: wp.array(dtype=mat36d)):
+    i = wp.tid()
+    Q = prim_from_cons(U[i])
+    GQ = mat36d()
+    for j in range(3):
+        GQ[j] = prim_tangent(U[i], G[i][j])
+    s = vis.viscous_point(Q, GQ, U[i][5], vp)
+    d = vis.viscous_flux_dstate(s, prim_tangent(U[i], dU[i]), dU[i][5])
+    for k in range(3):  # change of the primitive gradient, by that of the conservative gradient and of the state
+        d += vis.viscous_flux_dgradient(s, prim_tangent(U[i], dG[i][k]) + prim_second(U[i], G[i][k], dU[i]), k, vp.qcr)
+    dF[i] = d
+
+
+@pytest.mark.parametrize("gas,turb", MODELS, ids=MODEL_IDS)
+def test_partial_derivatives_add_up_to_the_tangent(gas, turb, device):
+    """By the primitive state and by each primitive gradient, combined along a random direction."""
+    U, G, dU, dG = _random(60, seed=7, nut=(-30.0, 300.0) if turb else (0.0, 2.0))
+    _, ref, _, _ = _evaluate(gas, U, G, dU, dG, device, turb)
+    dF = wp.empty(len(U), dtype=mat36d, device=device)
+    wp.launch(_partials_kernel, dim=len(U),
+              inputs=[wp.array(a, dtype=t, device=device) for a, t in ((U, vec6d), (G, mat36d), (dU, vec6d), (dG, mat36d))]
+              + [vis.viscous_params(gas, MACH, turb)], outputs=[dF], device=device)
+    scale = np.abs(ref).max(axis=(1, 2), keepdims=True)
+    np.testing.assert_allclose(dF.numpy() / scale, ref / scale, rtol=0, atol=1e-13)

@@ -62,8 +62,10 @@ def test_one_partition_takes_the_serial_steps(mesh, cpu_device, variables, contr
     assert rs.converged and rd.converged
     assert [h.linear.iterations for h in rd.history] == [h.linear.iterations for h in rs.history]
     np.testing.assert_allclose([h.cfl for h in rd.history], [h.cfl for h in rs.history], rtol=1e-10)
+    # the absolute part is round-off: the last residual compared is 3.5e-10, and a serial run from the free stream with its
+    # last digit changed moves it by up to 5e-16, 1.3e-6 of its value
     np.testing.assert_allclose([h.residual for h in rd.history[:-2]], [h.residual for h in rs.history[:-2]],
-                               rtol=1e-6)
+                               rtol=1e-6, atol=1e-14)
     assert np.abs(rd.U.numpy() - rs.U.numpy()).max() < 1e-12
 
 

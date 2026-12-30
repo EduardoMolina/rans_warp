@@ -1,4 +1,4 @@
-"""Validation of the SA-neg RANS solver: TMR turbulent flat plate (slow, about 30 min on CPU)."""
+"""Validation of the SA-neg RANS solver: TMR turbulent flat plate (slow, about 25 min on CPU)."""
 
 import numpy as np
 import pytest

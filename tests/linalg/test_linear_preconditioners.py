@@ -4,7 +4,8 @@ GMRES stores one set of vectors instead of two for the marked ones, which is
 right only if they are linear and do not change between applications:
 
 * every kind but ``ilub`` is marked, serial and additive Schwarz, and is linear
-  to round-off with bitwise repeatable applications;
+  to double-precision round-off with bitwise repeatable applications, also with
+  factors stored in single precision;
 * GMRES with one and with two sets of vectors takes the same iterations to the
   same solution and the same true residual;
 * ``ilub`` is marked only without its stopping tests;
@@ -12,6 +13,7 @@ right only if they are linear and do not change between applications:
   of :math:`\sum_j y_j M v_j`, GMRES notices and gives the result of two sets.
 """
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -31,7 +33,12 @@ from rans_warp.linalg.krylov import (
     is_linear,
     mark_linear,
 )
-from rans_warp.linalg.precond import KINDS, BlockILUSmoother, Preconditioner
+from rans_warp.linalg.precond import (
+    ILU_KINDS,
+    KINDS,
+    BlockILUSmoother,
+    Preconditioner,
+)
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.gas import FreeStream
@@ -61,7 +68,7 @@ def _system(mesh, device, parts):
         A = disc.jacobian(U, disc.coefficients(U))
         shifted(A, disc.pattern.diagonal_blocks())
         return (A, lambda b: wp.array(b, dtype=vec6d, device=device), fgmres,
-                lambda kind: Preconditioner(kind, disc.pattern, coords=mesh.coords, ilub_sweeps=3))
+                lambda kind, **o: Preconditioner(kind, disc.pattern, coords=mesh.coords, ilub_sweeps=3, **o))
     disc = DistributedDiscretization(partition_mesh(mesh, parts, overlap=2),
                                      lambda q, dev: EulerDiscretization(q.mesh, fs, bcs, device=dev), [device])
     U = disc.layout.from_global(X)
@@ -69,14 +76,14 @@ def _system(mesh, device, parts):
     for M, pattern in zip(A.mats, disc.patterns):
         shifted(M, pattern.diagonal_blocks())
     return (A, disc.layout.from_global, distributed_fgmres,
-            lambda kind: AdditiveSchwarz(kind, disc.patterns, disc.layout, overlap=1, ilub_sweeps=3))
+            lambda kind, **o: AdditiveSchwarz(kind, disc.patterns, disc.layout, overlap=1, ilub_sweeps=3, **o))
 
 
 @pytest.mark.parametrize("parts", [1, 3])
-@pytest.mark.parametrize("kind", [k for k in KINDS if k != "none"])
-def test_marked_preconditioners_are_linear(mesh, device, kind, parts):
+@pytest.mark.parametrize("kind,precision", [(k, "double") for k in KINDS if k != "none"] + [(k, "single") for k in ILU_KINDS])
+def test_marked_preconditioners_are_linear(mesh, device, kind, precision, parts):
     A, vec, gmres, make = _system(mesh, device, parts)
-    op = make(kind).update(A)
+    op = make(kind, ilu_precision=precision).update(A)
     assert is_linear(op) == (kind != "ilub")
     rng = np.random.default_rng(4)
     v, w, b = (rng.normal(size=(mesh.n_nodes, 6)) for _ in range(3))
@@ -111,7 +118,10 @@ def test_ilub_is_linear_without_stopping_tests(mesh, device):
 
 @pytest.mark.parametrize("amplification", [1.0, 1e13])
 def test_amplifying_preconditioner(device, amplification):
-    """One cycle with M = I + s p q^T: its residual is that of two sets, even where M (V y) is not accurate."""
+    """One cycle with M = I + s p q^T: its residual is that of two sets, even where M (V y) is not accurate.
+
+    q^T v is rounded to single precision, so that the error of M (V y) does not depend on the BLAS of the machine.
+    """
     n, restart = 120, 30
     rng = np.random.default_rng(1)
     A = np.diag(np.linspace(1.0, 30.0, n)) + 0.3 * rng.normal(size=(n, n))
@@ -128,7 +138,7 @@ def test_amplifying_preconditioner(device, amplification):
 
     res, count = [], []
     for mark in (lambda M: M, mark_linear):
-        M = mark(operator(lambda v: v + amplification * p * (q @ v)))
+        M = mark(operator(lambda v: v + amplification * p * float(np.float32(math.fsum(q * v)))))
         x = wp.zeros_like(b)
         res.append(fgmres_core(operator(lambda v: A @ v), b, x, M, 1e-9, 0.0, restart, restart, LOCAL_SPACE).residual)
         count.append(M.count)

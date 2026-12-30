@@ -141,7 +141,8 @@ def test_geometry_is_restored(cpu_device):
         assert np.abs(disc.residual(X).numpy() - R0).max() > 1e-6
         raise RuntimeError("stop")
     assert all(before[k] is v for k, v in disc._geometry_state().items())
-    np.testing.assert_array_equal(disc.residual(X).numpy(), R0)
+    # two evaluations are bitwise equal on the CPU and differ by round-off on a GPU
+    np.testing.assert_allclose(disc.residual(X).numpy(), R0, rtol=0, atol=0 if cpu_device.is_cpu else 1e-13 * np.abs(R0).max())
     assert not disc.residual(X).requires_grad
 
 

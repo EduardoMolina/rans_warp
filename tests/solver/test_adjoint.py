@@ -13,6 +13,7 @@ from rans_warp.config.case import CaseError, load_case, parse_case
 from rans_warp.io.mesh_io import write_mesh
 from rans_warp.mesh.generators import bump_mesh, flat_plate_mesh, map_mesh
 from rans_warp.post.forces import force_coefficients
+from rans_warp.solver import adjoint
 from rans_warp.solver.adjoint import adjoint_fields, flow_partials, run_adjoint, solve_adjoint
 from rans_warp.solver.driver import build_discretization, run_case
 from rans_warp.solver.linearized import LinearizedSettings
@@ -193,6 +194,18 @@ def test_run_and_command_line(laminar, tmp_path, capsys):
     assert cli(["adjoint", str(toml), "--quiet", "--coefficients", "CN"]) == 2
 
 
+def test_single_precision_factors(laminar, monkeypatch):
+    """``ilu_precision`` of ``[adjoint]`` reaches the solver, and does not change the gradients."""
+    _, case, _ = laminar
+    used, solve = [], adjoint.solve_adjoint
+    monkeypatch.setattr(adjoint, "solve_adjoint", lambda *a: used.append(a[4].ilu_precision) or solve(*a))
+    options = [replace(case.adjoint, coefficients=("CD",), ilu_precision=p) for p in ("double", "single")]
+    double, single = (run_adjoint(replace(case, adjoint=a), verbose=False) for a in options)
+    assert used == ["double", "single"] and double.converged and single.converged
+    for p, g in double.gradients["CD"].items():
+        assert single.gradients["CD"][p] == pytest.approx(g, rel=1e-6, abs=1e-12)
+
+
 @pytest.mark.parametrize("n_parts", [3])
 def test_partitioned(rans, n_parts):
     _, case, _ = rans
@@ -245,6 +258,44 @@ def test_correction_estimates_the_convergence_error(laminar):
     for k, a in adj.items():
         assert abs(after[k] - before[k]) > 1e-9
         assert a.correction == pytest.approx(after[k] - before[k], rel=5e-3)
+
+
+def test_newton_measures_the_residual_like_the_flow_solver(rans):
+    """A flow that ``solve_ptc`` calls converged needs no Newton step at the same tolerance."""
+    from rans_warp.solver.newton import solve_newton
+
+    _, case, res = rans
+    U, st = res.solution.U.numpy(), LinearizedSettings(turbulence_scale=case.solver.turbulence_scale)
+    r = solve_newton(res.discretization, U, 1.001 * res.solution.residual, st)
+    assert r.converged and r.steps == 0
+    assert r.residual == pytest.approx(res.solution.residual, rel=1e-6)
+    plain = solve_newton(res.discretization, U, np.inf)
+    assert plain.residual > 1.1 * r.residual
+
+    # the commands that start from the restart file report the drop of the run
+    from rans_warp.solver.lfd import open_state
+
+    assert open_state(case)[3] == pytest.approx(res.solution.residual / res.solution.initial_residual, rel=1e-6)
+
+
+@pytest.mark.parametrize("flow", ["laminar", "rans"])
+def test_newton_stops_at_roundoff(flow, request):
+    """A target that cannot be reached: the steps end where the last digits of the state decide, and the state counts as converged."""
+    from rans_warp.solver.newton import solve_newton
+
+    _, case, res = request.getfixturevalue(flow)
+    disc, U = res.discretization, res.solution.U.numpy()
+    st = LinearizedSettings(linear_tol=1e-4, turbulence_scale=case.solver.turbulence_scale)
+    text = []
+    r = solve_newton(disc, U * (1.0 + 1e-7 * np.random.default_rng(1).normal(size=U.shape)), 0.0, st, log=text.append)
+    assert r.converged and r.roundoff and 2 <= r.steps <= 6
+    assert "round-off reached" in text[-1]
+    # stopped too early, these states would differ by more
+    again = solve_newton(disc, U, 0.0, st)
+    np.testing.assert_allclose(r.U[:, :5], again.U[:, :5], rtol=1e-9, atol=1e-9)
+    # a residual far above round-off is not accepted
+    short = solve_newton(disc, U * (1.0 + 1e-4), 0.0, st, max_steps=1)
+    assert not short.converged and not short.roundoff
 
 
 def test_wall_values_of_the_fields(rans):
@@ -302,9 +353,10 @@ def test_partials_check_their_arguments(euler):
 def test_configuration():
     base = {"mesh": {"file": "m.su2"}}
     a = parse_case({**base, "adjoint": {"coefficients": ["CD"], "parameters": ["beta"]}}).adjoint
-    assert a.coefficients == ("CD",) and a.parameters == ("beta",) and a.linear_tol == 1e-8
+    assert a.coefficients == ("CD",) and a.parameters == ("beta",) and a.linear_tol == 1e-8 and a.ilu_precision == "double"
+    assert parse_case({**base, "adjoint": {"ilu_precision": "single"}}).adjoint.ilu_precision == "single"
     for bad in ({"coefficients": ["CN"]}, {"coefficients": "CD"}, {"coefficients": []}, {"parameters": ["gamma"]},
                 {"parameters": ["reynolds"]}, {"linear_tol": 0.0}, {"shape": 1}, {"preconditioner": "nope"}, {"ilu_fill": -1},
-                {"typo": 1}):
+                {"ilu_precision": "half"}, {"preconditioner": "line", "ilu_precision": "single"}, {"typo": 1}):
         with pytest.raises(CaseError):
             parse_case({**base, "adjoint": bad})

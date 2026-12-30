@@ -26,12 +26,12 @@ from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.variables import to_conservative
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
-from rans_warp.runtime import enable_peer_access, initialize, select_devices
+from rans_warp.runtime import enable_peer_access, initialize, select_devices, warn_shared_gpus
 from rans_warp.solver.ptc import PTCRestart, PTCResult, residual_norm, solve_ptc
 from rans_warp.types import vec6d
 
-__all__ = ["RunResult", "StartState", "build_discretization", "build_distributed_discretization", "history_csv", "load_restart",
-           "partition_overlap", "run_case", "solution_fields", "write_history"]
+__all__ = ["RunResult", "StartState", "build_discretization", "build_distributed_discretization", "history_csv", "initial_state",
+           "load_restart", "partition_overlap", "run_case", "solution_fields", "write_history"]
 
 
 @dataclass
@@ -267,6 +267,8 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, w
     """
     par = case.parallel
     devices = select_devices(par.devices)
+    if not isinstance(par.devices, (list, tuple)):  # devices named one by one are shared on purpose
+        warn_shared_gpus(par.partitions, devices)
     enable_peer_access(devices)
     pmesh = partition_mesh(mesh, par.partitions, overlap=partition_overlap(case), method=par.method)
     wd = wall_distance
@@ -275,6 +277,39 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, w
     return DistributedDiscretization(
         pmesh, lambda part, dev: build_discretization(case, part.mesh, dev,
                                                       None if wd is None else wd[part.global_nodes]), devices)
+
+
+def initial_state(case: CaseConfig, disc):
+    """The state a run without a restart file starts from.
+
+    It is the uniform free stream with the strong wall conditions. With ``[solver] initial_layer`` :math:`\\delta > 0`
+    the velocity and :math:`\\tilde\\nu` are multiplied by :math:`\\tanh(d/\\delta)`, :math:`d` the wall distance, at
+    unchanged pressure and temperature. From the uniform free stream the flow leaves a blunt trailing edge impulsively
+    and can empty the cells on its base; the update limiter then stops the run.
+
+    Parameters
+    ----------
+    case : CaseConfig
+        The configuration.
+    disc : RANSDiscretization, DistributedDiscretization or EulerDiscretization
+        The discretization of the run.
+
+    Returns
+    -------
+    warp.array or DistributedVector
+        Nodal unknowns in the variables of ``disc``.
+    """
+    X = disc.freestream_state()
+    if case.initial_layer == 0.0:
+        return X
+    U = disc.conservative(X)
+    d = np.asarray(disc.wall_distance)
+    f = np.where(d > 0.0, np.tanh(d / case.initial_layer), 1.0)  # wall nodes keep their strong values
+    kinetic = 0.5 * np.sum(U[:, 1:4] ** 2, axis=1) / U[:, 0]
+    U[:, 4] += (f**2 - 1.0) * kinetic
+    U[:, 1:4] *= f[:, None]
+    U[:, 5] *= f
+    return disc.solver_state(U)
 
 
 def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
@@ -325,7 +360,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         Print progress.
     start_state : StartState, optional
         Start from these values instead of the free stream or ``[solver] restart``. ``rel_tol`` then refers to the residual
-        of the free stream on this mesh, so that a good start does not tighten the tolerance.
+        of the state that the run would start from without them (:func:`initial_state`), so that a good start does not
+        tighten the tolerance.
     stop : callable, optional
         ``stop(result) -> bool`` after every step (:func:`rans_warp.solver.ptc.solve_ptc`).
 
@@ -370,7 +406,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
             return {"CL": c.CL, "CD": c.CD, "CM": c.CM}
         return None
 
-    U0, start, previous = disc.freestream_state(), None, ""
+    U0, start, previous = initial_state(case, disc), None, ""
     if start_state is not None:
         start = PTCRestart(0, start_state.cfl, residual_norm(disc, U0, solver))
         C = np.array(start_state.conservative, dtype=np.float64)

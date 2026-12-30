@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import warp as wp
 
-from rans_warp.discretization.euler import EulerSettings
+from rans_warp.discretization.euler import EulerDiscretization, EulerSettings, _residual_kernel
 from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.discretization.rans import RANSDiscretization
 from rans_warp.mesh.generators import box_mesh, flat_plate_mesh
@@ -170,6 +170,7 @@ def test_corrections_change_the_residual(cpu_device):
     m = box_mesh("mixed", 3, perturb=0.2, seed=3)
     bcs = {mk.name: "farfield" for mk in m.markers}
     U0 = _state(m.coords)
+    eps = 0.0 if cpu_device.is_cpu else 1e-13  # a GPU adds the cells in any order: no two residuals are bitwise equal
     res = {}
     for name in ("sa-neg", "sa-rc", "sa-qcr"):
         disc = RANSDiscretization(m, FS, GAS, SAModel.from_name(name), bcs, device=cpu_device)
@@ -178,10 +179,10 @@ def test_corrections_change_the_residual(cpu_device):
         if name == "sa-rc":
             c = disc.coefficients(U)
             assert c.rc_hessian is not None and c.rc_hessian.shape == (m.n_nodes,)
-            np.testing.assert_array_equal(disc.residual(U).numpy(), res[name])
+            np.testing.assert_allclose(disc.residual(U).numpy(), res[name], rtol=0.0, atol=eps * np.abs(res[name]).max())
     d_rc, d_qcr = res["sa-rc"] - res["sa-neg"], res["sa-qcr"] - res["sa-neg"]
     scale = np.abs(res["sa-neg"]).max(axis=0)
-    assert np.abs(d_rc[:, 5]).max() > 1e-3 * scale[5] and np.abs(d_rc[:, :5]).max() < 1e-15 * scale.max()
+    assert np.abs(d_rc[:, 5]).max() > 1e-3 * scale[5] and np.abs(d_rc[:, :5]).max() < max(eps, 1e-15) * scale.max()
     assert np.abs(d_qcr[:, 1:5]).max() > 1e-4 * scale[1:5].max()
 
 
@@ -206,3 +207,50 @@ def test_velocity_hessian_exact_for_quadratics(kind, variables, cpu_device):
     H = disc.velocity_hessian(wp.array(X0, dtype=vec6d, device=cpu_device)).numpy()
     expected = np.stack([Hs[:, 0, 0], Hs[:, 1, 1], Hs[:, 2, 2], Hs[:, 0, 1], Hs[:, 0, 2], Hs[:, 1, 2]], axis=1)
     np.testing.assert_allclose(H, np.broadcast_to(expected, H.shape), atol=1e-9 * np.abs(Hs).max())
+
+
+@pytest.mark.parametrize("settings,model", [
+    (dict(shock_capturing=False), SAModel()),
+    (dict(sc_method="pressure", variables="primitive", viscous_strong_residual=False), SAModel()),
+    (dict(sc_method="yzbeta", viscous_strong_residual=False), SAModel()),
+    (dict(sc_method="yzbeta"), SAModel(rc=True, qcr2000=True)),
+], ids=["conservative", "pressure", "yzbeta", "yzbeta-rc"])
+def test_residual_evaluates_the_strong_sa_source_itself(settings, model, device):
+    """Without given coefficients the volume kernel adds the SA source to the strong residual; the result is the same."""
+    m, disc = _all_bcs_disc(device, EulerSettings(**settings), model)
+    X = disc.solver_state(_state(m.coords, 0.5))
+    full, short = disc.coefficients(X), disc._coefficients_for_residual(X)
+    assert full.sa_in_source and not short.sa_in_source
+    for ct in full.nu:  # a GPU adds the cells of the reconstructed viscous flux in any order
+        for x, y in ((full.nu[ct].numpy(), short.nu[ct].numpy()), (full.tau[ct].numpy(), short.tau[ct].numpy())):
+            np.testing.assert_allclose(y, x, rtol=0, atol=0 if device.is_cpu else 1e-11 * np.abs(x).max())
+    a, b = disc.residual(X, full).numpy(), disc.residual(X).numpy()
+    scale = np.abs(a).max(axis=0)
+    np.testing.assert_allclose(b / scale, a / scale, rtol=0, atol=1e-13)
+    # the term matters: leaving the source out of the strong residual changes the result
+    short.sa_in_source = True
+    assert np.abs(disc.residual(X, short).numpy() - a)[:, 5].max() > 1e-6 * np.abs(a[:, 5]).max()
+
+
+def test_diffusive_wall_energy(cpu_device):
+    """Only the energy rows of adiabatic wall nodes change; they hold what the full rows have without convection."""
+    with pytest.raises(ValueError, match="wall_energy"):
+        EulerSettings(wall_energy="none")
+    st = dict(variables="primitive", sc_method="pressure")
+    m, full = _all_bcs_disc(cpu_device, EulerSettings(**st))
+    _, red = _all_bcs_disc(cpu_device, EulerSettings(**st, wall_energy="diffusive"))
+    adiabatic = np.zeros(m.n_nodes, dtype=bool)
+    adiabatic[full.wall_nodes[~full.wall_isothermal[full.wall_nodes]]] = True
+    assert 0 < adiabatic.sum() < len(full.wall_nodes)
+    U = _state(m.coords)
+    R0, R1 = (d.residual(d.solver_state(U)).numpy() for d in (full, red))
+    row = np.zeros_like(R0, dtype=bool)
+    row[adiabatic, 4] = True
+    np.testing.assert_array_equal(R1[~row], R0[~row])
+    assert np.abs(R1[row] - R0[row]).max() > 0.1 * np.abs(R0[row]).max()
+    # the convective part, from the residual without viscous fluxes, is what the reduced rows lack
+    X = full.solver_state(U)
+    coeffs = full.coefficients(X)
+    full._volume_residual_kernel, full._physics_args, full._residual_args = _residual_kernel, lambda *a: [], lambda *a: []
+    part = EulerDiscretization.residual(full, X, coeffs).numpy()
+    np.testing.assert_allclose(R1[row], (R0 - part)[row], rtol=0, atol=1e-13 * np.abs(R0).max())
