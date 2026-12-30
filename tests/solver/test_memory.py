@@ -6,6 +6,7 @@
 * the shifted matrix of the frequency-domain preconditioner takes none either;
 * factors in single precision take half the memory;
 * a volume source that is not there takes one element;
+* the frozen cell coefficients of the Jacobian are freed before the linear solve;
 * a Krylov vector takes one nodal array, two with ``ilub`` (twice that for the
   complex solves of the frequency domain).
 """
@@ -13,6 +14,7 @@
 import dataclasses
 import gc
 import re
+import weakref
 from functools import partial
 
 import numpy as np
@@ -136,6 +138,26 @@ def test_single_precision_factors_take_half(mesh, cpu_device, matrices, kind, pa
         copies = 2 if kind == "ilu0_iterative" else 1  # its sweeps keep the previous factors
         saved += BLOCK // 2 * (copies * ilu.pattern.nnz + ilu.pattern.n_rows)
     assert peaks[1] - peaks[2] == saved > 0
+
+
+@pytest.mark.parametrize("parts", [1, 3])
+def test_one_set_of_coefficients_in_matrix_free_products(mesh, cpu_device, monkeypatch, parts):
+    """The products of JFNK evaluate coefficients of their own; those of the Jacobian must not exist next to them."""
+    disc = _rans(mesh, cpu_device, parts)
+    alive, sets = [], []
+    evaluate = RANSDiscretization.coefficients
+
+    def counted(self, U):
+        alive.append(sum(ref() is not None for ref in sets))
+        c = evaluate(self, U)
+        sets.append(weakref.ref(c))
+        return c
+
+    U0 = disc.freestream_state()
+    monkeypatch.setattr(RANSDiscretization, "coefficients", counted)
+    h = solve_ptc(disc, U0, dataclasses.replace(SETTINGS, jfnk_below=float("inf"), max_iterations=1)).history
+    assert h[0].operator == "jfnk" and h[0].linear.iterations == 5
+    assert max(alive[parts:6 * parts]) == 0  # five products, one partition after the other
 
 
 @pytest.mark.parametrize("parts", [1, 3])

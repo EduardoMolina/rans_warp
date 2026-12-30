@@ -16,6 +16,9 @@
 # 4 partitions need about 24 GB each, or 21 GB with ilu_precision = "single" in [solver], and about 1 GB more per card: 4 GPUs
 # of 48 GB, or 8 partitions on GPUs of 24 GB. To measure it, in two steps:
 #   python scripts/memory_check.py cases/DPW8-CRM/case.toml [--ilu-precision single]
+# Level 2 (8.3 million nodes) on 4 GPUs of 48 GB (user, 2026-12-30): 311 steps with the assembled Jacobian fit, the first one with
+# exact products (step 312) did not. It needed 2.9 GB more per GPU (estimated), and 0.7 GB more since the frozen coefficients are
+# freed before the linear solve. Set ilu_precision = "single" there: 6.1 GB less per GPU.
 # Status (2026-12-28, user, GPUs): from the uniform free stream the run stopped after 28 steps at cfl_min, residual 1.1e3. The
 # limiter acted on one node in every step: (1511, 423.3, 178.3), in the middle of the blunt trailing edge (two cells high),
 # where the density kept falling. Pieces of the grid around it (4000 to 10000 nodes, far field on the cut, CPU) show the same:
@@ -27,10 +30,21 @@
 # On the trailing-edge piece at the kink the temperature of the wall node named above fell to 0.007 and the residual stalled
 # at 4e-4. With wall_energy = "diffusive" this piece and the one at the tip converge to 4e-10, wall 0.93 to 1.20. Both
 # settings are needed.
-# Third run (2026-12-29, user, GPUs), going on: past both failures. At step 199 CFL 292, CL 0.249 and rising (about 0.5 is
-# expected), residual 3.7e3. That is above the first residual, 6.6e2 (computed on a CPU), so the flow is still far from steady.
-# Limited nodes: the wing-root trailing edge, (1458, 120.3, 139.3), then the tail end of the fuselage, (2563, 0, 292.9). A piece
-# of the grid at the tail converges to 8e-10 with these settings.
+# Third run (2026-12-29, user, GPUs): past both failures, ended at step 448 by the time limit of the machine. The residual rose
+# to 3.7e3 (step 199; the first is 6.6e2, computed on a CPU) and is 4.0 at step 448, with CL 0.51420, CD 0.026615, CM -0.10153.
+# No node is limited from step 335 on, but CFL stays at 657: the line search takes 0.25 to 0.75 of each step,
+# with the same pattern while the residual falls tenfold: the error of the assembled Jacobian, not the nonlinearity. The same
+# happens on the RAE 2822 airfoil with these settings, and exact products cure it there (docs, verification). So jfnk_below is
+# now 1e-1. Continued from step 440 with it and cfl_max = 1e4: the steps with exact products at CFL 657 (447 and 453) were full
+# steps that took 18 % off the residual each. Above, at CFL 985 to 2217, every solve with exact products failed (true linear residual
+# 1 to 26 after 100 vectors) and the assembled ones ended at 0.03 to 0.7, so CFL fell back to 657 every six steps. Hence
+# cfl_max = 657; continue with --restart output/crm_wb_L1_a250_restart.h5 --restart-cfl 657.
+# Result (step 624): CL 0.515578, CD 0.0266679, CM -0.102317, residual 8.5e-3 (1.3e-5 of the first), forces constant to 2e-6
+# over the last 34 steps. Run with cfl_max = 657 and a cfl_cap below that (300 was suggested): steps 590 to 624 are full, with
+# exact products and 58 vectors. The residual falls by 2.8 % per step, 81 steps per factor of 10; the drop of 1e-10 that the workshop
+# asks for takes about 400 more. Larger CFL numbers have not been tried with this cfl_cap.
+# Reference, same grid and SA-neg: FELight, entry 003.07 of github.com/Drag-Prediction-Workshop/DPW8-Scatter (TestCase2a):
+# CL 0.50893, CD 0.026739, CM -0.09821 on Level 1; CL 0.51703, CD 0.026214, CM -0.10268 on Level 6 (520 million nodes).
 # To look at the state of a run, also while it goes on (the output fits on one screen):
 #   python scripts/extract_region.py cases/DPW8-CRM/output/crm_wb_L1_a250_restart.h5 --center 1458 120.3 139.3
 # Run:  rans-warp run cases/DPW8-CRM/case.toml
@@ -85,15 +99,15 @@ controller = "ahrabi"
 cfl_initial = 1.0
 initial_layer = 5.0                    # in: from the uniform free stream the wing's trailing-edge base empties (see Status)
 cfl_beta = 1.5
-cfl_max = 1e4                          # from 2.5e4 on the linear solves were poor on HLPW6-TC1 and BSCW
+cfl_max = 657.0                        # above it the linear solves end unconverged after 100 vectors (see Status)
 omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
 linear_restart = 100                   # no restarts
 linear_maxiter = 100
 preconditioner = "ilu0"
-cfl_cap = 1000.0
-jfnk_below = 1e-3                      # assembled Jacobian first, its exact action below this residual drop
+cfl_cap = 300.0                        # the preconditioner; with 1000 the solves at CFL 657 needed over 100 vectors (see Status)
+jfnk_below = 1e-1                      # exact Jacobian products from this drop on; with 1e-3 CFL stuck at 657 (see Status)
 jfnk_epsilon = 1.5e-6
 jfnk_norm = "scaled"                   # needed with this step on fine grids, see cases/DPW8-W1/case.toml
 max_iterations = 500
