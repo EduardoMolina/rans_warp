@@ -153,6 +153,10 @@ class _CountingSpace(VectorSpace):
         self.made += 1
         return super().empty_like(v)
 
+    def basis(self, v, m):
+        self.made += m
+        return super().basis(v, m)
+
 
 @pytest.mark.parametrize("restart", [7, 60])
 def test_linear_preconditioner_needs_one_set_of_vectors(cpu_device, restart):

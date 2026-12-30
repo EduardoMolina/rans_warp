@@ -153,8 +153,13 @@ entropy fix,
    \qquad \delta = \epsilon\, c\, |\mathbf n|,
 
 with :math:`\epsilon` = :attr:`~rans_warp.discretization.euler.EulerSettings.entropy_fix`
-(default 0.1). The :math:`6\times 6` inverse uses
-:func:`warp.fem.linalg.inverse_qr`. This definition follows
+(default 0.1). In the variables
+:math:`(\delta p/a, \rho\,\delta\mathbf u)` the sum of the
+:math:`|A_n|` is a symmetric positive definite :math:`4\times 4` matrix, and
+:math:`\delta\rho - \delta p/a^2` decouples from them, so
+:func:`~rans_warp.physics.inviscid.abs_jacobian_inverse` gets
+:math:`\tau_e` from a small :math:`LDL^T` factorization without pivoting. This
+definition follows
 :cite:t:`anderson2018` without the time-step term, which arrives with the
 unsteady solver; the viscous term is described in :ref:`sec-viscous-terms`.
 

@@ -47,6 +47,7 @@ yet; the milestone that adds them is given in brackets.
      mesh/motion.py        mesh motion by inverse-distance weighting, and its transpose
      linalg/bsr_tools.py   Dirichlet row replacement, matrix transpose, SciPy conversion
      linalg/reductions.py  inner product on the arrays' device
+     linalg/block_vectors.py  Krylov basis: inner products and updates of all vectors in one launch
      linalg/krylov.py      flexible GMRES on one device (and warp's GMRES)
      linalg/graph.py       replay of fixed launch sequences as (CUDA) graphs
      linalg/precond/       Preconditioner factory; block ILU(0) (level-scheduled,
@@ -114,12 +115,18 @@ The nonlinear solver only needs the discretization interface
 (``coefficients``, ``residual``, ``jacobian``, ``nodal_time_scale``,
 ``volumes``, ``pattern``, ``device``, and optionally ``pseudo_time_mask``).
 :class:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization`
-subclasses the Euler discretization: it adds viscous kernels after the
-inviscid ones, then overwrites the rows of strong conditions, and it fills
-two hooks of the base class: the viscous coefficients of :math:`\tau_e` and
-of the time-step scale, and an extra strong-residual term per quadrature
-point (``CellCoefficients.strong_source``). The RANS discretization of M6
-will extend it the same way.
+subclasses the Euler discretization: it replaces the kernels of the volume
+integrals (``_volume_residual_kernel``, ``_volume_jacobian_kernel``) by kernels
+that also contain the viscous terms, adds viscous boundary terms, then
+overwrites the rows of strong conditions, and it fills two hooks of the base
+class: the viscous coefficients of :math:`\tau_e` and of the time-step scale,
+and an extra strong-residual term per quadrature point
+(``CellCoefficients.strong_source``).
+:class:`~rans_warp.discretization.rans.RANSDiscretization` extends it the same
+way; its volume kernels also contain the SA source. With ``wall_energy =
+"diffusive"`` the base class clears the energy rows of the listed nodes
+(``_diffusive_nodes``) between the boundary faces and the volume integrals, and
+the volume kernels add only the viscous terms and the body source there.
 
 Design rules
 ------------
