@@ -25,6 +25,11 @@ Since :math:`H` does not exist for a linear field, it is recovered from the noda
 refine). On a first mesh that does not resolve a layer the recovered Hessian is spread over the cells next to it. The layer is therefore found over several adaptations and
 not in one.
 
+**How far the wall is resolved.** In the logarithmic layer the Mach number is :math:`M\sim(u_\tau/\kappa a)\ln y`, so that :math:`|H_{nn}|\sim y^{-2}`. With the same curvatures along the wall, the metric
+asks for a height :math:`h_n\sim c\,y^{1-1/(2p+3)}`: :math:`c\,y^{10/11}` for :math:`p=4`. As long as the first cell of height :math:`y` is in this layer, each adaptation makes it lower by a nearly constant factor
+that approaches 1, and the height stays at the :math:`y` with :math:`c\,y^{-1/11}=1`. Before the viscous sublayer is reached, a mesh of a given size therefore stops at some :math:`y^+`, and more repetitions do not help.
+The exponent is so close to 1 that this :math:`y` depends very strongly on :math:`c\sim N^{-1/2}` and with it on the number of cells :math:`N`.
+
 The sizes are then limited (``h_min``, ``h_max``, Tucanos only) and their growth from an edge to the next is limited by ``gradation``; this adds cells, so the constant is determined twice.
 
 This metric controls the interpolation error of one field, not the error of a force. The metric for a force coefficient, weighted with the adjoint, is

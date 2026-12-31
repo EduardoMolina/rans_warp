@@ -576,10 +576,9 @@ starts on the mesh of the case and repeats: converge the flow, remesh for the Ma
 Only ``cells`` is required. Expect up to 20 % more or fewer cells than asked for, and half of it after the first mesh.
 
 **How many meshes.** Repeat a size: the mesh of a given size improves over the adaptations, because the first one is based on
-a solution that had not resolved the features. Without boundary-layer cells in the first mesh, most of the repetitions belong at the start. Each adaptation makes the cells at the wall only 2 to
-2.5 times lower, whatever the size, so that the way from 0.004 chords to :math:`y^+` of a few at a Reynolds number of 10 million takes about ten. Do these on the
-smallest mesh. The forces on the way mean nothing: the drag falls, rises again while the first cells are between :math:`y^+` = 1000 and 10, and then settles.
-The published runs on the ONERA M6 wing adapt 5 to 10 times per size :cite:p:`balan2020`.
+a solution that had not resolved the features. The published runs on the ONERA M6 wing adapt 5 to 10 times per size :cite:p:`balan2020`. Each adaptation makes the first cells at a wall
+2 to 2.5 times lower at the start, then by less and less. A mesh that is too small for the boundary layer stops at :math:`y^+` of hundreds, however often its size is repeated
+(:ref:`sec-adaptation-metric`): go on with more cells. The forces on such meshes mean nothing.
 
 **First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells. Without ``surface`` its boundary is the geometry of the whole loop: the
 remesher puts new nodes on these triangles, so that curved walls keep its facets.
