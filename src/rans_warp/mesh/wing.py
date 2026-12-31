@@ -285,7 +285,8 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
 
 def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose_radius: float, wall_spacing: float = 2.5e-5,
                       around: int = 112, wake: int = 24, layers: int = 64, span: int = 24, beyond: int = 36, interior: int = 12,
-                      tip_step: float = 5e-4, far: float = 15.0) -> UnstructuredMesh:
+                      tip_step: float = 5e-4, far: float = 15.0, nose_step: float = 2e-4,
+                      trailing_step: float = 2e-3) -> UnstructuredMesh:
     """Grid of hexahedra for viscous flow around a half wing, with prisms along the edges of the tip interior.
 
     Parameters
@@ -306,6 +307,8 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
         Span of the last cells on the wing, in root chords.
     far : float, optional
         Distance of the far field, in local chords in the planes of the sections and in root chords along the span.
+    nose_step, trailing_step : float, optional
+        Length of the cells along the wall at both edges in chords, as in :func:`viscous_section_grid`.
 
     Returns
     -------
@@ -320,7 +323,7 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
     if span < 1 or beyond < 1 or interior < 1:
         raise ValueError("the grid needs cells along the span, beyond the tip and across the tip")
     c0, half = planform.root_chord, around // 2
-    unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing)
+    unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing, nose_step, trailing_step)
     on, off = _stations(planform.semispan, span, tip_step * c0, beyond, planform.semispan + far * c0, wall_spacing * c0)
     # numbers: both sides of the wake and the trailing edge are the same nodes
     n = 2 * wake + around + 1

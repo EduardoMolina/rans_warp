@@ -242,6 +242,19 @@ and the output files hold ``y_plus`` next to ``skin_friction`` on the walls. If 
 refine the grid near the wall. Restart files and all solver settings work as with no-slip walls, and so do ``rans-warp adjoint`` and
 ``rans-warp design``. ``rans-warp lfd``, ``gaf`` and ``flutter`` do not accept wall functions.
 
+``scripts/onera_m6_rans.py`` is an example with its own grids: the ONERA M6 wing at the conditions of the NASA Turbulence
+Modeling Resource (``cases/onera_m6/wall_function.toml``). It generates hexahedral grids for any nominal :math:`y^+`, runs them
+with the wall function or, below :math:`y^+ = 5`, with a no-slip wall, and prints the forces next to those of other codes:
+
+.. code-block:: bash
+
+   python scripts/onera_m6_rans.py --size coarse --y-plus 50              # 0.11 million nodes
+   python scripts/onera_m6_rans.py --size medium --y-plus 1 50 100 --device cuda:0
+   python scripts/onera_m6_rans.py --size coarse --y-plus 50 --grid-only  # the grid of the case file
+
+The ``medium`` grids have 0.53 (:math:`y^+ = 50`) and 0.85 million nodes (:math:`y^+ = 1`). Finished runs are kept in
+``cases/onera_m6/output`` and not repeated.
+
 Sections
 ^^^^^^^^
 
