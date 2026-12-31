@@ -81,7 +81,7 @@ The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
    rans-warp adapt cases/HLPW6-TC1/adapted.toml     # 8 partitions, on all GPUs
    python scripts/hlpw6_tc1_compare.py              # forces next to the submissions to the workshop
 
-The first script needs gmsh and the CAD file; it downloads the file if it is missing. The loop can be stopped and continued with ``--resume``, also with other ``partitions``.
+The first script needs gmsh. It downloads the CAD file, unless ``--step FILE`` names a copy. The loop can be stopped and continued with ``--resume``, also with other ``partitions``.
 
 Output files
 ------------
