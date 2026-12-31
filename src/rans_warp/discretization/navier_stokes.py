@@ -25,6 +25,8 @@ Strong conditions replace equations at boundary nodes:
   isothermal walls also
   :math:`R_{i,4} = (\\rho E)_i - \\rho_i\\big(T_w/(\\gamma(\\gamma-1)) + \\tfrac12|\\mathbf u_w|^2\\big)`
   (nondimensional :math:`T = \\gamma p/\\rho`); the continuity equation is kept;
+* wall functions (``BCKind.WALL_FUNCTION``, RANS only): :math:`R_{i,5} = (\\rho\\tilde\\nu)_i`; the other equations are
+  kept, with the friction of :mod:`rans_warp.discretization.wall_function`;
 * Dirichlet markers (``BCKind.DIRICHLET``): :math:`R_i = U_i - U_{b,i}`.
 
 With primitive variables (:attr:`EulerSettings.variables`) the replaced rows
@@ -64,6 +66,7 @@ from rans_warp.discretization.euler import (
     BCKind, CGNS_BC_KINDS, CellCoefficients, EulerDiscretization, EulerSettings, _cons_gradient, _grad_n,
     _gradient, _interp_state, _row, _supg_flux, _supg_flux_dgradient, _supg_flux_dstate, _unit, mat86d,
 )
+from rans_warp.discretization.wall_function import WallFunctionFaces
 from rans_warp.mesh.connectivity import find_block
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.geometry import cell_jacobian, device_face_reference, device_reference, face_area_vector
@@ -640,7 +643,7 @@ class NavierStokesDiscretization(EulerDiscretization):
         Nondimensional temperature :math:`T_w/T_\\infty` of isothermal walls,
         one value for all or one per marker (default 1).
     wall_velocity : mapping of str to sequence of float, optional
-        Velocity of moving no-slip walls per marker, in units of the free-stream
+        Velocity of moving viscous walls per marker, in units of the free-stream
         speed of sound (default: at rest).
     viscous_strong_residual : bool, optional
         Include the divergence of the reconstructed viscous flux in the SUPG
@@ -657,12 +660,14 @@ class NavierStokesDiscretization(EulerDiscretization):
     c_mu, c_q : float
         Scaling factors of the stress and the heat flux.
     wall_markers, dirichlet_markers : list of str
-        Markers with no-slip and with Dirichlet conditions.
+        Markers of viscous walls (no-slip or wall function) and with Dirichlet conditions.
     strong_nodes : numpy.ndarray
-        Nodes with strong conditions (no-slip or Dirichlet).
+        Nodes with strong conditions (viscous walls or Dirichlet).
     wall_nodes : numpy.ndarray
-        Nodes with strong no-slip conditions (no-slip wins over Dirichlet at
-        shared nodes, isothermal over adiabatic).
+        Nodes of viscous walls (walls win over Dirichlet at shared nodes, no-slip walls over wall functions and
+        isothermal over adiabatic).
+    wall_function_nodes : numpy.ndarray
+        Those of :attr:`wall_nodes` with a wall function (empty without one).
     pseudo_time_mask : warp.array or None
         ``vec6d`` per node, 0 for the equations replaced by strong conditions
         (``None`` without strong conditions).
@@ -716,6 +721,10 @@ class NavierStokesDiscretization(EulerDiscretization):
                 wp.array(fD, dtype=wp.vec3d, device=self.device),
             )
         self._update_face_tables()
+        modeled = [m for m in self.wall_markers if self.bc_kinds[m] == BCKind.WALL_FUNCTION]
+        faces = WallFunctionFaces(mesh, {ft: t[0] for ft, t in tables.items()}, modeled, wall_velocity or {},
+                                  self.settings.degree, self.device)
+        self._wall_functions = faces if faces.n_faces else None
 
     def _update_face_tables(self) -> None:
         """Owner-cell gradients at the boundary-face quadrature points for the current node positions."""
@@ -803,8 +812,9 @@ class NavierStokesDiscretization(EulerDiscretization):
         u_w = np.zeros((n, 3))
         T_w = np.ones(n)
         iso = np.zeros(n, dtype=bool)
-        # later conditions win at shared nodes: Dirichlet, then adiabatic, then isothermal walls
-        priority = {BCKind.DIRICHLET: 0, BCKind.NO_SLIP_ADIABATIC: 1, BCKind.NO_SLIP_ISOTHERMAL: 2}
+        modeled = np.zeros(n, dtype=bool)
+        # later conditions win at shared nodes: Dirichlet, wall functions, then adiabatic, then isothermal walls
+        priority = {BCKind.DIRICHLET: 0, BCKind.WALL_FUNCTION: 1, BCKind.NO_SLIP_ADIABATIC: 2, BCKind.NO_SLIP_ISOTHERMAL: 3}
         strong = sorted(((priority[k], name, k) for name, k in self.bc_kinds.items() if k in priority))
         self.wall_markers = [name for _, name, k in strong if k != BCKind.DIRICHLET]
         self.dirichlet_markers = [name for _, name, k in strong if k == BCKind.DIRICHLET]
@@ -820,10 +830,12 @@ class NavierStokesDiscretization(EulerDiscretization):
                 continue
             dirichlet[nodes] = 0
             u_w[nodes] = np.asarray(wall_velocity.get(name, (0.0, 0.0, 0.0)), dtype=np.float64)
-            rows[nodes, 1:4] = 1.0
-            coef[nodes, 1:4] = u_w[nodes]
             target[nodes] = 0.0
-            target[nodes, 1:4] = u_w[nodes]
+            modeled[nodes] = kind == BCKind.WALL_FUNCTION
+            if kind != BCKind.WALL_FUNCTION:  # the momentum equations of a wall function hold its friction
+                rows[nodes, 1:4] = 1.0
+                coef[nodes, 1:4] = u_w[nodes]
+                target[nodes, 1:4] = u_w[nodes]
             if self.turbulent:
                 rows[nodes, 5] = 1.0  # rho nut = 0 at the wall
             if kind == BCKind.NO_SLIP_ISOTHERMAL:
@@ -839,13 +851,14 @@ class NavierStokesDiscretization(EulerDiscretization):
         strong_nodes = np.nonzero(rows.any(axis=1))[0].astype(np.int32)
         self.strong_nodes = strong_nodes
         self.wall_nodes = strong_nodes[dirichlet[strong_nodes] == 0]
+        self.wall_function_nodes = np.nonzero(modeled)[0].astype(np.int32)
         self.wall_velocity = u_w
         self.wall_isothermal = iso
         self.wall_temperature = T_w
         self._strong_rows, self._strong_coef, self._strong_dirichlet = rows, coef, dirichlet.astype(bool)
         s, dev = strong_nodes, self.device
         if self.settings.wall_energy == "diffusive":
-            adiabatic = self.wall_nodes[~iso[self.wall_nodes]].astype(np.int32)
+            adiabatic = self.wall_nodes[~iso[self.wall_nodes] & ~modeled[self.wall_nodes]].astype(np.int32)
             if len(adiabatic):
                 self._diffusive_nodes = wp.array(adiabatic, dtype=wp.int32, device=dev)
                 mask = np.zeros(n, dtype=np.int32)
@@ -933,8 +946,8 @@ class NavierStokesDiscretization(EulerDiscretization):
             Output array, overwritten.
         strong : bool, optional
             Replace the rows of strong conditions (default). ``False`` keeps the
-            weak-form rows, whose momentum part at no-slip nodes is the wall
-            traction (see :meth:`wall_forces`).
+            weak-form rows without the friction of wall functions; their momentum
+            part at the wall nodes is the wall traction (see :meth:`wall_forces`).
 
         Returns
         -------
@@ -950,6 +963,8 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, self._vs,
                               *law],
                       outputs=[R], device=self.device)
+        if strong and self._wall_functions is not None:
+            self._wall_functions.add_residual(self.dmesh, U, self._vs, self.viscous_params, R)
         if strong and len(self.strong_nodes):
             wp.launch(_strong_bc_residual_kernel, dim=len(self.strong_nodes), inputs=[*self._strong_dev, U, self.Ub],
                       outputs=[R], device=self.device)
@@ -982,14 +997,34 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[self.dmesh.coords, faces, active, ref.weights, ref.N, ref.dN, own, fN, fG, U, self._vs,
                               *law, self.pattern.offsets, self.pattern.columns],
                       outputs=[A.values], device=self.device)
+        if self._wall_functions is not None:
+            self._wall_functions.add_jacobian(self.dmesh, U, self._vs, self.viscous_params, self.pattern.offsets,
+                                              self.pattern.columns, A.values)
         if len(self.strong_nodes):
             wp.launch(_strong_bc_jacobian_kernel, dim=len(self.strong_nodes),
                       inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],
                       device=self.device)
         return A
 
+    def wall_y_plus(self, U: wp.array) -> np.ndarray:
+        """:math:`y^+` of the first nodes off the wall at the wall functions.
+
+        Parameters
+        ----------
+        U : warp.array
+            Nodal state (``vec6d``).
+
+        Returns
+        -------
+        numpy.ndarray
+            One value per node of :attr:`wall_function_nodes`.
+        """
+        if self._wall_functions is None:
+            return np.zeros(0)
+        return self._wall_functions.y_plus(self.dmesh, U, self._vs, self.viscous_params)[self.wall_function_nodes]
+
     def wall_forces(self, U: wp.array) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Force of the fluid on the no-slip walls, per wall node.
+        """Force of the fluid on the viscous walls, per wall node.
 
         The viscous traction is recovered from the weak-form momentum residual
         at the wall nodes (the discrete reaction): with
@@ -1001,6 +1036,9 @@ class NavierStokesDiscretization(EulerDiscretization):
         more accurate than one-sided gradients. The split is exact for the
         tangential (shear) part; the wall-normal part of the viscous force also
         holds the discretization error of the normal momentum balance.
+
+        At wall functions :math:`\\mathbf R_i` leaves out their friction, so in a converged state :math:`-\\mathbf R_i`
+        is the integral of the modeled shear stress :math:`\\int\\phi_i\\boldsymbol\\tau_w\\,d\\Gamma`.
 
         Parameters
         ----------

@@ -685,6 +685,96 @@ Three solver settings were needed:
   after 400 vectors at the three states checked), and every step is then repeated with
   the assembled Jacobian. The result is the same, but the run took 2.3 to 3 hours.
 
+.. _sec-results-wall-function:
+
+Flat plate with the wall function
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The same plate on grids whose first nodes off the wall lie at a nominal :math:`y^+` of 1 to 300, with the wall function
+(:ref:`sec-wall-function`) and with a no-slip wall. All grids have 12 cells upstream, 48 along the plate and a growth of
+15 % per cell away from the wall; only the first spacing changes. Primitive unknowns, ILU, assembled Jacobian,
+CFL growth of at least 1.2, converged to :math:`10^{-9}` relative.
+
+.. image:: figures/wall_function_plate_light.png
+   :class: only-light
+   :alt: Left: skin friction at x = 0.97 over y+ of the first node; the wall function stays at the TMR value from 1 to
+         300, the no-slip wall leaves it above 10. Right: skin friction along the plate with the wall function at three
+         spacings, close to each other downstream of x = 0.5.
+
+.. image:: figures/wall_function_plate_dark.png
+   :class: only-dark
+   :alt: Left: skin friction at x = 0.97 over y+ of the first node; the wall function stays at the TMR value from 1 to
+         300, the no-slip wall leaves it above 10. Right: skin friction along the plate with the wall function at three
+         spacings, close to each other downstream of x = 0.5.
+
+.. list-table:: Skin friction at :math:`x = 0.97`, error against the TMR SA value 0.00271, and PTC steps
+   :header-rows: 1
+
+   * - Nominal :math:`y^+`
+     - Nodes
+     - :math:`C_f`, wall function
+     - Steps
+     - :math:`C_f`, no-slip wall
+     - Steps
+   * - 1
+     - 9028
+     - 0.002692 (−0.6 %)
+     - 61
+     - 0.002684 (−1.0 %)
+     - 62
+   * - 3
+     - 8052
+     - 0.002679 (−1.1 %)
+     - 60
+     - 0.002668 (−1.5 %)
+     - 60
+   * - 10
+     - 7076
+     - 0.002758 (+1.8 %)
+     - 53
+     - 0.002722 (+0.4 %)
+     - 53
+   * - 30
+     - 6100
+     - 0.002726 (+0.6 %)
+     - 51
+     - 0.004437 (+63.7 %)
+     - 54
+   * - 100
+     - 5002
+     - 0.002724 (+0.5 %)
+     - 44
+     - 0.006376 (+135.3 %)
+     - 54
+   * - 300
+     - 4148
+     - 0.002746 (+1.3 %)
+     - 49
+     - 0.008316 (+206.9 %)
+     - 48
+
+* With the wall function the skin friction at :math:`x = 0.97` stays within 2 % of the TMR value at every spacing. The
+  largest error is in the buffer layer (:math:`y^+ = 10`). The no-slip wall is as good up to :math:`y^+ = 10`; from
+  30 on its friction is 1.6 to 3.1 times too large.
+* At :math:`y^+ = 1` the wall function gives the solution of the no-slip wall: for :math:`x > 0.3` the skin friction
+  differs by at most 0.3 %.
+* Every run converges to the tolerance. At :math:`y^+ = 100` the wall function takes fewer nodes (45 % fewer) and
+  steps (28 % fewer) than at :math:`y^+ = 1`.
+* Near the leading edge the coarse grids are not accurate, since the boundary layer there is not much thicker than the
+  first cell. Against the no-slip wall at :math:`y^+ = 1` the friction at :math:`y^+ = 100` is more than 10 % too high up to
+  :math:`x = 0.07`; at :math:`y^+ = 300` it is up to 41 % too high (:math:`x = 0.07`), 10 % at :math:`x = 0.2` and 5 % at
+  :math:`x = 0.5`.
+* With a pressure gradient (a single check, not part of the script): the plate with a bump of height 0.05,
+  :math:`0.05\sin^4\pi(x - 0.5)` for :math:`0.5 < x < 1.5`, and a growth of 20 %. With the wall function at :math:`y^+` of 33
+  to 89 the drag is 0.003268, against 0.003276 with the no-slip wall at a nominal :math:`y^+` of 1. The skin friction differs by about
+  2 % on the flat parts, −4 % at the crest and +7 % behind it, where the pressure rises.
+
+Reproduce with ``python scripts/verify_rans.py --only wall_function --jobs 4``. The Jacobian of the condition is compared
+with finite differences for all cell types and both variable sets (``tests/discretization/test_wall_function_bc.py``,
+``test_linearization.py``). Gradients of lift, drag and moment by the adjoint on a turbulent plate with a wall function
+(``tests/solver/test_adjoint.py``: angle of attack, Mach number and a bulge of the wall) differ from converged runs by at
+most 1.1e-6 at the smaller step.
+
 Airfoil and wing cases (DPW-8 OAT15A, W1)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1033,7 +1123,7 @@ pressure-switch row.
   changes: drop 1.7e-8 in 150 steps, :math:`C_L` = 0.792372, :math:`C_D` =
   0.0214045.
 
-Produced by ``python scripts/verify_rans.py`` (MMS and flat plate, about
+Produced by ``python scripts/verify_rans.py`` (MMS and flat plate with and without the wall function, more than
 an hour on the CPU device).
 
 Verification (is the code solving the equations right?)

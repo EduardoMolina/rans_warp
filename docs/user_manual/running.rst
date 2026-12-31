@@ -216,6 +216,32 @@ DPW-8 (``cases/Oat15a``; the grid is in millimetres):
    cfl_floor_above = 1e-8
    turbulence_scale = 1000.0           # nu_tilde = 1000 eta (as in FUN3D)
 
+.. _sec-using-wall-functions:
+
+Wall functions
+^^^^^^^^^^^^^^
+
+On a grid whose first cells are thicker than the viscous sublayer, give the walls the condition ``wall_function``
+instead of a no-slip condition:
+
+.. code-block:: toml
+
+   [boundaries]
+   wing = "wall_function"              # adiabatic; RANS, steady flow
+   fuselage = "wall_function"
+
+The friction then comes from the law of the wall of the SA model at the first nodes off the wall, for any :math:`y^+`
+from the sublayer to about 300 (:ref:`sec-wall-function`). Markers may be mixed; at shared nodes a no-slip wall wins.
+At the end of a run the log shows the range of :math:`y^+`,
+
+.. code-block:: text
+
+   wall function y+: min 12.3  median 87.4  max 164
+
+and the output files hold ``y_plus`` next to ``skin_friction`` on the walls. If the largest values exceed about 300,
+refine the grid near the wall. Restart files and all solver settings work as with no-slip walls, and so do ``rans-warp adjoint`` and
+``rans-warp design``. ``rans-warp lfd``, ``gaf`` and ``flutter`` do not accept wall functions.
+
 Sections
 ^^^^^^^^
 
@@ -250,8 +276,8 @@ Sections
    defaults 1, 1 and the origin), in grid units. Lift is normal to the free
    stream in the :math:`x`-:math:`z` plane, drag along it, and ``CM`` is the
    pitching moment about :math:`y`. Forces are integrated over the
-   ``markers`` listed here; by default over the no-slip walls, or over the
-   slip walls when there is no no-slip wall (Euler runs). Symmetry planes
+   ``markers`` listed here; by default over the viscous walls (no-slip and wall functions), or over the
+   slip walls when there are none (Euler runs). Symmetry planes
    (slip walls of a viscous half model) are therefore left out, as their
    pressure would otherwise enter the side force ``CY``.
 ``[boundaries]``
@@ -260,7 +286,8 @@ Sections
    ``pressure_outlet`` (subsonic outflow at the free-stream static pressure,
    recommended where boundary layers or wakes leave the domain); in viscous runs
    also ``no_slip_adiabatic``, ``no_slip_isothermal`` and ``dirichlet`` (all
-   variables fixed to the boundary state, for verification). Markers not
+   variables fixed to the boundary state, for verification), and in steady RANS runs
+   ``wall_function`` (see :ref:`sec-using-wall-functions`). Markers not
    listed take their condition from the CGNS ``BCType_t``
    (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`; in viscous runs
    :data:`~rans_warp.discretization.navier_stokes.NS_CGNS_BC_KINDS`, where the
@@ -268,7 +295,7 @@ Sections
    it from the FUN3D number in the ``.mapbc`` file. SU2 markers have no type, so
    they must all be listed. ``rans-warp mesh-info`` lists the markers of a grid.
 ``[walls.<marker>]``
-   Optional values of a no-slip marker (viscous runs): ``temperature``
+   Optional values of a viscous wall: ``temperature``
    (:math:`T_w/T_\infty`, used by isothermal walls, default 1) and
    ``velocity`` (three components in units of :math:`a_\infty`, default at
    rest).

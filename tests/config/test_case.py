@@ -270,6 +270,30 @@ def test_rans_case(tmp_path):
     assert result.forces.CD == pytest.approx(summary["forces"]["CD"])
 
 
+def test_wall_function_case(tmp_path, capsys):
+    """The boundary condition from the case file: y+ in the files and the log, the drag, the slowed-down start."""
+    from rans_warp.mesh.generators import flat_plate_mesh
+
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 8), first_spacing=2e-3))
+    path = tmp_path / "case.toml"
+    path.write_text(RANS_CASE.replace('"no_slip_adiabatic"', '"wall_function"').replace(
+        "[solver]", "[solver]\ninitial_layer = 0.02"))
+    case = load_case(path)
+    assert case.boundaries["plate"] is BCKind.WALL_FUNCTION
+    result = run_case(case)
+    disc = result.discretization
+    y = disc.wall_y_plus(result.solution.U)
+    assert f"wall function y+: min {y.min():.3g}  median {np.median(y):.3g}  max {y.max():.3g}" in capsys.readouterr().out
+    wall = pv.read(result.files["walls"]).point_data
+    assert wall["y_plus"].max() == pytest.approx(y.max()) and np.nanmax(wall["skin_friction"][:, 0]) > 0.0
+    assert result.forces.CD_viscous > 0.0
+    U0 = disc.conservative(initial_state(case, disc))
+    np.testing.assert_array_equal(U0[disc.wall_function_nodes, 1:4], 0.0)
+    path.write_text(NS_CASE.replace('"no_slip_isothermal"', '"wall_function"'))
+    with pytest.raises(CaseError, match="wall_function"):
+        load_case(path)
+
+
 @pytest.mark.parametrize("variables", ["conservative", "primitive"])
 def test_initial_layer(tmp_path, variables):
     """``initial_layer`` slows the initial flow near walls at the free-stream p and T, on one or two partitions."""

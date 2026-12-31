@@ -22,6 +22,7 @@ from rans_warp.types import vec6d
 
 FS = FreeStream(mach=0.7, alpha=5.0, beta=3.0)
 GAS = ViscousGas(reynolds=5.0)
+GAS_WALL_FUNCTION = ViscousGas(reynolds=2.0e4)
 REF = ReferenceValues(area=0.7, length=0.4, moment_center=(0.25, 0.1, -0.2))
 KINDS = ["farfield", "supersonic_outflow", "no_slip_isothermal", "no_slip_adiabatic", "slip_wall", "pressure_outlet"]
 
@@ -34,6 +35,7 @@ CASES = {
     "rans-pressure-primitive": (SAModel(), dict(sc_method="pressure", variables="primitive",
                                                 viscous_strong_residual=False)),
     "rans-larsson": (SAModel(ft2=False), dict(sc_method="larsson", viscous_strong_residual=False)),
+    "rans-wall-function": (SAModel(), dict(sc_method="pressure", variables="primitive", viscous_strong_residual=False)),
     "rans-everything": (SAModel(rc=True, qcr2000=True), dict(sc_method="pressure", variables="primitive")),
 }
 
@@ -51,6 +53,8 @@ def _setup(name, mesh=None):
     m = mesh or box_mesh("mixed", 2, perturb=0.2, seed=3)
     kinds = [k.replace("no_slip_isothermal", "slip_wall").replace("no_slip_adiabatic", "slip_wall")
              for k in KINDS] if name.startswith("euler") else KINDS
+    if name == "rans-wall-function":
+        kinds = [k.replace("no_slip_adiabatic", "wall_function") for k in KINDS]
     return m, {mk.name: k for mk, k in zip(m.markers, kinds)}
 
 
@@ -62,7 +66,8 @@ def _disc(name, device, mesh=None):
     walls = dict(wall_temperature=1.2, wall_velocity={m.markers[3].name: (0.3, 0.0, -0.1)}, device=device)
     if model is None:
         return NavierStokesDiscretization(m, FS, GAS, bcs, EulerSettings(**st), **walls)
-    return RANSDiscretization(m, FS, GAS, model, bcs, EulerSettings(**st), **walls)
+    return RANSDiscretization(m, FS, GAS_WALL_FUNCTION if name == "rans-wall-function" else GAS, model, bcs,
+                              EulerSettings(**st), **walls)
 
 
 @pytest.mark.parametrize("name", CASES)

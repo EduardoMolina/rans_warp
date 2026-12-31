@@ -67,7 +67,7 @@ def mesh_wall_projection(disc) -> WallProjection | None:
         return None
     proj = wall_projection(disc.mesh, walls, disc.device)
     if not np.allclose(proj.distance, disc.wall_distance, rtol=1e-6, atol=0.0):
-        raise ValueError("the wall distance of the discretization is not the distance to its no-slip walls, "
+        raise ValueError("the wall distance of the discretization is not the distance to its viscous walls, "
                          "so its derivative in the node positions is unknown")
     return proj
 

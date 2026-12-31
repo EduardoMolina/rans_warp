@@ -21,7 +21,7 @@ import numpy as np
 from rans_warp.discretization.euler import BCKind
 from rans_warp.discretization.mesh_derivatives import residual_mesh_transpose
 from rans_warp.mesh.motion import MeshMotion, marker_planes
-from rans_warp.post.forces import ReferenceValues, force_markers, integral_mesh_derivatives
+from rans_warp.post.forces import ReferenceValues, force_markers, force_mesh_derivatives, integral_mesh_derivatives
 from rans_warp.solver.adjoint import AdjointSolution, weak_multipliers
 
 __all__ = ["build_motion", "shape_gradients", "surface_sensitivity"]
@@ -47,6 +47,12 @@ def shape_gradients(disc, U, adjoints: Mapping[str, AdjointSolution], reference:
     dict of str to numpy.ndarray
         :math:`dC/d\\mathbf x`, ``(n_nodes, 3)`` per coefficient.
     """
+    if len(getattr(disc, "wall_function_nodes", [])):
+        # the friction is in the rows of the solver, whose multiplier is the adjoint, but not in the weak form of the forces
+        out = force_mesh_derivatives(disc, U, reference, coefficients=list(adjoints))
+        for k, g in residual_mesh_transpose(disc, U, {k: a.field for k, a in adjoints.items()}).items():
+            out[k] -= g
+        return out
     out = integral_mesh_derivatives(disc, U, reference, coefficients=list(adjoints))
     # the multipliers of the weak form hold those of the wall reactions in the force as well
     rows = {k: weak_multipliers(disc, a, reference) for k, a in adjoints.items()}

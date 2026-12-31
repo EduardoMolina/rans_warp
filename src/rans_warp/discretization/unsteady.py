@@ -286,6 +286,8 @@ def _check_model(disc) -> None:
     if disc.viscous and disc.settings.wall_energy != "full":
         raise ValueError("unsteady flow needs wall_energy = 'full': the reduced energy equation of adiabatic walls has "
                          "no time derivative")
+    if len(getattr(disc, "wall_function_nodes", [])):
+        raise ValueError("unsteady flow needs walls without wall functions: the law of the wall is that of a steady flow")
 
 
 def _strong_points(disc: EulerDiscretization, U: wp.array) -> tuple[dict, dict]:

@@ -6,7 +6,8 @@ Turbulence model
    SA-neg (with the :math:`f_{t2}` terms, "all terms") is implemented in
    :mod:`rans_warp.physics.sa_neg` and :mod:`rans_warp.discretization.rans`
    (milestone M6, part 1), and so are the RC and QCR2000 corrections, alone
-   or together (M6). CC is still to do. The definitions are those of the
+   or together (M6). A wall function for grids without the viscous sublayer is
+   described in :ref:`sec-wall-function`. CC is still to do. The definitions are those of the
    NASA Turbulence Modeling Resource :cite:p:`tmr`.
 
 Spalart-Allmaras, negative variant (SA-neg)
@@ -112,7 +113,7 @@ The SA equation is the sixth row of the coupled SUPG system
 * :math:`\tau_e` gets the SA diffusivity and the source stiffness
   :math:`|\partial S/\partial(\rho\tilde\nu)|` at the cell center in its last
   diagonal entry;
-* no-slip walls impose :math:`\rho\tilde\nu = 0` strongly.
+* no-slip walls and wall functions impose :math:`\rho\tilde\nu = 0` strongly.
 
 The Jacobian of the Galerkin source and of the turbulent viscous flux is
 exact (hand-written forward mode, checked against complex-step derivatives);
@@ -228,6 +229,97 @@ Following :cite:t:`spalart2000cc`, the term
 is added to the right-hand side of the SA equation, where :math:`a` is the
 local speed of sound. It reduces eddy viscosity in high-speed shear layers.
 
+.. _sec-wall-function:
+
+Wall function
+-------------
+
+With the boundary condition ``wall_function`` the first nodes off the wall may lie in the logarithmic layer
+(:math:`y^+` of 30 to 300) instead of the viscous sublayer. The wall shear stress then comes from the law of the wall of
+the SA model, and the velocity at the wall nodes is an unknown (a slip velocity). This is the node-centered formulation
+of :cite:t:`carlson2016`: the wall function supplies the momentum and energy fluxes of a weak wall condition, its
+derivatives are part of the Jacobian, and :math:`\tilde\nu = 0` stays a strong condition.
+
+*Law of the wall.* Next to a wall the total shear stress is constant, and :math:`\tilde\nu = \kappa u_\tau y` is an
+exact solution of the SA equation down to the wall :cite:p:`allmaras2012`. The momentum equation becomes
+
+.. math::
+   :label: eq-sa-law-of-the-wall
+
+   \frac{du^+}{dy^+} = \frac{1}{1 + \chi f_{v1}(\chi)}
+      = \frac{\chi^3 + c_{v1}^3}{\chi^4 + \chi^3 + c_{v1}^3}, \qquad \chi = \kappa y^+ .
+
+Its integral has a closed form. With the roots :math:`\chi_k` of the denominator (two complex-conjugate pairs)
+
+.. math::
+
+   u^+(y^+) = \frac1\kappa\sum_{k=1}^4 \frac{\chi_k^3 + c_{v1}^3}{4\chi_k^3 + 3\chi_k^2}\,
+      \ln\frac{\chi - \chi_k}{-\chi_k} .
+
+It covers the sublayer (:math:`u^+ = y^+`), the buffer layer and the logarithmic layer
+(:math:`\ln(y^+)/\kappa + 5.033`) without blending, and it is the profile that the wall-resolved SA solution tends to, so
+the two boundary conditions agree on fine grids. RC, QCR2000 and :math:`f_{t2}` do not change it: in plane shear
+:math:`f_{r1} = 1`, QCR2000 leaves the shear stress as it is, and the :math:`f_{t2}` terms cancel for this :math:`\tilde\nu`.
+
+*Shear stress.* Every node of a wall face takes the state at its neighbor off the wall, the node of the adjacent cell that
+shares an edge with it, at the height :math:`h` above the face. With :math:`\mathbf u_t` the velocity there, parallel to
+the wall and relative to it, the friction velocity follows from
+
+.. math::
+
+   Re_h = \frac{|\mathbf u_t|\,h}{\nu_w} = y^+ u^+(y^+), \qquad
+   \boldsymbol\tau_w = \frac{\mu_w}{h}\,g(Re_h)\,\mathbf u_t, \qquad g = \frac{y^+}{u^+} .
+
+The factor form has no singularity where the flow separates or reattaches: :math:`g \to 1` as
+:math:`\mathbf u_t \to 0`, which is the laminar formula. :math:`y^+u^+(y^+)` is convex, so Newton's method from the
+upper bound :math:`Re_h/u^+(\sqrt{Re_h})` converges monotonically, to round-off in at most eight steps for
+:math:`Re_h \le 10^{12}`.
+
+*Compressibility.* The wall is adiabatic. Its temperature is the recovery temperature
+:math:`T_w = T + Pr_t\frac{\gamma-1}{2}|\mathbf u_t|^2`; :math:`\rho_w = \gamma p/T_w` and :math:`\mu_w = \mu(T_w)`
+enter the wall units, and the law of the wall applies to the velocity of :cite:t:`vandriest1951`,
+:math:`u^* = |\mathbf u_t|\,\sin^{-1}(z)/z` with :math:`z^2 = 1 - T/T_w`.
+
+*Residual.* The weak form takes the pressure flux of a wall and the traction of the wall on the fluid,
+
+.. math::
+   :label: eq-wall-function-residual
+
+   R_i \mathrel{+}= \int_{\Gamma_w}\phi_i\,\big(0,\ p\,\mathbf n + \boldsymbol\tau_w,\
+      \boldsymbol\tau_w\cdot\mathbf u_w,\ 0\big)^T d\Gamma,
+
+with :math:`\mathbf u_w` the velocity of a moving wall and :math:`\boldsymbol\tau_w` interpolated from its values at the
+nodes of the face. The other equations of the wall nodes are those of the interior. The friction therefore has the same
+surface mass matrix as the viscous stress of a layer of hexahedra or prisms, and in the viscous sublayer the two balance
+at zero slip velocity: on fine grids the condition becomes the no-slip condition. :cite:t:`carlson2016` average the state
+over the element. In this discretization the friction then does not see variations from node to node along the wall, and
+the skin friction of the flat plate at :math:`y^+ = 1` oscillated behind the leading edge (by 10 % between neighbors at
+:math:`x = 0.03`, 1 % at :math:`x = 0.08`).
+
+*Implicit treatment.* The derivative of :math:`\boldsymbol\tau_w` by the exchange state is exact: the implicit function
+theorem gives
+
+.. math::
+
+   \frac{Re_h}{g}\frac{dg}{dRe_h} = \frac{u^+ - y^+\,du^+/dy^+}{u^+ + y^+\,du^+/dy^+},
+
+and the chain rule covers :math:`T_w`, :math:`\mu_w`, :math:`\rho_w` and the van Driest factor. The blocks couple the wall
+nodes of a face with the other nodes of its cell, so the sparsity of the Jacobian does not change. Nothing is lagged: the
+residual is an explicit function of the state, which JFNK products, the exact Jacobian and the reverse mode of the adjoint
+use unchanged.
+
+*Forces.* The reaction :math:`-\mathbf R_i` of the wall forces (:ref:`sec-viscous-terms`) leaves the friction of
+:eq:`eq-wall-function-residual` out, so in a converged state it is the integral of :math:`\boldsymbol\tau_w`, and all
+results that use wall forces hold for both kinds of walls. The shape gradient needs one more reverse sweep, because
+the friction depends on the node positions through :math:`h` and the face normals.
+
+*Limits.* The law of the wall holds without a pressure gradient, and the state at the first nodes must be turbulent: the
+friction in the laminar part of a boundary layer is that of the law at the local :math:`Re_h`. The grid must still resolve
+the outer part of the boundary layer. The condition is available for RANS runs, steady flow and adiabatic walls; unsteady and
+linearized frequency-domain runs reject it. :doc:`../verification/index` shows the flat plate for :math:`y^+` from 1 to
+300. The code is in :mod:`rans_warp.physics.wall_function` (law, stress and derivatives) and
+:mod:`rans_warp.discretization.wall_function` (residual and Jacobian).
+
 Model options
 -------------
 
@@ -239,7 +331,7 @@ spelling (:func:`~rans_warp.physics.sa_neg.parse_model_name`): ``"sa-rc"``,
 ``"sarc"``, ``"saqcr"``, ``"sa-rc-qcr"`` and ``"SA-neg-RC-QCR2000"`` all work,
 ``neg`` is implied (the base model is always SA-neg) and ``qcr`` means
 QCR2000. Wall distance :math:`d` is
-the exact distance to the no-slip wall surface
+the exact distance to the surface of the viscous walls
 (:func:`rans_warp.mesh.wall_distance.wall_distance`): a Warp BVH query on the
 triangulated wall selects the nearest face in single precision, and the
 distance to it and its neighbors is then evaluated in double precision (see

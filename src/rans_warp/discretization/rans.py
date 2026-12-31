@@ -507,7 +507,7 @@ class RANSDiscretization(NavierStokesDiscretization):
         Include the reconstructed viscous-flux divergence in the SUPG strong residual (default:
         :attr:`EulerSettings.viscous_strong_residual`, on).
     wall_distance : numpy.ndarray, optional
-        Precomputed nodal wall distance (default: computed from the no-slip markers).
+        Precomputed nodal wall distance (default: computed from the markers of viscous walls).
     device : warp.context.Device or str, optional
         Device.
 
@@ -516,7 +516,7 @@ class RANSDiscretization(NavierStokesDiscretization):
     turbulence : SAModel
         Model options.
     wall_distance : numpy.ndarray
-        Nodal distance to the nearest no-slip wall (``inf`` without walls).
+        Nodal distance to the nearest viscous wall, no-slip or wall function (``inf`` without walls).
     """
 
     turbulent = True
