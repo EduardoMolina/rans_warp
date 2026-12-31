@@ -4,14 +4,14 @@ The CAD file is the flow domain itself: a box of 7200 x 3300 x 7200 inches aroun
 flap. Lengths stay in inches. Written to ``cases/HLPW6-TC1/``, not kept in git:
 
 * ``tc1_surface.meshb``: a fine triangulation of the whole boundary, the geometry of the adaptation (``[adaptation] surface``);
-* ``tc1_first.lb8.ugrid``: a coarse mesh of tetrahedra without boundary-layer cells, where the loop starts.
+* ``tc1_first.lb8.ugrid``: a coarse mesh of tetrahedra without boundary-layer cells that follows the noses, where the loop starts.
 
 Both have one marker per kind of CAD face, so that the sharp edges lie between markers; the same face of the five brackets has the
 same one. The script prints how far the fine triangles are from the CAD surface. It needs gmsh (``pip install gmsh``).
 
 Usage::
 
-    python scripts/hlpw6_tc1_meshes.py [--per-circle 75] [--h-max 0.15] [--first-size 1.5] [--out cases/HLPW6-TC1]
+    python scripts/hlpw6_tc1_meshes.py [--per-circle 75] [--h-max 0.15] [--first-size 2.0] [--out cases/HLPW6-TC1]
 """
 
 from __future__ import annotations
@@ -108,11 +108,11 @@ def section_sizes(gmsh, names: dict[int, str], along: np.ndarray, per_circle: fl
 
 
 def generate(gmsh, names: dict[int, str], dim: int, h_max: float, h_tip: float, per_circle: float, h_min: float,
-             walls=None) -> UnstructuredMesh:
+             walls) -> UnstructuredMesh:
     """Mesh with edges up to ``h_max`` on the walls and ``per_circle`` edges per full circle of curvature, but no shorter than ``h_min``.
 
-    ``walls`` gives further limits (:func:`section_sizes`). At the wing tip, the trailing edge closes to a radius of 0.01 inches;
-    edges there start at ``h_tip``.
+    ``walls`` gives the limits on the extruded walls (:func:`section_sizes`). At the wing tip, the trailing edge closes to a radius of
+    0.01 inches; edges there start at ``h_tip`` and are at most 0.4 on the whole tip, which is round in both directions.
     """
     o, field = gmsh.option.setNumber, gmsh.model.mesh.field
     gmsh.model.mesh.clear()
@@ -131,11 +131,13 @@ def generate(gmsh, names: dict[int, str], dim: int, h_max: float, h_tip: float, 
     tip = next(t for t, n in names.items() if n == "WING_TIP")
     edge = min((c for _, c in gmsh.model.getBoundary([(2, tip)], oriented=False)), key=lambda c: gmsh.model.occ.getMass(1, c))
     corner = np.mean([gmsh.model.getValue(0, p, []) for _, p in gmsh.model.getBoundary([(1, edge)], oriented=False)], axis=0)
-    flat = {t for t, n in names.items() if n in KINDS}
+    flat, round_ = ({t for t, n in names.items() if n.startswith(k)} for k in (tuple(KINDS), "WING_TIP"))
 
     def size(dim, tag, x, y, z, lc):  # lc has the curvature and the field in it
         lc = min(max(lc, h_min), h_tip + 0.2 * ((x - corner[0]) ** 2 + (y - corner[1]) ** 2 + (z - corner[2]) ** 2) ** 0.5)
-        return lc if walls is None or dim == 3 or dim == 2 and tag in flat else min(lc, walls(x, y, z))
+        if dim == 3 or dim == 2 and tag in flat:
+            return lc
+        return min(lc, walls(x, y, z), 0.4 if dim == 2 and tag in round_ else np.inf)
 
     gmsh.model.mesh.setSizeCallback(size)
     gmsh.model.mesh.generate(dim)
@@ -148,7 +150,7 @@ def main(argv=None) -> int:
     ap.add_argument("--step", type=Path, default=None, help="the CAD file (default: downloaded)")
     ap.add_argument("--per-circle", type=float, default=75.0, help="edges of the fine surface per full circle of curvature")
     ap.add_argument("--h-max", type=float, default=0.15, help="largest edge of the fine surface on the walls, in inches")
-    ap.add_argument("--first-size", type=float, default=1.5, help="largest edge of the first mesh on the walls, in inches")
+    ap.add_argument("--first-size", type=float, default=2.0, help="largest edge of the first mesh on the walls, in inches")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args(argv)
     gmsh = import_gmsh(ap)
@@ -164,11 +166,14 @@ def main(argv=None) -> int:
                 with urllib.request.urlopen(URL, timeout=120) as r:
                     step.write_bytes(r.read())
             names = load(gmsh, step)
-        first = generate(gmsh, names, 3, args.first_size, 0.02, 8.0, 0.2)
+        along = extrusion(gmsh, names)
+        # triangles that cut across a nose would stay for the whole loop: the remesher cannot move their middle to the surface
+        walls = section_sizes(gmsh, names, along, 10.0, 0.1, args.first_size, growth=0.4)
+        first = generate(gmsh, names, 3, args.first_size, 0.02, 10.0, 0.1, walls)
         path = write_mesh(args.out / "tc1_first.lb8.ugrid", first)
         print(f"{path}: {first.n_nodes} nodes, {first.n_cells} tetrahedra", flush=True)
         t0 = time.perf_counter()
-        walls = section_sizes(gmsh, names, extrusion(gmsh, names), args.per_circle, 0.005, args.h_max)
+        walls = section_sizes(gmsh, names, along, args.per_circle, 0.005, args.h_max)
         surface = generate(gmsh, names, 2, args.h_max, 0.004, args.per_circle, 0.005, walls)
         path = write_mesh(args.out / "tc1_surface.meshb", surface)
         counts = surface.marker_face_counts()

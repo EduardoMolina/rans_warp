@@ -586,7 +586,9 @@ a solution that had not resolved the features. The published runs on the ONERA M
 the cells at the walls take half of ``cells``. A curved wall needs many cells for a small height (:ref:`sec-adaptation-walls`), so on a wing only the larger sizes reach :math:`y^+` of 1 to 2. The loop
 prints the height it used if it had to raise it. The column ``y+`` is the median over the first cells at all no-slip walls.
 
-**First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells. Without ``surface`` its boundary is the geometry of the whole loop: the
+**First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells, but its wall faces must follow the curved walls, with about 10 edges per full circle: a face that cuts across a nose or a cove
+stays there on every mesh, because the remesher cannot divide it without inverting cells. On the high-lift wing of ``cases/HLPW6-TC1``, faces 1.5 inches long across noses with a radius of 0.16 stayed 0.4 inches
+off the surface; the column ``to wall`` then does not fall. Without ``surface`` its boundary is the geometry of the whole loop: the
 remesher puts new nodes on these triangles, so that curved walls keep its facets.
 
 **Curved walls** need ``surface`` and ``surface_tol``, in the unit of the mesh:
