@@ -3379,9 +3379,37 @@ layer. The meshes so far come from a CPU and are too small for this flow: they s
      - -0.0530
      - 212
      - 2.3e-2
+   * - 800,000
+     - 775,994
+     - 144,099
+     - 119
+     - 1.0287
+     - 0.14451
+     - -0.0589
+     - 136
+     - 2.2e-2
+   * - 800,000
+     - 769,794
+     - 143,380
+     - 113
+     - 1.0500
+     - 0.14506
+     - -0.0617
+     - 121
+     - 2.0e-2
 
-Every flow converged at the first attempt. The finest submissions to the workshop give :math:`C_L` 1.241 to 1.244, :math:`C_D` 0.1554 to 0.1560 and :math:`C_M` -0.1123 to -0.1115. HEMLAB, adapted to the Mach number as here, has 1.052, 0.1449 and
--0.0635 on 517,000 nodes, 3.8 times the largest mesh of the table, and 1.226, 0.1530 and -0.1064 on 2.2 million. With an adjoint, CODA has 1.236, 0.1556 and -0.1081 with 620,000 unknowns.
+Every flow converged at the first attempt. The finest submissions to the workshop give :math:`C_L` 1.241 to 1.244, :math:`C_D` 0.1554 to 0.1560 and :math:`C_M` -0.1123 to -0.1115; the lift of the last mesh is 15 % below that and still
+changed by 2 % from the mesh before. HEMLAB, adapted to the Mach number as here, has 1.052, 0.1449 and -0.0635 on 517,000 nodes, 3.6 times as many. The lift and drag of the last mesh are within 0.2 % of these and the moment within 3 %.
+On 2.2 million nodes HEMLAB has 1.226, 0.1530 and -0.1064. With an adjoint, CODA has 1.236, 0.1556 and -0.1081 with 620,000 unknowns. Whether the meshes here stay ahead of HEMLAB's at larger sizes is not shown yet. :math:`y^+` falls slowly on the last meshes,
+because the first cells are kept as high as needed for the walls to take no more than half of the cells asked for.
+
+.. image:: figures/hlpw6_tc1_adapted_forces_light.png
+   :class: only-light
+   :alt: Lift, drag and moment coefficients of the adapted meshes against the number of nodes, next to HEMLAB, CODA and FUN3D.
+
+.. image:: figures/hlpw6_tc1_adapted_forces_dark.png
+   :class: only-dark
+   :alt: Lift, drag and moment coefficients of the adapted meshes against the number of nodes, next to HEMLAB, CODA and FUN3D.
 
 **First mesh.** A first mesh of 28,000 nodes had triangles 1.5 inches long that cut across the noses of the wing (radius 0.13 to 0.4 inches) and the coves. Up to 0.43 inches off the surface, they were still there after two adaptations, because the
 remesher moves nodes to the surface but cannot divide such a face without inverting cells. On the mesh used now the largest distance is 0.07 inches, and 0.023 after one adaptation, 1.5 times the tolerance, at a few faces.
