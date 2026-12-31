@@ -28,6 +28,7 @@ from verify_scalar_supg import THEMES  # noqa: E402  (shared figure style)
 
 ROOT = Path(__file__).resolve().parents[1]
 SPAN = 1.47601797621980  # root chords
+COARSEST = 0.042  # end of the axis (number of nodes)^(-1/3)
 STATIONS = {0.20: 1, 0.44: 2, 0.65: 3, 0.80: 4, 0.90: 5, 0.96: 6}  # y/b: section number of the experiment
 WALLS = [f"{part}_{side}" for part in ("wing", "te", "tip", "tip_nose", "tip_te") for side in ("upper", "lower")]
 
@@ -62,26 +63,32 @@ def _save(fig, path: Path, th) -> None:
     plt.close(fig)
 
 
-def plot_forces(rows: np.ndarray, path: Path, mode: str) -> None:
-    """CL, CD and CM against N^(-1/3); ``rows`` holds nodes, CL, CD and CM of the meshes of the run."""
+def plot_forces(rows: np.ndarray, wanted: list[str], path: Path, mode: str) -> None:
+    """CL, CD and CM against N^(-1/3); ``rows`` holds nodes, CL, CD and CM of the meshes of the run, ``wanted`` their sizes asked for.
+
+    The line joins the last meshes of the sizes, the others are small dots. Meshes too coarse for the axis are left out."""
     th = THEMES[mode]
-    fig, axes = _figure((1, 3), (12.0, 4.4), th)
+    seen = rows[:, 0] ** (-1 / 3) < COARSEST
+    last = np.array([k + 1 == len(wanted) or wanted[k + 1] != w for k, w in enumerate(wanted)])
+    before, rows = rows[seen & ~last], rows[seen & last]
+    fig, axes = _figure((1, 3), (12.0, 4.7), th)
     series = {
-        "rans-warp, adapted": (rows, th["series"][0], "o", "-"),
+        "rans-warp, adapted, last mesh of each size": (rows, th["series"][0], "o", "-"),
         "FUN3D finite elements, adapted": (np.array(REFERENCE["FUN3D finite elements, adapted (read off a figure)"]), th["series"][1], "s", "-"),
         "FUN3D finite elements, fixed grids": (np.array(REFERENCE["FUN3D finite elements, fixed grids"]), th["ink2"], "s", "--"),
         "CFL3D, structured grids": (np.array(REFERENCE["CFL3D, structured grids"]), th["ink2"], "^", ":"),
     }
     for k, (ax, name, limits) in enumerate(zip(axes[0], ("CL", "CD", "CM"), ((0.24, 0.28), (0.016, 0.031), (-0.20, -0.165))), 1):
         for label, (r, color, marker, line) in series.items():
-            ax.plot(r[:, 0] ** (-1 / 3), r[:, k], line, color=color, marker=marker, ms=5, lw=1.8, label=label)
-        ax.set_xlim(0.0, 0.042)
+            ax.plot(r[:, 0] ** (-1 / 3), r[:, k], line, color=color, marker=marker, ms=6, lw=1.8, label=label)
+        ax.plot(before[:, 0] ** (-1 / 3), before[:, k], ".", color=th["series"][0], ms=5, label="earlier meshes of the same size")
+        ax.set_xlim(0.0, COARSEST)
         ax.set_ylim(*limits)
         ax.set_title(name, color=th["ink"], loc="left")
         ax.set_xlabel("(number of nodes)$^{-1/3}$; finer to the left", color=th["ink2"])
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False, labelcolor=th["ink"])
-    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, labelcolor=th["ink"])
+    fig.tight_layout(rect=(0, 0.12, 1, 1))
     _save(fig, path, th)
 
 
@@ -135,7 +142,7 @@ def main(argv=None) -> int:
     last = table[args.cycle]
     walls = args.run / f"cycle_{int(last['index']):02d}" / "om6_walls.vtp"
     for mode in THEMES:
-        plot_forces(rows, args.out / "figures" / f"onera_m6_adapted_forces_{mode}.png", mode)
+        plot_forces(rows, [r["wanted"] for r in table], args.out / "figures" / f"onera_m6_adapted_forces_{mode}.png", mode)
         plot_pressure(walls, args.reference, args.out / "figures" / f"onera_m6_adapted_cp_{mode}.png", mode, int(last["nodes"]))
     print(f"wrote figures in {args.out / 'figures'}")
     return 0

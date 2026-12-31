@@ -558,7 +558,6 @@ restart_cfl = 100.0
     assert r.finished and all(c.steps < 40 for c in r.cycles)
     errors = [abs(c.CD / 0.00286 - 1.0) for c in r.cycles]
     assert errors[2] < 0.1 and errors[2] < errors[1] < errors[0], errors
-    print([(c.CD, c.wall_height, c.y_plus) for c in r.cycles])
     # local friction coefficient of about the mean one, CD without the area ratio; the fluid at the wall is as in the free stream
     y_plus = [c.wall_height * 5e6 * np.sqrt(c.CD / 2.0) for c in r.cycles]
     np.testing.assert_allclose([c.y_plus for c in r.cycles], y_plus, rtol=0.25)

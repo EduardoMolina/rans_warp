@@ -601,6 +601,7 @@ remesher puts new nodes on these triangles, so that curved walls keep its facets
   where the radius of curvature changes quickly, less so after another adaptation.
 
 ``cases/onera_m6/adapted.toml`` is an example. Its two meshes come from the CAD file with ``scripts/onera_m6_meshes.py``, which needs gmsh.
+``scripts/onera_m6_compare.py`` prints its forces next to published ones; results are in :ref:`sec-results-adapted-m6`.
 
 **Remeshers.** Neither is on PyPI. *Tucanos* (https://github.com/tucanos/tucanos, LGPL-2.1) needs Rust: ``pip install ./pytucanos`` in a clone. *refine*
 (https://github.com/nasa/refine, Apache-2.0) is the program ``ref``; ``refine_command`` gives its path if it is not on the ``PATH``.

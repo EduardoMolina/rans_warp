@@ -3090,3 +3090,191 @@ error at the cell centers:
 The first adaptation gains a factor of 2 to 3 and the second 10 to 18, which is why a size should be repeated in ``cells``.
 
 **Resume.** A loop on the wedge killed during the second flow and continued with ``--resume`` gave the same third mesh and the same initial state on it, byte for byte, as an uninterrupted one.
+
+.. _sec-results-adapted-m6:
+
+Results: adapted ONERA M6 (M19)
+-------------------------------
+
+``cases/onera_m6/adapted.toml``: the turbulent case 2308 of the Turbulence Modeling Resource (:math:`M=0.84`, :math:`\alpha=3.06^\circ`, :math:`Re=14.6\times10^6` on the root
+chord, SA-neg), with the wing from the CAD file with a sharp trailing edge. The first mesh has cells of 0.08 root chords and no boundary layer. Tucanos 0.5.0, CPU device, one core. All lengths are
+in root chords.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Cells asked for
+     - Cells
+     - Nodes
+     - Steps
+     - :math:`C_L`
+     - :math:`C_D`
+     - :math:`C_M`
+     - Median :math:`y^+`
+     - Faces to surface
+   * - first mesh
+     - 45,694
+     - 10,419
+     - 25
+     - 0.2402
+     - 0.11507
+     - -0.1893
+     - 76,010
+     - 1.4e-3
+   * - 100,000
+     - 43,471
+     - 8,900
+     - 20
+     - 0.2354
+     - 0.06627
+     - -0.1754
+     - 9,661
+     - 7.4e-4
+   * - 200,000
+     - 141,937
+     - 26,450
+     - 55
+     - 0.2326
+     - 0.04139
+     - -0.1635
+     - 683
+     - 2.4e-4
+   * - 200,000
+     - 188,979
+     - 35,120
+     - 37
+     - 0.2470
+     - 0.03050
+     - -0.1731
+     - 96.1
+     - 1.4e-4
+   * - 400,000
+     - 358,913
+     - 66,742
+     - 50
+     - 0.2593
+     - 0.02268
+     - -0.1820
+     - 25.6
+     - 7.8e-5
+   * - 400,000
+     - 403,389
+     - 76,220
+     - 57
+     - 0.2682
+     - 0.01895
+     - -0.1896
+     - 14.1
+     - 5.5e-5
+   * - 400,000
+     - 403,903
+     - 77,368
+     - 43
+     - 0.2683
+     - 0.01849
+     - -0.1896
+     - 11.7
+     - 4.7e-5
+
+Every flow converged at the first attempt.
+
+**Geometry.** The fine surface mesh is within 9e-5 of the CAD surface. The wall nodes lie on it to round-off from the fourth mesh on; before, some are left from the first mesh, whose
+nodes lie on the CAD surface itself, at most 2e-5 away. The centers of the wall faces are within the prescribed tolerance of 3e-4 from the third mesh on. Without ``surface_tol`` they were 0.015 away after three adaptations.
+
+**Forces.** The meshes were computed up to the size of the table; the case file goes on to 3,200,000 cells. The finest fixed grids of FUN3D and CFL3D (7.6 to 69 million nodes) give
+:math:`C_L` 0.2693 to 0.2712, :math:`C_D` 0.01695 to 0.01705 and :math:`C_M` -0.1919 to -0.1898. The adapted meshes of FUN3D :cite:p:`balan2020`, with the same equations, a similar
+discretization and the same metric, give 0.2665, 0.0178 and -0.190 on 78,000 nodes and 0.272, 0.0178 and -0.194 on 135,000 (read off a figure). On 77,000 nodes the lift and the moment here are as close to the finest grids
+as there, the drag is 4 % higher.
+
+.. image:: figures/onera_m6_adapted_forces_light.png
+   :class: only-light
+   :alt: Lift, drag and moment coefficients of the adapted meshes against the number of nodes, next to the adapted meshes of FUN3D and the fixed grids of FUN3D and CFL3D.
+
+.. image:: figures/onera_m6_adapted_forces_dark.png
+   :class: only-dark
+   :alt: Lift, drag and moment coefficients of the adapted meshes against the number of nodes, next to the adapted meshes of FUN3D and the fixed grids of FUN3D and CFL3D.
+
+**Height of the first cells.** Three runs with 400,000 cells. The first follows the metric of the Mach number alone, the second is the same run with ``wall_spacing = 3e-6`` from its third mesh of this size on,
+the last is the case above, which has the option from the first mesh on and other meshes throughout:
+
+.. list-table::
+   :header-rows: 1
+
+   * - 400,000 cells
+     - Nodes
+     - :math:`C_L`
+     - :math:`C_D`
+     - :math:`C_M`
+     - Median :math:`y^+`
+   * - without ``wall_spacing``, mesh 2
+     - 71,659
+     - 0.2483
+     - 0.02457
+     - -0.1723
+     - 80
+   * - mesh 3
+     - 69,451
+     - 0.2548
+     - 0.02259
+     - -0.1778
+     - 54
+   * - mesh 4
+     - 69,391
+     - 0.2581
+     - 0.02074
+     - -0.1804
+     - 37
+   * - from mesh 2 on with ``wall_spacing``, mesh 3
+     - 76,599
+     - 0.2606
+     - 0.01935
+     - -0.1822
+     - 10.6
+   * - mesh 4
+     - 81,129
+     - 0.2680
+     - 0.01858
+     - -0.1893
+     - 10.8
+   * - mesh 5
+     - 78,727
+     - 0.2681
+     - 0.01846
+     - -0.1891
+     - 10.8
+   * - mesh 6
+     - 76,801
+     - 0.2679
+     - 0.01845
+     - -0.1889
+     - 10.7
+   * - the case above, mesh 2
+     - 76,220
+     - 0.2682
+     - 0.01895
+     - -0.1896
+     - 14.1
+   * - mesh 3
+     - 77,368
+     - 0.2683
+     - 0.01849
+     - -0.1896
+     - 11.7
+
+The metric alone still changes the drag by 8 % from one mesh to the next when :math:`y^+` is 40, while with the option the result settles within two or three meshes and does not depend on the start: the last
+meshes of the two runs differ by 0.15 % in lift, 0.2 % in drag and 0.35 % in moment. The option raises the height to keep half of the cells for the flow, so :math:`y^+` is 11 at this size and not 1 to 2.
+
+**Surface pressure** next to CFL3D on its finest grid and the experiment:
+
+.. image:: figures/onera_m6_adapted_cp_light.png
+   :class: only-light
+   :alt: Pressure coefficient at six span stations of the last adapted mesh, CFL3D on 69 million nodes and the experiment.
+
+.. image:: figures/onera_m6_adapted_cp_dark.png
+   :class: only-dark
+   :alt: Pressure coefficient at six span stations of the last adapted mesh, CFL3D on 69 million nodes and the experiment.
+
+The levels between the shocks and the position of the shocks agree, but the shocks at the inner stations are smeared: on 77,000 nodes one wall face there covers 12 to 14 % of the chord (8 to 10 % without
+``wall_spacing``), against 3.6 % at :math:`y/b=0.90`, where the shocks have merged.
+
+The figures and the references come from ``scripts/plot_onera_m6_adapted.py`` and ``scripts/onera_m6_compare.py``.
