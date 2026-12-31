@@ -2,14 +2,14 @@
 """Turbulent ONERA M6 wing on generated grids with a chosen y+: wall function against a resolved boundary layer.
 
 The flow is case 2308 of the NASA Turbulence Modeling Resource (cases/onera_m6/wall_function.toml). The grids are C-grids of
-hexahedra around the wing with a sharp trailing edge and a flat tip (:func:`rans_warp.mesh.wing.viscous_wing_mesh`). Grids of
+hexahedra around the wing with a sharp trailing edge and a round tip (:func:`rans_warp.mesh.wing.viscous_wing_mesh`). Grids of
 one size have the same surface mesh and the same growth away from the wall for every y+; only the first cell differs.
 
     python scripts/onera_m6_rans.py --size medium --y-plus 1 50 100 --device cuda:0
     python scripts/onera_m6_rans.py --size coarse --y-plus 50 --grid-only      # the grid of the case file
 
 ``--wall auto`` takes a no-slip wall for y+ below 5 and the wall function above; ``both`` runs both. Finished runs are kept in
---out and used again; --fresh repeats them. The printed table compares the forces with the codes of the TMR and the pressure
+--out and used again unless the grid settings changed; --fresh repeats them. The printed table compares the forces with the codes of the TMR and the pressure
 with the measurements (cases/onera_m6/experiment.json); ``--figures`` draws the pressure at the seven measured stations.
 
 y+ is nominal: the first cell is y+ / (Re sqrt(c_f / 2)) root chords with c_f = 0.003. The table shows the range found in the
@@ -31,13 +31,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "cases" / "onera_m6"
-#: Cells and spacings; ``growth`` is the ratio of successive cells away from the wall, ``outboard`` that beyond the tip.
+#: Cells and spacings; ``growth`` is the ratio of successive cells away from the wall, ``interior`` the cells around the tip.
 SIZES = {
-    "coarse": {"around": 72, "wake": 12, "span": 12, "interior": 4, "growth": 1.45, "outboard": 1.8, "tip_step": 1e-2, "nose_step": 1.5e-3,
+    "coarse": {"around": 80, "wake": 14, "span": 18, "interior": 8, "growth": 1.4, "tip_step": 1e-2, "nose_step": 1.5e-3,
                "trailing_step": 6e-3},
-    "medium": {"around": 128, "wake": 20, "span": 24, "interior": 8, "growth": 1.25, "outboard": 1.4, "tip_step": 5e-3, "nose_step": 8e-4,
+    "medium": {"around": 160, "wake": 28, "span": 36, "interior": 16, "growth": 1.2, "tip_step": 5e-3, "nose_step": 8e-4,
                "trailing_step": 3e-3},
-    "fine": {"around": 256, "wake": 40, "span": 48, "interior": 16, "growth": 1.12, "outboard": 1.19, "tip_step": 2.5e-3, "nose_step": 4e-4,
+    "fine": {"around": 320, "wake": 56, "span": 72, "interior": 32, "growth": 1.1, "tip_step": 2.5e-3, "nose_step": 4e-4,
              "trailing_step": 1.5e-3},
 }
 FAR = 25.0  # distance of the far field in chords
@@ -55,12 +55,12 @@ def make_grid(size: str, y_plus: float, data: dict | None = None) -> "Unstructur
 
     data = data or json.loads((CASE / "experiment.json").read_text())
     s, h = dict(SIZES[size]), first_spacing(y_plus)
-    # cells of the geometric series up to the far field
-    layers, beyond = (round(np.log(1.0 + (g - 1.0) * FAR / h) / np.log(g)) for g in (s.pop("growth"), s.pop("outboard")))
+    growth = s.pop("growth")
+    layers = round(np.log(1.0 + (growth - 1.0) * FAR / h) / np.log(growth))  # cells of a geometric series up to the far field
     plan = WingPlanform(data["root_chord"], data["tip_chord"], data["semispan"],
                         data["semispan"] * np.tan(np.radians(data["leading_edge_sweep_deg"])))
     x, z = np.array(data["airfoil"]).T
-    return viscous_wing_mesh(plan, x, z, data["nose_radius"], wall_spacing=h, layers=layers, beyond=beyond, far=FAR, **s)
+    return viscous_wing_mesh(plan, x, z, data["nose_radius"], wall_spacing=h, layers=layers, far=FAR, tip="round", **s)
 
 
 def sections(walls: Path, data: dict) -> dict:
@@ -137,10 +137,12 @@ def run(size: str, y_plus: float, wall: str, args, data: dict) -> dict:
     grid = args.out / f"m6_{size}_y{y_plus:g}.su2"
     name = f"{grid.stem}_{wall}"
     result = args.out / f"{name}_result.json"
+    settings = {**SIZES[size], "tip": "round"}
     if result.exists() and not args.fresh:
-        return json.loads(result.read_text())
-    if not grid.exists():
-        write_grid(size, y_plus, grid, data)
+        row = json.loads(result.read_text())
+        if row.get("grid") == settings:  # not one of another version of the grids
+            return row
+    write_grid(size, y_plus, grid, data)
     case = load_case(CASE / "wall_function.toml")
     solver = case.solver if args.rel_tol is None else replace(case.solver, rel_tol=args.rel_tol)
     parallel = replace(case.parallel, partitions=args.partitions) if args.partitions else case.parallel
@@ -154,7 +156,7 @@ def run(size: str, y_plus: float, wall: str, args, data: dict) -> dict:
     row = {"size": size, "y_plus": y_plus, "wall": wall, "nodes": r.mesh.n_nodes, "converged": bool(r.solution.converged),
            "steps": len(r.solution.history), "seconds": round(time.perf_counter() - t0), "CL": f.CL, "CD": f.CD,
            "CD_pressure": f.CD_pressure, "CD_viscous": f.CD_viscous, "CM": f.CM, "walls": str(r.files["walls"]),
-           "y_plus_found": [float(v) for v in np.percentile(yp, [0, 50, 100])] if len(yp) else None}
+           "y_plus_found": [float(v) for v in np.percentile(yp, [0, 50, 100])] if len(yp) else None, "grid": settings}
     row["cp_rms"] = pressure_difference(sections(r.files["walls"], data), data)
     result.write_text(json.dumps(row, indent=1) + "\n")
     return row

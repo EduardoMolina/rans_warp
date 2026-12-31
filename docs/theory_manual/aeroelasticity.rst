@@ -97,4 +97,6 @@ the flat tip has no collapsed cells.
 
 :func:`~rans_warp.mesh.wing.viscous_wing_mesh` makes grids with a boundary layer. The sections are C-grids with a cut along the wake, because the thin
 cells of an O-grid would have an angle of almost 180° at the sharp trailing edge. Grid lines leave the wall along its normal and fan out with the distance.
-The flat tip has the same wall spacing, in the direction of the span and across the thickness.
+The flat tip has the same wall spacing, in the direction of the span and across the thickness. With ``tip="round"``, half of the
+grid of the last section is turned about its chord line instead, which makes the tip half a body of revolution with the same wall spacing;
+at incidence, the flow around the edges of a flat tip can keep a turbulent transonic case from converging.
