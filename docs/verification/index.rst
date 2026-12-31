@@ -1123,6 +1123,122 @@ pressure-switch row.
   changes: drop 1.7e-8 in 150 steps, :math:`C_L` = 0.792372, :math:`C_D` =
   0.0214045.
 
+.. _sec-results-m6-wall-function:
+
+Turbulent ONERA M6 with the wall function
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Case 2308 of the NASA Turbulence Modeling Resource :cite:p:`tmr`: :math:`M_\infty` = 0.84, :math:`\alpha` = 3.06°, :math:`Re` = 14.6
+million on the root chord, SA-neg. The hexahedral grids come from ``scripts/onera_m6_rans.py`` (size ``coarse``: 80 cells around the
+section, 18 along the span, 8 around the round tip, growth 1.4). They have the same mesh on the wing; only the first cell away from it and
+the number of layers change. Case file ``cases/onera_m6/wall_function.toml``, CPU device, converged to :math:`10^{-8}` relative.
+"Found" is the smallest, median and largest :math:`y^+` of the solution with the wall function.
+
+.. image:: figures/onera_m6_rans_cp_light.png
+   :class: only-light
+   :alt: Pressure coefficient against x/c at the seven measured stations. The no-slip wall at y+ 1 and the wall function at y+ 50 and 100
+         lie on each other; both smear the shocks compared with the measurements.
+
+.. image:: figures/onera_m6_rans_cp_dark.png
+   :class: only-dark
+   :alt: Pressure coefficient against x/c at the seven measured stations. The no-slip wall at y+ 1 and the wall function at y+ 50 and 100
+         lie on each other; both smear the shocks compared with the measurements.
+
+.. list-table:: Forces, and the root mean square difference in :math:`C_p` from the measured pressures
+   :header-rows: 1
+
+   * - Run
+     - Nodes
+     - :math:`y^+` found
+     - Steps
+     - :math:`C_L`
+     - :math:`C_D`
+     - pressure / friction
+     - :math:`C_M`
+     - :math:`\Delta C_p`
+   * - No-slip wall, nominal 1
+     - 114,713
+     - —
+     - 87
+     - 0.2752
+     - 0.01780
+     - 0.01252 / 0.00528
+     - −0.1978
+     - 0.070
+   * - Wall function, nominal 50
+     - 87,774
+     - 9 / 25 / 56
+     - 57
+     - 0.2717
+     - 0.01776
+     - 0.01239 / 0.00537
+     - −0.1940
+     - 0.071
+   * - Wall function, nominal 100
+     - 82,876
+     - 13 / 50 / 111
+     - 125
+     - 0.2715
+     - 0.01777
+     - 0.01239 / 0.00538
+     - −0.1938
+     - 0.071
+   * - No-slip wall, nominal 50
+     - 87,774
+     - —
+     - 47
+     - 0.2645
+     - 0.02169
+     - 0.01333 / 0.00836
+     - −0.1881
+     - 0.072
+   * - CFL3D, finest grid
+     - 69,206,016
+     - —
+     - —
+     - 0.2693
+     - 0.01696
+     - 0.01165 / 0.00530
+     - −0.1898
+     - 0.063
+   * - FUN3D, finest grid
+     - 60,777,345
+     - —
+     - —
+     - 0.2695
+     - 0.01695
+     - 0.01167 / 0.00528
+     - −0.1907
+     - 0.065
+   * - FUN3D finite elements, finest grid
+     - 7,625,153
+     - —
+     - —
+     - 0.2712
+     - 0.01698
+     - 0.01175 / 0.00523
+     - −0.1919
+     - —
+
+* At :math:`y^+` = 50 and 100 the wall function gives nearly the solution of the no-slip wall at :math:`y^+` = 1 on the same mesh of the wing:
+  :math:`C_D` differs by 0.2 %, :math:`C_L` by 1.3 %, the friction drag by 1.7 and 1.9 %, and :math:`C_p` at the seven stations by
+  0.003 and 0.004 (root mean square). Inboard of 95 % of the span the skin friction is 2 % higher (median) from 5 to 99 % of
+  the chord. Over the first 5 %, where the boundary layer is thin, the median is 6 and 9 % higher, and a tenth of the nodes are more than 19
+  and 39 % higher.
+* With a no-slip wall at the spacing of nominal :math:`y^+` = 50 the drag is 22 % higher and its friction part 58 % higher than at 1, the lift
+  is 3.9 % lower and :math:`C_p` differs by 0.017.
+* The remaining difference from the other codes does not come from the wall function: :math:`C_D` is 5 % above their finest grids in all
+  three runs, nearly all of it in the pressure drag. The grid is coarse and smears the shocks. Finer ones have not been run yet.
+* The cells of the wake must thicken behind the trailing edge (``wake_spread`` of :func:`~rans_warp.mesh.wing.viscous_wing_mesh`). On a
+  grid that kept the thickness of the first cell down to the far field, the run at :math:`y^+` = 1 stalled at a residual of 1.1e-3 (99.7 % of its
+  square downstream of the trailing edge), also with ILU(2) or 200 vectors; at :math:`y^+` = 50 the wall function took 88 steps instead of 57.
+* The run at :math:`y^+` = 100 stalled for about 40 steps at a relative residual of :math:`10^{-5}`, at the leading edge near the tip, before it
+  converged. Its forces no longer changed by then.
+* The wall function saves 23 and 28 % of the nodes. Not run on a GPU yet.
+
+Reproduce with ``python scripts/onera_m6_rans.py --size coarse --y-plus 1 50 100 --figures docs/verification/figures`` and
+``--y-plus 50 --wall no_slip_adiabatic``. Each run took 0.6 to 2.1 hours on two CPU cores.
+
 Produced by ``python scripts/verify_rans.py`` (MMS and flat plate with and without the wall function, more than
 an hour on the CPU device).
 
