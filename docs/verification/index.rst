@@ -3175,6 +3175,15 @@ in root chords.
      - -0.1896
      - 11.7
      - 4.7e-5
+   * - 800,000
+     - 738,863
+     - 140,654
+     - 52
+     - 0.2683
+     - 0.01770
+     - -0.1892
+     - 5.96
+     - 4.2e-5
 
 Every flow converged at the first attempt.
 
@@ -3183,8 +3192,10 @@ nodes lie on the CAD surface itself, at most 2e-5 away. The centers of the wall 
 
 **Forces.** The meshes were computed up to the size of the table; the case file goes on to 3,200,000 cells. The finest fixed grids of FUN3D and CFL3D (7.6 to 69 million nodes) give
 :math:`C_L` 0.2693 to 0.2712, :math:`C_D` 0.01695 to 0.01705 and :math:`C_M` -0.1919 to -0.1898. The adapted meshes of FUN3D :cite:p:`balan2020`, with the same equations, a similar
-discretization and the same metric, give 0.2665, 0.0178 and -0.190 on 78,000 nodes and 0.272, 0.0178 and -0.194 on 135,000 (read off a figure). On 77,000 nodes the lift and the moment here are as close to the finest grids
-as there, the drag is 4 % higher.
+discretization and the same metric, give 0.2665, 0.0178 and -0.190 on 78,000 nodes and 0.272, 0.0178 and -0.194 on 135,000 (read off a figure). The fixed grids give
+:math:`C_L` 0.259 to 0.263 and :math:`C_D` 0.0183 to 0.0201 on 122,000 to 135,000 nodes. On 77,000 nodes the lift and the moment here are as close to the finest grids as those of the adapted
+FUN3D run, and the drag is 4 % higher; on 141,000 nodes the drag is the same, 4 % above the finest grids, the lift 0.4 to 1.1 % below them and the moment 0.3 to 1.4 %. That the forces reach the values of the finest grids is not shown at
+these sizes.
 
 .. image:: figures/onera_m6_adapted_forces_light.png
    :class: only-light
@@ -3261,8 +3272,9 @@ the last is the case above, which has the option from the first mesh on and othe
      - -0.1896
      - 11.7
 
-The metric alone still changes the drag by 8 % from one mesh to the next when :math:`y^+` is 40, while with the option the result settles within two or three meshes and does not depend on the start: the last
-meshes of the two runs differ by 0.15 % in lift, 0.2 % in drag and 0.35 % in moment. The option raises the height to keep half of the cells for the flow, so :math:`y^+` is 11 at this size and not 1 to 2.
+The metric alone still changes the drag by 8 % from one mesh to the next when :math:`y^+` is 40, while with the option the result settles within two or three meshes and hardly depends on the start: the last
+meshes of the two runs differ by 0.15 % in lift, 0.2 % in drag and 0.35 % in moment, and the first ones of 800,000 cells after them by 0.4 %, 0.4 % and 0.6 %. The option raises the height to keep half of the cells for the flow, so :math:`y^+` is 11 at this size and 6 at twice
+the size, not 1 to 2.
 
 **Surface pressure** next to CFL3D on its finest grid and the experiment:
 
@@ -3274,7 +3286,8 @@ meshes of the two runs differ by 0.15 % in lift, 0.2 % in drag and 0.35 % in mom
    :class: only-dark
    :alt: Pressure coefficient at six span stations of the last adapted mesh, CFL3D on 69 million nodes and the experiment.
 
-The levels between the shocks and the position of the shocks agree, but the shocks at the inner stations are smeared: on 77,000 nodes one wall face there covers 12 to 14 % of the chord (8 to 10 % without
-``wall_spacing``), against 3.6 % at :math:`y/b=0.90`, where the shocks have merged.
+The levels between the shocks and the position of the shocks agree, but the shocks at the inner stations are smeared along the wall: on 141,000 nodes the faces there are 8 to 13 % of the chord long,
+against 3 % at :math:`y/b=0.90`, where the shocks have merged. Above the boundary layer the cells across the same shocks measure 2 to 3 % of the chord. The metric of the Mach number does not see
+a shock on the wall itself, where the Mach number is zero, and three quarters of all cells lie within 0.001 root chords of the wall.
 
 The figures and the references come from ``scripts/plot_onera_m6_adapted.py`` and ``scripts/onera_m6_compare.py``.

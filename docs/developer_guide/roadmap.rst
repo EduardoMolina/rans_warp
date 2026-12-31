@@ -137,8 +137,8 @@ repository root; this page tracks status.
    * - M19
      - Adapted ONERA M6
      - Curved walls from a fine surface mesh, first mesh without a boundary layer
-     - Done on the CPU up to 400,000 cells: ``rans-warp adapt`` with ``surface``, ``surface_tol`` and ``wall_spacing`` (:ref:`sec-adaptation-walls`). Geometry gate passed. On 77,000 nodes
-       lift and moment within about 1 % of the finest published grids, drag 9 % above them (:ref:`sec-results-adapted-m6`). Larger sizes on GPUs to do
+     - Done on the CPU up to 800,000 cells: ``rans-warp adapt`` with ``surface``, ``surface_tol`` and ``wall_spacing`` (:ref:`sec-adaptation-walls`). Geometry gate passed. On 141,000 nodes the
+       drag of the published adapted run on as many nodes, 4 % above the finest published grids, lift and moment within 1.4 % of them (:ref:`sec-results-adapted-m6`). Larger sizes on GPUs to do
    * - M20
      - Adapted HLPW-6 TC1
      - 10 degrees angle of attack first; for the workshop of June 2027

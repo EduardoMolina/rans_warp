@@ -2,7 +2,9 @@
 
 Usage::
 
-    python scripts/onera_m6_compare.py [cases/onera_m6/output/adapted/om6_adaptation.csv]
+    python scripts/onera_m6_compare.py [cases/onera_m6/output/adapted/om6_adaptation.csv] [--all]
+
+Of the adapted meshes the last one of each size is shown, with the change of the drag from the mesh before; ``--all`` shows every mesh.
 
 Fixed grids: ``combined_forces_pitchmom_maxmut.dat`` of the Turbulence Modeling Resource, Case 2308, alpha 3.06 deg, SA-neg.
 Adapted: FUN3D-SFE (stabilized finite elements, L4 norm of the Mach number, as here), read off figure 3 of Balan et al. (AIAA Journal
@@ -39,8 +41,24 @@ def _row(nodes: float, cl: float, cd: float, cm: float, note: str = "") -> str:
     return f"  {nodes:11,.0f} {cl:9.5f} {cd:9.6f} {cm:9.5f}{note}"
 
 
+def adapted(table: list[dict], every: bool = False) -> list[str]:
+    """Lines of the adapted meshes: the last of each size asked for, or all."""
+    out = []
+    for k, r in enumerate(table):
+        if not every and k + 1 < len(table) and table[k + 1]["wanted"] == r["wanted"]:
+            continue
+        off, y = r.get("wall_faces"), r.get("y_plus")
+        note = f"  {r['steps']:>4} steps" + (f", walls within {float(off):.1e}" if off else "") + (f", y+ {float(y):.3g}" if y else "")
+        if k and table[k - 1]["wanted"] == r["wanted"]:
+            note += f", CD {100 * (float(r['CD']) / float(table[k - 1]['CD']) - 1):+.1f} % from the mesh before"
+        note += "" if r["converged"] == "True" else ", NOT converged"
+        out.append(_row(*(float(r[c]) for c in ("nodes", "CL", "CD", "CM")), note))
+    return out
+
+
 def main(argv: list[str]) -> int:
-    path = Path(argv[0]) if argv else CSV
+    paths = [a for a in argv if a != "--all"]
+    path = Path(paths[0]) if paths else CSV
     print(f"  {'nodes':>11} {'CL':>9} {'CD':>9} {'CM':>9}   ONERA M6, M 0.84, alpha 3.06 deg, Re 14.6e6")
     for name, rows in REFERENCE.items():
         print(name)
@@ -52,12 +70,7 @@ def main(argv: list[str]) -> int:
         return 1
     print(f"rans-warp, adapted: {path}")
     with open(path, newline="") as f:
-        for r in csv.DictReader(f):
-            off, y = r.get("wall_faces"), r.get("y_plus")
-            note = f"  {r['steps']:>4} steps" + (f", walls within {float(off):.1e}" if off else "")
-            note += f", y+ {float(y):.3g}" if y else ""
-            note += "" if r["converged"] == "True" else ", NOT converged"
-            print(_row(*(float(r[k]) for k in ("nodes", "CL", "CD", "CM")), note))
+        print("\n".join(adapted(list(csv.DictReader(f)), "--all" in argv)))
     return 0
 
 
