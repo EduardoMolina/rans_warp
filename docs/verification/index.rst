@@ -3370,14 +3370,24 @@ layer. The meshes so far come from a CPU and are too small for this flow: they s
      - -0.0375
      - 669
      - 2.3e-2
+   * - 800,000
+     - 724,955
+     - 134,407
+     - 135
+     - 0.9980
+     - 0.14512
+     - -0.0530
+     - 212
+     - 2.3e-2
 
 Every flow converged at the first attempt. The finest submissions to the workshop give :math:`C_L` 1.241 to 1.244, :math:`C_D` 0.1554 to 0.1560 and :math:`C_M` -0.1123 to -0.1115. HEMLAB, adapted to the Mach number as here, has 1.052, 0.1449 and
--0.0635 on 517,000 nodes, seven times the largest mesh of the table, and 1.226, 0.1530 and -0.1064 on 2.2 million. With an adjoint, CODA has 1.236, 0.1556 and -0.1081 with 620,000 unknowns.
+-0.0635 on 517,000 nodes, 3.8 times the largest mesh of the table, and 1.226, 0.1530 and -0.1064 on 2.2 million. With an adjoint, CODA has 1.236, 0.1556 and -0.1081 with 620,000 unknowns.
 
 **First mesh.** A first mesh of 28,000 nodes had triangles 1.5 inches long that cut across the noses of the wing (radius 0.13 to 0.4 inches) and the coves. Up to 0.43 inches off the surface, they were still there after two adaptations, because the
 remesher moves nodes to the surface but cannot divide such a face without inverting cells. On the mesh used now the largest distance is 0.07 inches, and 0.023 after one adaptation, 1.5 times the tolerance, at a few faces.
 
 **Next angle.** :math:`\alpha=15^\circ` started with ``--start`` from the solution at 10 degrees on 64,856 nodes and converged in 64 steps to :math:`C_L` 0.951 and :math:`C_D` 0.2398. With the default growth of the CFL number the limiter cut the sixth step to
 1e-4, and the run was 26 steps behind; hence ``cfl_growth_max = 1.5`` in the case.
+The next mesh of 400,000 cells, 70,944 nodes, converged in 144 steps to 1.072 and 0.2166.
 
 ``scripts/hlpw6_tc1_compare.py`` prints the forces next to the submissions at the angle of the run, ``scripts/plot_hlpw6_tc1_adapted.py`` draws those at 10 degrees.
