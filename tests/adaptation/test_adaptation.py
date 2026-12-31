@@ -20,6 +20,7 @@ from rans_warp.adaptation.remesher import (FULL, AdaptationError, TucanosRemeshe
 from rans_warp.cli import main
 from rans_warp.config.adaptation import AdaptationConfig
 from rans_warp.config.case import CaseError, load_case, parse_case
+from rans_warp.discretization.distributed import DistributedDiscretization
 from rans_warp.io.mesh_io import read_mesh, write_mesh
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.generators import box_mesh, flat_plate_mesh, ramp_mesh
@@ -238,7 +239,7 @@ def test_forces_end_the_runs(wedge, stand_in):
 def test_partitioned_run_gives_the_same_forces(wedge, stand_in):
     case = wedge("1000")
     one = loop.run_adaptation(case, verbose=False)
-    two = loop.run_adaptation(replace(case, parallel=replace(case.parallel, devices=(case.device,) * 2)), verbose=False)
+    two = loop.run_adaptation(replace(case, parallel=replace(case.parallel, partitions=2, devices=[case.device])), verbose=False)
     assert two.finished
     assert two.cycles[1].CD == pytest.approx(one.cycles[1].CD, rel=1e-6)
 
@@ -253,13 +254,15 @@ def test_start_state_on_partitions(tmp_path, cpu_device):
     vel = np.zeros((mesh.n_nodes, 3))
     vel[:, 0] = 0.1 + 0.1 * mesh.coords[:, 1]  # not zero at the wall
     U = primitive_to_conservative(1.0 + 0.01 * mesh.coords[:, 0], vel, np.full(mesh.n_nodes, 1 / 1.4), 1e-6)
-    runs = [run_case(replace(case, parallel=replace(case.parallel, devices=d),
-                             output=replace(case.output, directory=tmp_path / f"out{len(d)}")), mesh, False, StartState(U, 5.0))
-            for d in ((case.device,), (case.device,) * 2)]
+    runs = [run_case(replace(case, parallel=replace(case.parallel, partitions=n, devices=[case.device]),
+                             output=replace(case.output, directory=tmp_path / f"out{n}")), mesh, False, StartState(U, 5.0)) for n in (1, 2)]
+    assert isinstance(runs[1].discretization, DistributedDiscretization)
     one, two = (r.solution for r in runs)
     assert two.start_residual == pytest.approx(one.start_residual, rel=1e-10)
     assert two.initial_residual == pytest.approx(one.initial_residual, rel=1e-10)  # the free stream's
     assert one.start_residual != pytest.approx(one.initial_residual, rel=1e-3)
+    wall_one, wall_two = (loop._wall_units(case, ["plate"], r) for r in runs)  # the table's y+
+    assert wall_one["y_plus"] > 0.0 and wall_two == pytest.approx(wall_one, rel=1e-2)
     assert one.history[0].cfl == two.history[0].cfl == 5.0
     wall = mesh.boundary_nodes(["plate"])
     assert len(wall)
