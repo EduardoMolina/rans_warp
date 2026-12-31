@@ -627,6 +627,8 @@ Both run on the host.
 remeshes them at the same time, and then the zones between them in the same way. This needs Tucanos built with METIS: ``apt install libmetis-dev clang``, then
 ``pip install -C metis=true ./pytucanos`` in the clone. Without METIS the parts are cut along the boundary layer, more than half of all nodes lie in the zones between them, and little time is
 saved; the loop prints a warning. Measured on 400,000 cells of the ONERA M6 wing on 4 cores: 92 s with one part, 29 s with 8, the same quality of the cells and the same number of them.
+From 0.8 to 1.5 million cells with 8 parts on 2 cores it took 220 s and at most 1.25 GB of the host's memory, 0.4 GB more per million cells. At this rate 25 million cells need about 11 GB and, on 8 cores,
+15 minutes. Use as many parts as there are cores; small meshes are divided into fewer, of at least 5,000 nodes each.
 
 **Output**, in the output directory of the case:
 
