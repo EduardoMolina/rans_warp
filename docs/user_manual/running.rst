@@ -73,6 +73,16 @@ R.1.TC1.02 (UGRID, 1.1 million nodes):
 The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
 25, 30 and 35 degrees (change ``alpha`` and ``[output] name``).
 
+``cases/HLPW6-TC1/adapted.toml`` starts on a mesh of 77,000 nodes without boundary layer instead and adapts it to the solution (:ref:`sec-adapt`), up to 25.6 million cells or about 4.3 million nodes:
+
+.. code-block:: bash
+
+   python scripts/hlpw6_tc1_meshes.py               # meshes from the workshop's CAD file, 2 minutes
+   rans-warp adapt cases/HLPW6-TC1/adapted.toml     # 8 partitions, on all GPUs
+   python scripts/hlpw6_tc1_compare.py              # forces next to the submissions to the workshop
+
+The first script needs gmsh and the CAD file; it downloads the file if it is missing. The loop can be stopped and continued with ``--resume``, also with other ``partitions``.
+
 Output files
 ------------
 

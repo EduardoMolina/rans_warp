@@ -1,7 +1,8 @@
 # HLPW-6 test case 1 (CRM-HLS) with mesh adaptation, RANS SA-neg (M20); flow and references as in case.toml
 # M 0.20, Re 3.55e6 on the MAC (30 in), alpha 10 deg first; lengths in inches
 # Meshes: python scripts/hlpw6_tc1_meshes.py  (needs gmsh; two minutes)
-# Run:    rans-warp [--device cuda:0] adapt cases/HLPW6-TC1/adapted.toml
+# Run:    rans-warp adapt cases/HLPW6-TC1/adapted.toml   (8 partitions, on all GPUs)
+# Compare: python scripts/hlpw6_tc1_compare.py
 
 [mesh]
 file = "tc1_first.lb8.ugrid"           # no boundary-layer cells
@@ -91,7 +92,9 @@ turbulence_scale = 1000.0
 cfl_max = 1000.0
 
 [adaptation]
-cells = [400000, 400000, 400000, 800000, 800000, 800000]
+cells = [400000, 400000, 400000, 800000, 800000, 800000, 1600000, 1600000, 1600000, 3200000, 3200000, 3200000,
+         6400000, 6400000, 6400000, 12800000, 12800000, 12800000, 25600000, 25600000, 25600000]   # about 6 cells per node
+remesh_parts = 8                       # on 8 CPU cores; needs Tucanos built with METIS to save time
 surface = "tc1_surface.meshb"          # the geometry: triangles within 1.4e-3 in of the CAD surface
 surface_tol = 1.5e-2                   # 5e-4 chords; needs 60,000 to 120,000 cells
 wall_spacing = 2e-4                    # y+ of about 1; larger until the walls need less than half of the cells
@@ -105,4 +108,8 @@ directory = "output/adapted"
 name = "tc1_a10"
 
 [runtime]
-device = "cpu"
+device = "cuda:0"
+
+[parallel]
+partitions = 8                         # one per GPU
+devices = "auto"
