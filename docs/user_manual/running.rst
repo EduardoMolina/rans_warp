@@ -600,7 +600,8 @@ remesher puts new nodes on these triangles, so that curved walls keep its facets
 * The column ``to wall`` of the table is the largest distance measured, at the centers of the wall faces. Single faces can be two to three times above the tolerance
   where the radius of curvature changes quickly, less so after another adaptation.
 
-``cases/onera_m6/adapted.toml`` is an example. Its two meshes come from the CAD file with ``scripts/onera_m6_meshes.py``, which needs gmsh.
+``cases/onera_m6/adapted.toml`` is an example. Its two meshes come from the CAD file with ``scripts/onera_m6_meshes.py``, which needs gmsh: ``pip install gmsh``, and
+on a machine without a desktop its system libraries, on Ubuntu ``apt install libglu1-mesa libxcursor1 libxinerama1 libxft2 libxrender1 libfontconfig1``.
 ``scripts/onera_m6_compare.py`` prints its forces next to published ones; results are in :ref:`sec-results-adapted-m6`.
 
 **Remeshers.** Neither is on PyPI. *Tucanos* (https://github.com/tucanos/tucanos, LGPL-2.1) needs Rust: ``pip install ./pytucanos`` in a clone. *refine*
