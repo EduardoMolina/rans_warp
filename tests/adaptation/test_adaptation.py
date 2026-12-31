@@ -7,6 +7,7 @@ or named by ``RANS_WARP_REF``. The loop itself is tested with a stand-in that re
 import csv
 import json
 import os
+import re
 import shutil
 from dataclasses import replace
 from types import SimpleNamespace
@@ -501,7 +502,7 @@ def test_wall_spacing():
     assert np.median(wall_cells(mesh, mesh.marker_index("zmax"))[1]) > 0.03
 
 
-def test_wall_spacing_yields_to_the_number_of_cells():
+def test_wall_spacing_yields_to_the_number_of_cells(caplog):
     pytest.importorskip("pytucanos")
     mesh = _bump(6)
     U = _layer(mesh.coords)
@@ -515,6 +516,10 @@ def test_wall_spacing_yields_to_the_number_of_cells():
         assert new.n_cells < 1.5 * cells
         height.append((remesh.spacing, np.median(wall_cells(new, new.marker_index("zmin"))[1])))
     assert height[0][0] > 2.0 * height[1][0] > 2e-5 and height[0][1] > 2.0 * height[1][1]
+
+    # Tucanos' warning about the gradation comes only from the final metric, not from that of the walls with its jump to h_max
+    jumps = [float(re.search(r"max gradation: ([-+.e0-9]+)", m).group(1)) for m in caplog.messages if "gradation" in m]
+    assert max(jumps, default=0.0) < 100.0
 
 
 def test_trailing_edge_is_not_a_corner():

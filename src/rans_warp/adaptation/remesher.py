@@ -13,9 +13,11 @@ error of the field for a given size (:ref:`sec-adaptation-metric`).
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +51,17 @@ def mach_number(U: np.ndarray) -> np.ndarray:
     """
     rho, vel, p, _ = conservative_to_primitive(U)
     return np.linalg.norm(vel, axis=1) / np.sqrt(GAMMA * p / rho)
+
+
+@contextmanager
+def _without_messages(logger: str) -> Iterator[None]:
+    """Drop what a logger writes; the messages of Tucanos pass through Python's logging."""
+    log, drop = logging.getLogger(logger), lambda record: False
+    log.addFilter(drop)
+    try:
+        yield
+    finally:
+        log.removeFilter(drop)
 
 
 def _check_tetrahedra(mesh: UnstructuredMesh) -> None:
@@ -410,7 +423,8 @@ class TucanosRemesher:
         m = aniso.hessian_to_metric(t, hessian, s.norm)
         target = max(round(cells / self.CELLS_PER_TARGET), 1)
         self.geometry.set_topo_map(t)
-        walls = self._wall_metric(mesh, cells)
+        with _without_messages("tucanos.metric.field.gradation"):  # it jumps to h_max off the walls; the final metric does not
+            walls = self._wall_metric(mesh, cells)
         for _ in range(2):  # the gradation changes the number of cells
             try:
                 m = aniso.scale_metric(t, m, h_min=self.h_min, h_max=self.h_max, n_elems=target, fixed_m=walls)
