@@ -659,7 +659,8 @@ settings in ``[solver]``. Without ``--resume`` the loop starts again and overwri
 
 **Next angle of attack.** ``--start FILE`` begins with the last mesh and solution of another finished or unfinished loop, given by its ``<name>_adaptation.json``, instead of the mesh of the case and the free stream. The two
 cases need the same markers and different output directories. The first flow is then computed on that mesh, and the first size in ``cells`` is that of the second mesh, so start with a size near the last one of the loop before.
-The first CFL number is ``restart_cfl``. Starting from the angle before saves the small meshes, and near stall it can decide which flow the run finds.
+The first CFL number is ``restart_cfl``. Set ``cfl_growth_max = 1.5``: the residual of the new free stream at the far field disappears in a few steps, and by default the CFL number rises as much as the residual falls. From 10 to 15 degrees on
+the high-lift wing (65,000 nodes) it went from 10 to 1000 in five steps, the limiter cut the sixth to nothing, and the run needed 26 steps more to reach the same forces. Starting from the angle before saves the small meshes, and near stall it can decide which flow the run finds.
 
 The exit status is 0 if all flows converged, 1 if one did not and 2 for errors. The steps are described in :doc:`../theory_manual/adaptation`, results in
 :ref:`sec-results-adaptation-loop`.
