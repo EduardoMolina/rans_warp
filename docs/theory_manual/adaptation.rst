@@ -28,7 +28,7 @@ not in one.
 **How far the wall is resolved.** In the logarithmic layer the Mach number is :math:`M\sim(u_\tau/\kappa a)\ln y`, so that :math:`|H_{nn}|\sim y^{-2}`. With the same curvatures along the wall, the metric
 asks for a height :math:`h_n\sim c\,y^{1-1/(2p+3)}`: :math:`c\,y^{10/11}` for :math:`p=4`. As long as the first cell of height :math:`y` is in this layer, each adaptation makes it lower by a nearly constant factor
 that approaches 1, and the height stays at the :math:`y` with :math:`c\,y^{-1/11}=1`. Before the viscous sublayer is reached, a mesh of a given size therefore stops at some :math:`y^+`, and more repetitions do not help.
-The exponent is so close to 1 that this :math:`y` depends very strongly on :math:`c\sim N^{-1/2}` and with it on the number of cells :math:`N`.
+The exponent is so close to 1 that this :math:`y` depends very strongly on :math:`c\sim N^{-1/2}` and with it on the number of cells :math:`N`. ``wall_spacing`` (:ref:`sec-adaptation-walls`) avoids the wait.
 
 The sizes are then limited (``h_min``, ``h_max``, Tucanos only) and their growth from an edge to the next is limited by ``gradation``; this adds cells, so the constant is determined twice.
 
@@ -55,6 +55,17 @@ along it as long as the flow allows. The faces then cut through the body. ``surf
 The center of an equilateral triangle on a sphere is :math:`h^2/(6R)` from it, on a cylinder half of that, and the remesher accepts edges up to :math:`\sqrt2` times longer than asked for.
 The size normal to the wall is the smaller of the two. This metric holds as an upper bound of the sizes at the walls, grows into the volume with ``gradation``, and its
 cells count in ``cells``. A number of edges per radius would not do: the distance would then grow with :math:`R`, and gently curved panels would be the worst.
+
+**Height of the first cells.** ``wall_spacing`` prescribes the size :math:`h` normal to the no-slip walls as a second upper bound, with ``h_max`` in all other directions. It grows into the
+volume with ``gradation`` until the metric of the Mach number is finer. The normal at a node is that of its wall. At an edge between two walls with the angle
+:math:`\theta` between their normals, :math:`\sum n\,n^T` has the eigenvalues :math:`1\pm\cos\theta`, and the height is asked for along the eigenvectors with an eigenvalue above 1/2. That is one direction at a sharp
+trailing edge, whose normals are nearly opposite, and two at a corner of 90 degrees. Two bounds apply:
+
+* One adaptation asks for no less than a quarter of the present height. The remesher interpolates the metric in the old cells, between a small size at the wall and a large one
+  above it, and would fill a tall cell with many more layers than the growth needs.
+* On a wall with the radius of curvature :math:`R` the normals of two neighbouring nodes differ. An edge of length :math:`\ell` along the wall then has the component :math:`\ell^2/(2R)` normal to it and is too long in the
+  metric for :math:`\ell` above about :math:`\sqrt{2Rh}`. Low cells on a curved wall are therefore also short, whatever the flow needs, and their number grows as :math:`h^{-1/2}` for one curved direction and as
+  :math:`h^{-1}` for two, as on a wing tip. The height is raised until the metric at the walls needs at most half of ``cells``, and falls again as ``cells`` grows.
 
 .. _sec-adaptation-interpolation:
 

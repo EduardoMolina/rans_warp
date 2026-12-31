@@ -53,8 +53,9 @@ def main(argv: list[str]) -> int:
     print(f"rans-warp, adapted: {path}")
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
-            off = r.get("wall_faces")
+            off, y = r.get("wall_faces"), r.get("y_plus")
             note = f"  {r['steps']:>4} steps" + (f", walls within {float(off):.1e}" if off else "")
+            note += f", y+ {float(y):.3g}" if y else ""
             note += "" if r["converged"] == "True" else ", NOT converged"
             print(_row(*(float(r[k]) for k in ("nodes", "CL", "CD", "CM")), note))
     return 0

@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from rans_warp.adaptation.remesher import AdaptationError, TucanosRemesher, mach_number, make_remesher
+from rans_warp.adaptation.remesher import AdaptationError, TucanosRemesher, mach_number, make_remesher, wall_cells
 from rans_warp.config.adaptation import AdaptationConfig
 from rans_warp.config.case import CaseConfig
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
@@ -35,6 +35,7 @@ from rans_warp.io.mesh_io import read_mesh, write_mesh
 from rans_warp.io.restart import read_restart
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
+from rans_warp.physics.gas import GAMMA, conservative_to_primitive
 from rans_warp.physics.variables import to_conservative
 from rans_warp.solver.driver import StartState, run_case
 
@@ -75,6 +76,8 @@ class Cycle:
     wall_nodes, wall_faces : float or None
         Largest distance of the nodes and of the face centers of the walls that are not flat from the geometry (``None`` with
         refine).
+    wall_height, y_plus : float or None
+        Medians of the height of the cells at the no-slip walls and of this height in wall units (``None`` without such walls).
     """
 
     index: int
@@ -93,6 +96,8 @@ class Cycle:
     remesh_seconds: float
     wall_nodes: float | None = None
     wall_faces: float | None = None
+    wall_height: float | None = None
+    y_plus: float | None = None
 
 
 @dataclass
@@ -149,16 +154,32 @@ def _write_json(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def _wall_markers(case: CaseConfig, mesh: UnstructuredMesh) -> list[str]:
-    """Slip and no-slip walls of a case; symmetry planes are slip walls."""
+def _wall_markers(case: CaseConfig, mesh: UnstructuredMesh) -> tuple[list[str], list[str]]:
+    """All walls of a case (symmetry planes are slip walls) and its no-slip walls."""
     viscous = case.flow.equations != "euler"
     kind = NavierStokesDiscretization if viscous else EulerDiscretization
     probe = SimpleNamespace(mesh=mesh, cgns_bc_kinds=kind.cgns_bc_kinds, viscous=viscous)
-    walls = (BCKind.SLIP_WALL, BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
+    no_slip = (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
     try:
-        return [name for name, k in kind._resolve_bcs(probe, case.boundaries).items() if k in walls]
+        kinds = kind._resolve_bcs(probe, case.boundaries)
+        return tuple([name for name, k in kinds.items() if k in some] for some in ((BCKind.SLIP_WALL, *no_slip), no_slip))
     except ValueError as exc:
         raise AdaptationError(f"{case.mesh.file}: {exc}") from exc
+
+
+def _wall_units(case: CaseConfig, markers: list[str], run) -> dict[str, float]:
+    """Medians of the height of the cells at the no-slip walls and of :math:`y^+` there."""
+    mesh, disc = run.mesh, run.discretization
+    parts = [wall_cells(mesh, i) for i, m in enumerate(mesh.markers) if m.name in markers]
+    if not sum(len(h) for _, h in parts):
+        return {}
+    faces, height = (np.concatenate(k) for k in zip(*parts))
+    _, viscous, area = disc.wall_forces(run.solution.U)
+    rho, _, p, _ = conservative_to_primitive(disc.conservative(run.solution.U)[disc.wall_nodes])
+    scale = np.zeros(mesh.n_nodes)  # of a height to wall units: sqrt(rho tau) / mu
+    mu = case.flow.mach / case.flow.reynolds * case.flow.gas().viscosity(GAMMA * p / rho)
+    scale[disc.wall_nodes] = np.sqrt(rho * np.linalg.norm(viscous, axis=1) / area) / mu
+    return {"wall_height": float(np.median(height)), "y_plus": float(np.median(height * scale[faces].mean(axis=1)))}
 
 
 class _Loop:
@@ -172,7 +193,8 @@ class _Loop:
         self.cycles: list[Cycle] = []
         self.ready: dict | None = None  # {"index", "remesh_seconds"}: mesh written, run not finished
         self.first = self._ordered(read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device))[0]
-        self.remesh = make_remesher(self.first, self.settings, _wall_markers(case, self.first))
+        walls, self.no_slip = _wall_markers(case, self.first)
+        self.remesh = make_remesher(self.first, self.settings, walls, self.no_slip)
         for text in getattr(self.remesh, "warnings", ()):
             print(f"warning: {text}", flush=True)
 
@@ -230,6 +252,9 @@ class _Loop:
             if self.verbose:
                 print(f"\nremeshing with {self.settings.remesher} to about {wanted} cells", flush=True)
             mesh, U = self._ordered(*self.remesh(old, U, mach_number(U), wanted))
+            low = getattr(self.remesh, "spacing", None)
+            if self.verbose and low and low > self.settings.wall_spacing:
+                print(f"wall_spacing raised to {low:.2g}, which half of the cells allow", flush=True)
             write_mesh(self.grid(index), mesh)
             np.savez(self.folder(index) / f"{self.name}_start.npz", conservative=U)
         self.ready = {"index": index, "remesh_seconds": time.perf_counter() - t0 if index else 0.0}
@@ -264,16 +289,18 @@ class _Loop:
                      bool(sol.converged or sol.stopped), bool(sol.stopped), len(sol.history), attempt + 1,
                      float(sol.residual / sol.initial_residual), *(forces.get(k) for k in _FORCES),
                      time.perf_counter() - t0, self.ready["remesh_seconds"],
-                     *(self.remesh.distance(mesh) if isinstance(self.remesh, TucanosRemesher) else ()))
+                     *(self.remesh.distance(mesh) if isinstance(self.remesh, TucanosRemesher) else (None, None)),
+                     **_wall_units(case, self.no_slip, r))
 
     def print_table(self) -> None:
         print(f"\n{'cycle':>5} {'nodes':>9} {'cells':>10} {'steps':>5} {'residual':>9} {'CL':>10} {'CD':>10} {'CM':>10} "
-              f"{'to wall':>8} {'run s':>8} {'mesh s':>7}")
+              f"{'to wall':>8} {'y+':>7} {'run s':>8} {'mesh s':>7}")
         for c in self.cycles:
             f = " ".join(f"{'-' if v is None else format(v, '.6f'):>10}" for v in (c.CL, c.CD, c.CM))
             note = "  forces settled" if c.settled else "" if c.converged else "  NOT converged"
             off = "-" if c.wall_faces is None else f"{c.wall_faces:.1e}"
-            print(f"{c.index:5d} {c.nodes:9d} {c.cells:10d} {c.steps:5d} {c.residual:9.1e} {f} {off:>8} {c.seconds:8.1f} "
+            y = "-" if c.y_plus is None else f"{c.y_plus:.3g}"
+            print(f"{c.index:5d} {c.nodes:9d} {c.cells:10d} {c.steps:5d} {c.residual:9.1e} {f} {off:>8} {y:>7} {c.seconds:8.1f} "
                   f"{c.remesh_seconds:7.1f}{note}", flush=True)
 
 

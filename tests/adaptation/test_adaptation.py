@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 
 from rans_warp.adaptation import loop
-from rans_warp.adaptation.remesher import (AdaptationError, TucanosRemesher, _check_result, mach_number, make_remesher,
-                                           sharp_edges)
+from rans_warp.adaptation.remesher import (FULL, AdaptationError, TucanosRemesher, _check_result, mach_number, make_remesher,
+                                           sharp_edges, wall_cells)
 from rans_warp.cli import main
 from rans_warp.config.adaptation import AdaptationConfig
 from rans_warp.config.case import CaseError, load_case, parse_case
@@ -96,7 +96,7 @@ def stand_in(monkeypatch):
         np.testing.assert_allclose(field, mach_number(state))
         return new, state[near]
 
-    monkeypatch.setattr(loop, "make_remesher", lambda mesh, settings, walls: remesh)
+    monkeypatch.setattr(loop, "make_remesher", lambda mesh, settings, walls, layers: remesh)
     return calls
 
 
@@ -106,7 +106,8 @@ def stand_in(monkeypatch):
     ({"norm": 0}, "norm"), ({"h_min": -1.0}, "h_min"), ({"h_min": 2.0, "h_max": 1.0}, "larger"), ({"gradation": 1.0}, "gradation"),
     ({"restart_cfl": 0.0}, "restart_cfl"), ({"retries": -1}, "retries"), ({"force_window": 1}, "force_window"),
     ({"surface_tol": 0.0}, "surface_tol"), ({"surface": "s.meshb", "remesher": "refine"}, "tucanos"),
-    ({"surface_tol": 1e-3, "remesher": "refine"}, "tucanos")])
+    ({"surface_tol": 1e-3, "remesher": "refine"}, "tucanos"), ({"wall_spacing": 1e-3, "remesher": "refine"}, "tucanos"),
+    ({"wall_spacing": -1.0}, "wall_spacing"), ({"wall_spacing": 1e-3, "h_min": 1e-2}, "h_min must not be larger than wall")])
 def test_settings_errors(bad, match):
     with pytest.raises(ValueError, match=match):
         AdaptationConfig(**{"cells": (100,), **bad})
@@ -417,6 +418,60 @@ def test_tolerance_without_curved_walls():
         remesh(mesh, U, mach_number(U), 300)
 
 
+def test_wall_spacing():
+    """The cells at two walls get lower by a bounded factor, down to the wanted height; edges along the walls stay long."""
+    pytest.importorskip("pytucanos")
+    mesh = box_mesh("tet", 6)
+    layers = ["zmin", "xmin"]
+    remesh = make_remesher(mesh, AdaptationConfig((20000,), wall_spacing=1e-3), [], layers)
+    median = []
+    for _ in range(3):
+        U = _layer(mesh.coords)
+        mesh, _ = remesh(mesh, U, mach_number(U), 20000)
+        assert remesh.spacing == 1e-3
+        median.append([np.median(wall_cells(mesh, mesh.marker_index(m))[1]) for m in layers])
+    start = 1.0 / 6.0
+    for h in np.transpose(median):
+        assert start / 12.0 < h[0] < start / 3.0 and h[0] / 12.0 < h[1] < h[0] / 2.0  # measured: 7 and 8 times
+        assert 0.5e-3 < h[2] < 1.5e-3
+    faces, height = wall_cells(mesh, mesh.marker_index("zmin"))
+    edges = np.linalg.norm(mesh.coords[faces] - mesh.coords[np.roll(faces, 1, axis=1)], axis=2)
+    assert np.median(edges) > 30.0 * np.median(height)
+    assert np.median(wall_cells(mesh, mesh.marker_index("zmax"))[1]) > 0.03
+
+
+def test_wall_spacing_yields_to_the_number_of_cells():
+    pytest.importorskip("pytucanos")
+    mesh = _bump(6)
+    U = _layer(mesh.coords)
+    with pytest.raises(AdaptationError, match="no-slip wall"):
+        make_remesher(mesh, AdaptationConfig((1,), wall_spacing=1e-3))
+    height = []
+    for cells in (6000, 24000):
+        new, remesh = mesh, make_remesher(mesh, AdaptationConfig((cells,), wall_spacing=1e-5), None, ["zmin"])
+        for _ in range(5):
+            new, _ = remesh(new, _layer(new.coords), mach_number(_layer(new.coords)), cells)
+        assert new.n_cells < 1.5 * cells
+        height.append((remesh.spacing, np.median(wall_cells(new, new.marker_index("zmin"))[1])))
+    assert height[0][0] > 2.0 * height[1][0] > 2e-5 and height[0][1] > 2.0 * height[1][1]
+
+
+def test_trailing_edge_is_not_a_corner():
+    """Two walls with nearly opposite normals ask for low cells in one direction, two perpendicular ones in both."""
+    pytest.importorskip("pytucanos")
+    m = box_mesh("tet", 4)
+    for shear, directions in ((0.0, 2), (4.0, 1)):  # zmin and xmin at 90 and at 14 degrees
+        x = m.coords.copy()
+        x[:, 0] += shear * x[:, 2]
+        mesh = UnstructuredMesh(x, m.cells, m.faces, m.face_markers, m.markers)
+        remesh = make_remesher(mesh, AdaptationConfig((100,), wall_spacing=0.5, h_max=10.0), [], ["zmin", "xmin"])
+        size = 1.0 / np.sqrt(np.linalg.eigvalsh(remesh._spacing_metric(mesh, 0.5)[:, FULL]))
+        edge = np.intersect1d(mesh.boundary_nodes(["zmin"]), mesh.boundary_nodes(["xmin"]))
+        other = np.setdiff1d(mesh.boundary_nodes(["zmin"]), edge)
+        np.testing.assert_allclose(size[edge], [[10.0] * (3 - directions) + [0.5] * directions] * len(edge), rtol=0.01)
+        np.testing.assert_allclose(size[other], [[10.0, 10.0, 0.5]] * len(other), rtol=0.01)
+
+
 def test_sharp_edges():
     """Between markers they are not reported; with one marker for the whole cube all twelve are."""
     m = box_mesh("tet", 3)
@@ -452,8 +507,8 @@ def test_wedge_with_remesher(wedge, remesher):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("remesher", ["tucanos", pytest.param("refine", marks=needs_refine)])
-def test_turbulent_plate(tmp_path, cpu_device, remesher):
+@pytest.mark.parametrize("remesher, spacing", [("tucanos", None), ("tucanos", 1e-5), pytest.param("refine", None, marks=needs_refine)])
+def test_turbulent_plate(tmp_path, cpu_device, remesher, spacing):
     """From a grid without boundary layer to within 10 % of the drag on finer grids, 0.00286 with either remesher."""
     if remesher == "tucanos":
         pytest.importorskip("pytucanos")
@@ -498,8 +553,12 @@ h_min = 1e-6
 restart_cfl = 100.0
 """)
     case = replace(load_case(tmp_path / "plate.toml"), device=str(cpu_device))
-    case = replace(case, adaptation=replace(case.adaptation, remesher=remesher, refine_command=REF or "ref"))
+    case = replace(case, adaptation=replace(case.adaptation, remesher=remesher, refine_command=REF or "ref", wall_spacing=spacing))
     r = loop.run_adaptation(case, verbose=False)
     assert r.finished and all(c.steps < 40 for c in r.cycles)
     errors = [abs(c.CD / 0.00286 - 1.0) for c in r.cycles]
     assert errors[2] < 0.1 and errors[2] < errors[1] < errors[0], errors
+    print([(c.CD, c.wall_height, c.y_plus) for c in r.cycles])
+    # local friction coefficient of about the mean one, CD without the area ratio; the fluid at the wall is as in the free stream
+    y_plus = [c.wall_height * 5e6 * np.sqrt(c.CD / 2.0) for c in r.cycles]
+    np.testing.assert_allclose([c.y_plus for c in r.cycles], y_plus, rtol=0.25)

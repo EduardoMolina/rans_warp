@@ -27,7 +27,7 @@ from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.physics.gas import GAMMA, conservative_to_primitive
 
-__all__ = ["AdaptationError", "RefineRemesher", "TucanosRemesher", "mach_number", "make_remesher", "sharp_edges"]
+__all__ = ["AdaptationError", "RefineRemesher", "TucanosRemesher", "mach_number", "make_remesher", "sharp_edges", "wall_cells"]
 
 
 class AdaptationError(RuntimeError):
@@ -120,6 +120,34 @@ def sharp_edges(surface: UnstructuredMesh, angle: float = 40.0) -> dict[str, flo
             for i, (m, v) in enumerate(zip(surface.markers, total)) if v > 0.0}
 
 
+def wall_cells(mesh: UnstructuredMesh, marker: int) -> tuple[np.ndarray, np.ndarray]:
+    """Tetrahedra with a face on a wall.
+
+    Parameters
+    ----------
+    mesh : UnstructuredMesh
+        Mesh of tetrahedra.
+    marker : int
+        Index of the marker.
+
+    Returns
+    -------
+    faces : numpy.ndarray
+        Nodes on the wall ``(n, 3)``.
+    heights : numpy.ndarray
+        Distance of the fourth node from the plane of these ``(n,)``.
+    """
+    on = np.zeros(mesh.n_nodes, dtype=bool)
+    on[mesh.faces[FaceType.TRI][mesh.face_markers[FaceType.TRI] == marker]] = True
+    cells = mesh.cells[CellType.TET]
+    cells = cells[on[cells].sum(axis=1) == 3]
+    wall = on[cells]
+    faces = cells[wall].reshape(-1, 3)
+    x = mesh.coords[faces]
+    n = np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0])
+    return faces, np.abs(np.einsum("ij,ij->i", mesh.coords[cells[~wall]] - x[:, 0], n)) / np.linalg.norm(n, axis=1)
+
+
 def _is_flat(surface: UnstructuredMesh, marker: int) -> bool:
     """Whether the triangles of a marker lie in one plane (also if it has none)."""
     x = surface.coords[np.unique(surface.faces[FaceType.TRI][surface.face_markers[FaceType.TRI] == marker])]
@@ -130,6 +158,20 @@ def _is_flat(surface: UnstructuredMesh, marker: int) -> bool:
     return bool(np.abs(x @ normal).max() < 1e-6 * np.ptp(x, axis=0).max())
 
 
+#: Positions in the six stored entries of a symmetric matrix (xx, yy, zz, xy, yz, xz) as Tucanos orders them, and back.
+FULL = np.array([[0, 3, 5], [3, 1, 4], [5, 4, 2]])
+PACKED = np.array([[0, 1, 2, 0, 1, 0], [0, 1, 2, 1, 2, 2]])
+
+
+def _intersect(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Metric whose sizes are at most those of two metrics, by simultaneous reduction."""
+    chol = np.linalg.cholesky(a[:, FULL])
+    inv = np.linalg.inv(chol)
+    w, v = np.linalg.eigh(inv @ b[:, FULL] @ inv.transpose(0, 2, 1))
+    p = chol @ v
+    return np.einsum("nik,nk,njk->nij", p, np.maximum(w, 1.0), p)[:, PACKED[0], PACKED[1]]
+
+
 class TucanosRemesher:
     """Tucanos, with the surface of the first mesh or a separate surface mesh as the geometry.
 
@@ -138,14 +180,18 @@ class TucanosRemesher:
     mesh : UnstructuredMesh
         First mesh, of tetrahedra.
     settings : AdaptationConfig
-        Norm, size limits, gradation, surface and its tolerance.
+        Norm, size limits, gradation, surface and its tolerance, height of the cells at the walls.
     walls : sequence of str, optional
         Markers that ``surface_tol`` applies to and whose distance is measured, if they are not flat (default: all).
+    layers : sequence of str, optional
+        Markers that ``wall_spacing`` applies to, those with a boundary layer (default: none).
 
     Attributes
     ----------
     warnings : list of str
         What may be wrong with the geometry.
+    spacing : float or None
+        ``wall_spacing`` of the last mesh made, raised if it needs too many cells (``None``: not applied).
 
     Raises
     ------
@@ -159,7 +205,16 @@ class TucanosRemesher:
     #: Relative difference of the volume from that of a separate surface: a sphere of triangles with edges h = R / 5 lacks 2 %.
     VOLUME_CHANGE = 0.05
 
-    def __init__(self, mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Sequence[str] | None = None):
+    #: Largest factor by which one adaptation lowers the cells at the walls to ``wall_spacing``. The remesher interpolates the
+    #: metric between the nodes of the old mesh, geometrically: a cell with sizes h and r h at its ends becomes about r / ln(r)
+    #: cells, of which a boundary layer needs few.
+    SPACING_STEP = 4.0
+
+    #: Largest part of the cells for ``surface_tol`` and ``wall_spacing`` together; the rest follows the flow.
+    LAYER_SHARE = 0.5
+
+    def __init__(self, mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Sequence[str] | None = None,
+                 layers: Sequence[str] = ()):
         _check_tetrahedra(mesh)
         try:
             import pytucanos
@@ -171,7 +226,7 @@ class TucanosRemesher:
         self.markers = mesh.markers
         self.volume = _volume(mesh)
         extent = float(np.ptp(mesh.coords, axis=0).max())
-        self.h_min = 1e-6 * extent if settings.h_min is None else settings.h_min
+        self.h_min = min(1e-6 * extent, settings.wall_spacing or np.inf) if settings.h_min is None else settings.h_min
         self.h_max = 0.25 * extent if settings.h_max is None else settings.h_max
         fine = mesh if settings.surface is None else self._read_surface(settings.surface, mesh)
         self.warnings = [f"marker {name!r} has sharp edges inside it, which the remesher does not keep; divide it there"
@@ -183,6 +238,10 @@ class TucanosRemesher:
         surface.fix()
         self.geometry = pytucanos.LinearGeometry3d(surface)
         self.walls = [i for i, m in enumerate(mesh.markers) if (walls is None or m.name in walls) and not _is_flat(fine, i)]
+        self.layers = [i for i, m in enumerate(mesh.markers) if m.name in layers]
+        if settings.wall_spacing is not None and not self.layers:
+            raise AdaptationError("wall_spacing needs a no-slip wall")
+        self.spacing: float | None = None
         self.change = 0.01 if settings.surface is None else self.VOLUME_CHANGE
 
     @staticmethod
@@ -235,8 +294,70 @@ class TucanosRemesher:
             np.ascontiguousarray(mesh.coords), tets.astype(idx), np.ones(len(tets), dtype=np.int16),
             mesh.faces[FaceType.TRI].astype(idx), (mesh.face_markers[FaceType.TRI] + 1).astype(np.int16))
 
-    def _wall_metric(self, mesh: UnstructuredMesh, tol: float) -> np.ndarray:
-        """Metric that keeps the faces of the walls within ``tol`` of the geometry, graded into the domain.
+    def _wall_metric(self, mesh: UnstructuredMesh, cells: int) -> np.ndarray | None:
+        """Metric for ``surface_tol`` and ``wall_spacing``, graded into the domain; ``None`` if neither applies.
+
+        On a wall with radius of curvature R, cells of height h get edges of about sqrt(2 R h) along the wall, since the metrics
+        of two neighbouring nodes have different normals. Low cells thus cost many: ``wall_spacing`` is raised until these
+        metrics need no more than ``LAYER_SHARE`` of ``cells``; :attr:`spacing` is the value used.
+        """
+        s, aniso, t = self.settings, self.tuc.Remesher3dAniso, self._convert(mesh)
+
+        def graded(m):
+            m = np.ascontiguousarray(aniso.apply_metric_gradation(t, np.ascontiguousarray(m), beta=s.gradation, t=0.125, n_iter=10))
+            return m, self.CELLS_PER_TARGET * aniso.metric_info(t, m)[3]
+
+        curved = m = None
+        if s.surface_tol is not None and self.walls:
+            curved = self._curvature_metric(mesh, s.surface_tol)
+            m, needed = graded(curved)
+            if needed > cells:
+                raise AdaptationError(f"surface_tol = {s.surface_tol:g} alone needs about {needed:.2g} cells, more than the {cells} "
+                                      "asked for; use more cells or a larger tolerance")
+        self.spacing = s.wall_spacing
+        while self.spacing is not None:
+            low = self._spacing_metric(mesh, self.spacing)
+            both, needed = graded(low if curved is None else _intersect(curved, low))
+            if needed <= self.LAYER_SHARE * cells:
+                return both
+            self.spacing *= max(needed / (self.LAYER_SHARE * cells), 1.2)
+            if self.spacing > self.h_max:
+                self.spacing = None
+        return m
+
+    def _spacing_metric(self, mesh: UnstructuredMesh, spacing: float) -> np.ndarray:
+        """Metric with the height ``spacing`` at the nodes of the walls with a boundary layer, ``h_max`` in all other directions.
+
+        The height is at least that of the present cells over ``SPACING_STEP``. At an edge between two walls it applies to
+        their mean direction, or to both if they differ by more than 60 degrees: at a sharp trailing edge, two opposite normals
+        are one direction, and the cells along the chord stay long.
+        """
+        tri, mark = mesh.faces[FaceType.TRI], mesh.face_markers[FaceType.TRI]
+        height = np.full(mesh.n_nodes, np.inf)
+        across = np.zeros((mesh.n_nodes, 3, 3))
+        for i in self.layers:
+            faces = tri[mark == i]
+            x = mesh.coords[faces]
+            area = np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0])
+            n = np.zeros_like(mesh.coords)
+            np.add.at(n, faces, area[:, None])
+            n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+            across += n[:, :, None] * n[:, None, :]
+            base, h = wall_cells(mesh, i)
+            np.minimum.at(height, base, h[:, None])
+        nodes = np.unique(tri[np.isin(mark, self.layers)])
+        # a node without such a cell has all its cells at the corner of two walls: leave its height to its neighbours
+        h = np.maximum(spacing, np.where(np.isfinite(height[nodes]), height[nodes] / self.SPACING_STEP, self.h_max))
+        w, v = np.linalg.eigh(across[nodes])
+        w = (w > 0.5).astype(float)  # two walls: 1 + c and 1 - c with the cosine c of the angle between their normals
+        m = np.zeros((mesh.n_nodes, 6))
+        m[:, :3] = 1.0 / self.h_max**2
+        lam = w / h[:, None] ** 2 + 1.0 / self.h_max**2
+        m[nodes] = np.einsum("nik,nk,njk->nij", v, lam, v)[:, PACKED[0], PACKED[1]]
+        return m
+
+    def _curvature_metric(self, mesh: UnstructuredMesh, tol: float) -> np.ndarray:
+        """Metric at the walls that keeps their faces within ``tol`` of the geometry, ``h_max`` elsewhere.
 
         The center of an equilateral triangle with edges h on a sphere of radius R is h^2 / (6 R) from it, and on a cylinder half
         of that. The remesher makes edges up to sqrt(2) times longer than asked for, hence h = sqrt(3 R tol), in each principal
@@ -248,13 +369,12 @@ class TucanosRemesher:
                                            {FaceType.TRI: mesh.face_markers[FaceType.TRI][on]}, mesh.markers))
         radii = np.asarray(self.tuc.curvature_metric_3d(t, self.geometry, 1.0, s.gradation, t=0.125))  # sizes: radii of curvature
         nodes = np.unique(mesh.faces[FaceType.TRI][on])
-        full, packed = np.array([[0, 3, 5], [3, 1, 4], [5, 4, 2]]), ([0, 1, 2, 0, 1, 0], [0, 1, 2, 1, 2, 2])
-        w, v = np.linalg.eigh(radii[nodes][:, full])
+        w, v = np.linalg.eigh(radii[nodes][:, FULL])
         h = np.clip(np.sqrt(3.0 * tol / np.sqrt(np.maximum(w, 1e-300))), self.h_min, self.h_max)
         m = np.zeros_like(radii)
         m[:, :3] = 1.0 / self.h_max**2
-        m[nodes] = np.einsum("nik,nk,njk->nij", v, h**-2.0, v)[:, packed[0], packed[1]]
-        return np.ascontiguousarray(self.tuc.Remesher3dAniso.apply_metric_gradation(t, m, beta=s.gradation, t=0.125, n_iter=10))
+        m[nodes] = np.einsum("nik,nk,njk->nij", v, h**-2.0, v)[:, PACKED[0], PACKED[1]]
+        return m
 
     def __call__(self, mesh: UnstructuredMesh, state: np.ndarray, field: np.ndarray, cells: int
                  ) -> tuple[UnstructuredMesh, np.ndarray]:
@@ -283,13 +403,7 @@ class TucanosRemesher:
         m = aniso.hessian_to_metric(t, hessian, s.norm)
         target = max(round(cells / self.CELLS_PER_TARGET), 1)
         self.geometry.set_topo_map(t)
-        walls = None
-        if s.surface_tol is not None and self.walls:
-            walls = self._wall_metric(mesh, s.surface_tol)
-            needed = self.CELLS_PER_TARGET * aniso.metric_info(t, walls)[3]
-            if needed > cells:
-                raise AdaptationError(f"surface_tol = {s.surface_tol:g} alone needs about {needed:.2g} cells, more than the {cells} "
-                                      "asked for; use more cells or a larger tolerance")
+        walls = self._wall_metric(mesh, cells)
         for _ in range(2):  # the gradation changes the number of cells
             try:
                 m = aniso.scale_metric(t, m, h_min=self.h_min, h_max=self.h_max, n_elems=target, fixed_m=walls)
@@ -367,7 +481,8 @@ class RefineRemesher:
         return out, U
 
 
-def make_remesher(mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Sequence[str] | None = None):
+def make_remesher(mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Sequence[str] | None = None,
+                  layers: Sequence[str] = ()):
     """The remesher that the settings name.
 
     Parameters
@@ -378,6 +493,8 @@ def make_remesher(mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Seq
         The settings.
     walls : sequence of str, optional
         Markers of the walls, for ``surface_tol`` (default: all markers).
+    layers : sequence of str, optional
+        Markers of the no-slip walls, for ``wall_spacing`` (default: none).
 
     Returns
     -------
@@ -386,4 +503,4 @@ def make_remesher(mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Seq
     """
     if settings.remesher == "refine":
         return RefineRemesher(mesh, settings)
-    return TucanosRemesher(mesh, settings, walls)
+    return TucanosRemesher(mesh, settings, walls, layers)

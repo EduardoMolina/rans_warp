@@ -566,6 +566,7 @@ starts on the mesh of the case and repeats: converge the flow, remesh for the Ma
    gradation = 2.0                      # largest ratio of the sizes of neighbouring edges
    surface = "wing_surface.meshb"       # optional: fine surface mesh, the geometry of curved walls (Tucanos only)
    surface_tol = 3e-4                   # optional: distance wanted between wall faces and geometry (Tucanos only)
+   wall_spacing = 3e-6                  # optional: height wanted for the cells at no-slip walls (Tucanos only)
    restart_cfl = 10.0                   # first CFL number on every mesh but the first
    retries = 1                          # attempts with a tenth of the CFL number if a run does not converge
    require_convergence = true           # stop at a mesh whose flow does not converge
@@ -578,7 +579,11 @@ Only ``cells`` is required. Expect up to 20 % more or fewer cells than asked for
 **How many meshes.** Repeat a size: the mesh of a given size improves over the adaptations, because the first one is based on
 a solution that had not resolved the features. The published runs on the ONERA M6 wing adapt 5 to 10 times per size :cite:p:`balan2020`. Each adaptation makes the first cells at a wall
 2 to 2.5 times lower at the start, then by less and less. A mesh that is too small for the boundary layer stops at :math:`y^+` of hundreds, however often its size is repeated
-(:ref:`sec-adaptation-metric`): go on with more cells. The forces on such meshes mean nothing.
+(:ref:`sec-adaptation-metric`). The forces on such meshes mean nothing. ``wall_spacing`` shortens this start.
+
+**First cells at the walls.** ``wall_spacing`` is the height wanted at no-slip walls, for example that of :math:`y^+=1`. The cells become about 6 times lower per adaptation until they reach it, or until
+the cells at the walls take half of ``cells``. A curved wall needs many cells for a small height (:ref:`sec-adaptation-walls`), so on a wing only the larger sizes reach :math:`y^+` of 1 to 2. The loop
+prints the height it used if it had to raise it. The column ``y+`` is the median over the first cells at all no-slip walls.
 
 **First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells. Without ``surface`` its boundary is the geometry of the whole loop: the
 remesher puts new nodes on these triangles, so that curved walls keep its facets.

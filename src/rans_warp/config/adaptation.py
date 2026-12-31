@@ -36,6 +36,10 @@ class AdaptationConfig:
         Distance wanted between the boundary faces and the geometry, in mesh units: limits the edges on curved boundaries, within
         ``h_min`` and ``h_max``. These cells count in ``cells``. The Mach number does not show the curvature of a wall, because it
         is zero on the whole wall. ``None``: no such limit. Tucanos only.
+    wall_spacing : float or None
+        Height wanted for the cells at no-slip walls, in mesh units, or less if the Mach number asks for it. One adaptation makes
+        them about 6 times lower at most, and not lower than half of ``cells`` allows. ``None``: only the Mach number counts,
+        whose metric does not reach the viscous sublayer on small meshes. Tucanos only.
     restart_cfl : float
         First CFL number of a run that starts from an interpolated solution.
     retries : int
@@ -66,6 +70,7 @@ class AdaptationConfig:
     gradation: float = 2.0
     surface: Path | None = None
     surface_tol: float | None = None
+    wall_spacing: float | None = None
     restart_cfl: float = 10.0
     retries: int = 1
     require_convergence: bool = True
@@ -85,13 +90,16 @@ class AdaptationConfig:
             raise ValueError("norm must be at least 1")
         if self.surface is not None:
             object.__setattr__(self, "surface", Path(self.surface))
-        if self.remesher != "tucanos" and (self.surface is not None or self.surface_tol is not None):
-            raise ValueError("surface and surface_tol need remesher = \"tucanos\"")
-        for name in ("h_min", "h_max", "force_tol", "surface_tol"):
+        only = [k for k in ("surface", "surface_tol", "wall_spacing") if getattr(self, k) is not None]
+        if self.remesher != "tucanos" and only:
+            raise ValueError(f"{', '.join(only)}: only with remesher = \"tucanos\"")
+        for name in ("h_min", "h_max", "force_tol", "surface_tol", "wall_spacing"):
             if getattr(self, name) is not None and not getattr(self, name) > 0.0:
                 raise ValueError(f"{name} must be positive")
         if self.h_min is not None and self.h_max is not None and self.h_min > self.h_max:
             raise ValueError("h_min must not be larger than h_max")
+        if self.h_min is not None and self.wall_spacing is not None and self.h_min > self.wall_spacing:
+            raise ValueError("h_min must not be larger than wall_spacing")
         if not self.gradation > 1.0:
             raise ValueError("gradation must be above 1")
         if not self.restart_cfl > 0.0 or not self.force_residual > 0.0:
