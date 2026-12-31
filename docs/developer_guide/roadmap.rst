@@ -142,7 +142,8 @@ repository root; this page tracks status.
    * - M20
      - Adapted HLPW-6 TC1
      - 10 degrees angle of attack first; for the workshop of June 2027
-     - Planned
+     - Started: geometry, first mesh, case for 8 GPUs, remeshing on several cores, start from the angle before
+       (:ref:`sec-results-adapted-tc1`). The loop converges on the CPU at sizes too small for the forces. GPU runs to do
    * - M21
      - Goal-oriented metric
      - Metric for lift or drag from the adjoint of M12

@@ -3310,3 +3310,74 @@ were still 8 to 13 % long. The metric of the Mach number does not see
 a shock on the wall itself, where the Mach number is zero, and three quarters of all cells lie within 0.001 root chords of the wall.
 
 The figures and the references come from ``scripts/plot_onera_m6_adapted.py`` and ``scripts/onera_m6_compare.py``.
+
+.. _sec-results-adapted-tc1:
+
+Results: adapted HLPW-6 test case 1 (M20)
+-----------------------------------------
+
+``cases/HLPW6-TC1/adapted.toml``: the high-lift wing CRM-HLS with slat, flap and slat brackets of the 6th High Lift Prediction Workshop (:math:`M=0.2`, :math:`Re=3.55\times10^6` on the mean aerodynamic chord of
+30 inches, SA-neg). The geometry is a surface mesh of 2.2 million triangles made from the workshop's CAD file, whose centers are within 1.4e-3 inches of it. The first mesh follows the noses with 10 edges per circle and has no boundary
+layer. The meshes so far come from a CPU and are too small for this flow: they show that the loop works on this geometry, not the forces. The larger sizes are for GPUs.
+
+:math:`\alpha=10^\circ`, lengths in inches:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Cells asked for
+     - Cells
+     - Nodes
+     - Steps
+     - :math:`C_L`
+     - :math:`C_D`
+     - :math:`C_M`
+     - Median :math:`y^+`
+     - Faces to surface
+   * - first mesh
+     - 332,177
+     - 77,333
+     - 81
+     - 0.7457
+     - 0.21018
+     - -0.0149
+     - 9,045
+     - 7.0e-2
+   * - 400,000
+     - 337,185
+     - 64,856
+     - 61
+     - 0.7974
+     - 0.16060
+     - -0.0109
+     - 2,475
+     - 2.3e-2
+   * - 400,000
+     - 380,616
+     - 71,203
+     - 100
+     - 0.8751
+     - 0.15444
+     - -0.0288
+     - 1,080
+     - 2.3e-2
+   * - 400,000
+     - 395,320
+     - 73,737
+     - 106
+     - 0.9108
+     - 0.15071
+     - -0.0375
+     - 669
+     - 2.3e-2
+
+Every flow converged at the first attempt. The finest submissions to the workshop give :math:`C_L` 1.241 to 1.244, :math:`C_D` 0.1554 to 0.1560 and :math:`C_M` -0.1123 to -0.1115. HEMLAB, adapted to the Mach number as here, has 1.052, 0.1449 and
+-0.0635 on 517,000 nodes, seven times the largest mesh of the table, and 1.226, 0.1530 and -0.1064 on 2.2 million. With an adjoint, CODA has 1.236, 0.1556 and -0.1081 with 620,000 unknowns.
+
+**First mesh.** A first mesh of 28,000 nodes had triangles 1.5 inches long that cut across the noses of the wing (radius 0.13 to 0.4 inches) and the coves. Up to 0.43 inches off the surface, they were still there after two adaptations, because the
+remesher moves nodes to the surface but cannot divide such a face without inverting cells. On the mesh used now the largest distance is 0.07 inches, and 0.023 after one adaptation, 1.5 times the tolerance, at a few faces.
+
+**Next angle.** :math:`\alpha=15^\circ` started with ``--start`` from the solution at 10 degrees on 64,856 nodes and converged in 64 steps to :math:`C_L` 0.951 and :math:`C_D` 0.2398. With the default growth of the CFL number the limiter cut the sixth step to
+1e-4, and the run was 26 steps behind; hence ``cfl_growth_max = 1.5`` in the case.
+
+``scripts/hlpw6_tc1_compare.py`` prints the forces next to the submissions at the angle of the run, ``scripts/plot_hlpw6_tc1_adapted.py`` draws those at 10 degrees.

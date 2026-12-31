@@ -62,7 +62,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, default=ROOT / "docs" / "verification")
     args = p.parse_args(argv)
     with open(args.run / "tc1_a10_adaptation.csv", newline="") as f:
-        table = list(csv.DictReader(f))
+        table = [r for r in csv.DictReader(f) if r["wanted"]]  # without the first mesh, which is not adapted
     rows = np.array([[float(r[k]) for k in ("nodes", "CL", "CD", "CM")] for r in table])
     for mode in THEMES:
         plot_forces(rows, [r["wanted"] for r in table], args.out / "figures" / f"hlpw6_tc1_adapted_forces_{mode}.png", mode)
