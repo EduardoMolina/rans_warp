@@ -40,6 +40,9 @@ class AdaptationConfig:
         Height wanted for the cells at no-slip walls, in mesh units, or less if the Mach number asks for it. One adaptation makes
         them about 6 times lower at most, and not lower than half of ``cells`` allows. ``None``: only the Mach number counts,
         whose metric does not reach the viscous sublayer on small meshes. Tucanos only.
+    remesh_parts : int
+        Parts of the mesh that are remeshed at the same time, each on one CPU core, followed by the zones between them in the same
+        way. Meshes with fewer than 5000 nodes per part get fewer parts. Needs Tucanos built with METIS to be faster. Tucanos only.
     restart_cfl : float
         First CFL number of a run that starts from an interpolated solution.
     retries : int
@@ -71,6 +74,7 @@ class AdaptationConfig:
     surface: Path | None = None
     surface_tol: float | None = None
     wall_spacing: float | None = None
+    remesh_parts: int = 1
     restart_cfl: float = 10.0
     retries: int = 1
     require_convergence: bool = True
@@ -90,7 +94,10 @@ class AdaptationConfig:
             raise ValueError("norm must be at least 1")
         if self.surface is not None:
             object.__setattr__(self, "surface", Path(self.surface))
+        if isinstance(self.remesh_parts, bool) or not isinstance(self.remesh_parts, int) or self.remesh_parts < 1:
+            raise ValueError("remesh_parts must be a positive integer")
         only = [k for k in ("surface", "surface_tol", "wall_spacing") if getattr(self, k) is not None]
+        only += ["remesh_parts"] if self.remesh_parts > 1 else []
         if self.remesher != "tucanos" and only:
             raise ValueError(f"{', '.join(only)}: only with remesher = \"tucanos\"")
         for name in ("h_min", "h_max", "force_tol", "surface_tol", "wall_spacing"):

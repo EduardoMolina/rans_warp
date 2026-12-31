@@ -7,7 +7,7 @@ markers, and the state on it. In both programs the metric is the one that minimi
 error of the field for a given size (:ref:`sec-adaptation-metric`).
 
 * :class:`TucanosRemesher` calls the Python bindings of Tucanos (https://github.com/tucanos/tucanos, LGPL-2.1). It is not on PyPI:
-  with Rust installed, ``pip install ./pytucanos`` in a clone of its repository.
+  with Rust installed, ``pip install ./pytucanos`` in a clone of its repository (``-C metis=true`` for ``remesh_parts``).
 * :class:`RefineRemesher` runs the ``ref`` program of NASA's refine (https://github.com/nasa/refine, Apache-2.0) on files.
 """
 
@@ -180,7 +180,7 @@ class TucanosRemesher:
     mesh : UnstructuredMesh
         First mesh, of tetrahedra.
     settings : AdaptationConfig
-        Norm, size limits, gradation, surface and its tolerance, height of the cells at the walls.
+        Norm, size limits, gradation, surface and its tolerance, height of the cells at the walls, parts remeshed at a time.
     walls : sequence of str, optional
         Markers that ``surface_tol`` applies to and whose distance is measured, if they are not flat (default: all).
     layers : sequence of str, optional
@@ -189,7 +189,7 @@ class TucanosRemesher:
     Attributes
     ----------
     warnings : list of str
-        What may be wrong with the geometry.
+        What may be wrong with the geometry or slow.
     spacing : float or None
         ``wall_spacing`` of the last mesh made, raised if it needs too many cells (``None``: not applied).
 
@@ -213,6 +213,10 @@ class TucanosRemesher:
     #: Largest part of the cells for ``surface_tol`` and ``wall_spacing`` together; the rest follows the flow.
     LAYER_SHARE = 0.5
 
+    #: Fewest nodes per part with ``remesh_parts``, also in the zones between the parts, which are divided again up to
+    #: ``PART_LEVELS - 1`` times. These zones are ``PART_LAYERS`` cells wide on either side.
+    PART_NODES, PART_LEVELS, PART_LAYERS = 5000, 5, 2
+
     def __init__(self, mesh: UnstructuredMesh, settings: AdaptationConfig, walls: Sequence[str] | None = None,
                  layers: Sequence[str] = ()):
         _check_tetrahedra(mesh)
@@ -231,6 +235,9 @@ class TucanosRemesher:
         fine = mesh if settings.surface is None else self._read_surface(settings.surface, mesh)
         self.warnings = [f"marker {name!r} has sharp edges inside it, which the remesher does not keep; divide it there"
                          for name, length in sharp_edges(fine).items() if length > 0.5]  # less: a few edges at a corner
+        if settings.remesh_parts > 1 and not getattr(pytucanos, "HAVE_METIS", False):
+            self.warnings.append("remesh_parts saves little time, because Tucanos was built without METIS: with libmetis-dev installed, "
+                                 "'pip install -C metis=true ./pytucanos' in a clone of https://github.com/tucanos/tucanos")
         used, tri = np.unique(fine.faces[FaceType.TRI], return_inverse=True)
         surface = pytucanos.BoundaryMesh3d(
             fine.coords[used], tri.reshape(-1, 3).astype(pytucanos.Idx), (fine.face_markers[FaceType.TRI] + 1).astype(np.int16),
@@ -411,9 +418,15 @@ class TucanosRemesher:
                 raise AdaptationError(f"no metric with {cells} cells and edges from h_min = {self.h_min:g} to h_max = {self.h_max:g}: "
                                       f"{exc}") from exc
             m = aniso.apply_metric_gradation(t, m, beta=s.gradation, t=0.125, n_iter=10)
-        r = aniso(t, self.geometry, np.ascontiguousarray(m))
-        r.remesh(self.geometry, self.tuc.RemesherParams.default())
-        new = r.to_mesh()
+        m, parts = np.ascontiguousarray(m), min(s.remesh_parts, mesh.n_nodes // self.PART_NODES)
+        if parts > 1:
+            r = self.tuc.ParallelRemesher3dAniso(t, parts)
+            new, _, _ = r.remesh(self.geometry, m, self.tuc.RemesherParams.default(),
+                                 self.tuc.ParallelRemesherParams(self.PART_LAYERS, self.PART_LEVELS, self.PART_NODES))
+        else:
+            r = aniso(t, self.geometry, m)
+            r.remesh(self.geometry, self.tuc.RemesherParams.default())
+            new = r.to_mesh()
         tag = new.get_ftags().astype(np.int64)  # negative: faces between regions
         out = UnstructuredMesh(
             new.get_verts(), {CellType.TET: new.get_elems().astype(np.int32)},

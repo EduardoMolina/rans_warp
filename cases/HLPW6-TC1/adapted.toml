@@ -1,0 +1,106 @@
+# HLPW-6 test case 1 (CRM-HLS) with mesh adaptation, RANS SA-neg (M20); flow and references as in case.toml
+# M 0.20, Re 3.55e6 on the MAC (30 in), alpha 10 deg first; lengths in inches
+# Meshes: python scripts/hlpw6_tc1_meshes.py  (needs gmsh; two minutes)
+# Run:    rans-warp [--device cuda:0] adapt cases/HLPW6-TC1/adapted.toml
+
+[mesh]
+file = "tc1_first.lb8.ugrid"           # no boundary-layer cells
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.20
+alpha = 10.0
+reynolds = 118333.33333333333          # 3.55e6 per 30 in
+reference_temperature = 288.15
+sutherland_temperature = 110.333       # 198.6 R
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true
+
+[boundaries]
+SYMMETRY = "slip_wall"
+FARFIELD_1 = "farfield"
+FARFIELD_2 = "farfield"
+FARFIELD_3 = "farfield"
+FARFIELD_4 = "farfield"
+FARFIELD_5 = "farfield"
+BRACKET_1 = "no_slip_adiabatic"        # face k of all five slat brackets
+BRACKET_2 = "no_slip_adiabatic"
+BRACKET_3 = "no_slip_adiabatic"
+BRACKET_4 = "no_slip_adiabatic"
+BRACKET_5 = "no_slip_adiabatic"
+BRACKET_6 = "no_slip_adiabatic"
+BRACKET_7 = "no_slip_adiabatic"
+BRACKET_8 = "no_slip_adiabatic"
+BRACKET_9 = "no_slip_adiabatic"
+SLAT_UPPER = "no_slip_adiabatic"
+SLAT_LOWER = "no_slip_adiabatic"
+SLAT_COVE = "no_slip_adiabatic"
+SLAT_TE_UPPER = "no_slip_adiabatic"
+SLAT_TE_LOWER = "no_slip_adiabatic"
+SLAT_TIP = "no_slip_adiabatic"
+WING_NOSE = "no_slip_adiabatic"
+WING_UPPER = "no_slip_adiabatic"
+WING_LOWER = "no_slip_adiabatic"
+WING_TE_INBOARD = "no_slip_adiabatic"
+WING_TE_OUTBOARD = "no_slip_adiabatic"
+WING_TIP = "no_slip_adiabatic"
+WING_TIP_NOSE = "no_slip_adiabatic"
+COVE = "no_slip_adiabatic"             # of the flap
+COVE_LIP = "no_slip_adiabatic"
+COVE_INBOARD = "no_slip_adiabatic"
+COVE_OUTBOARD = "no_slip_adiabatic"
+FLAP_UPPER = "no_slip_adiabatic"
+FLAP_LOWER = "no_slip_adiabatic"
+FLAP_TE = "no_slip_adiabatic"
+FLAP_INBOARD = "no_slip_adiabatic"
+FLAP_OUTBOARD = "no_slip_adiabatic"
+
+[reference]
+area = 2160.0                          # semispan (in^2)
+length = 30.0
+moment_center = [34.8082, 0.0, 0.0]
+
+[discretization]
+variables = "primitive"
+shock_capturing = false
+viscous_strong_residual = false
+
+[solver]                               # as cases/onera_m6/adapted.toml
+preconditioner = "iluk"
+ilu_fill = 1
+rel_tol = 1e-8
+abs_tol = 1e-16
+max_iterations = 200
+linear_tol = 1e-2
+linear_restart = 200
+linear_maxiter = 400
+jfnk_below = inf
+line_search_residual = "unsteady"
+cfl_growth_min = 1.3
+cfl_floor_above = 1e-9
+cfl_omega_keep = 0.1
+turbulence_scale = 1000.0
+cfl_max = 1000.0
+
+[adaptation]
+cells = [400000, 400000, 400000, 800000, 800000, 800000]
+surface = "tc1_surface.meshb"          # the geometry: triangles within 1.4e-3 in of the CAD surface
+surface_tol = 1.5e-2                   # 5e-4 chords; needs about 150,000 cells
+wall_spacing = 2e-4                    # y+ of about 1; larger until the walls need less than half of the cells
+h_min = 5e-5
+h_max = 600.0
+force_tol = 2e-4
+force_residual = 1e-3
+
+[output]
+directory = "output/adapted"
+name = "tc1_a10"
+
+[runtime]
+device = "cpu"

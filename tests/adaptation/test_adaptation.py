@@ -108,6 +108,7 @@ def stand_in(monkeypatch):
     ({"restart_cfl": 0.0}, "restart_cfl"), ({"retries": -1}, "retries"), ({"force_window": 1}, "force_window"),
     ({"surface_tol": 0.0}, "surface_tol"), ({"surface": "s.meshb", "remesher": "refine"}, "tucanos"),
     ({"surface_tol": 1e-3, "remesher": "refine"}, "tucanos"), ({"wall_spacing": 1e-3, "remesher": "refine"}, "tucanos"),
+    ({"remesh_parts": 0}, "remesh_parts"), ({"remesh_parts": 2, "remesher": "refine"}, "tucanos"),
     ({"wall_spacing": -1.0}, "wall_spacing"), ({"wall_spacing": 1e-3, "h_min": 1e-2}, "h_min must not be larger than wall")])
 def test_settings_errors(bad, match):
     with pytest.raises(ValueError, match=match):
@@ -326,6 +327,16 @@ def _layer(x):
     return primitive_to_conservative(1.0 + 0.1 * x[:, 1], vel, np.full(len(x), 0.7))
 
 
+class _MetricOnly:
+    """The serial remesher without its remeshing, for runs that must not use it."""
+
+    def __init__(self, cls):
+        self.cls = cls
+
+    def __getattr__(self, name):
+        return getattr(self.cls, name)
+
+
 def _interpolation_error(mesh):
     """L^4 norm of the interpolation error of the Mach number of :func:`_layer` at the cell centers."""
     x = mesh.coords[mesh.cells[CellType.TET]]
@@ -334,13 +345,17 @@ def _interpolation_error(mesh):
     return (volume * (linear - mach_number(_layer(x.mean(axis=1)))) ** 4).sum() ** 0.25
 
 
-@pytest.mark.parametrize("remesher", ["tucanos", pytest.param("refine", marks=needs_refine)])
-def test_remesher(remesher):
+@pytest.mark.parametrize("remesher, parts", [("tucanos", 1), ("tucanos", 3), pytest.param("refine", 1, marks=needs_refine)])
+def test_remesher(remesher, parts, monkeypatch):
     """Markers and planes are kept, linear fields are interpolated exactly, the interpolation error of the layer drops."""
     if remesher == "tucanos":
-        pytest.importorskip("pytucanos")
+        tuc = pytest.importorskip("pytucanos")
     mesh = box_mesh("tet", 8)
-    remesh = make_remesher(mesh, AdaptationConfig((6000,), remesher, refine_command=REF or "ref"))
+    remesh = make_remesher(mesh, AdaptationConfig((6000,), remesher, refine_command=REF or "ref", remesh_parts=parts))
+    if parts > 1:
+        assert bool(remesh.warnings) != tuc.HAVE_METIS
+        monkeypatch.setattr(TucanosRemesher, "PART_NODES", 200)
+        monkeypatch.setattr(tuc, "Remesher3dAniso", _MetricOnly(tuc.Remesher3dAniso))
     U = _layer(mesh.coords)
     new, V = remesh(mesh, U, mach_number(U), 6000)
     assert new.n_cells == pytest.approx(6000, rel=0.25)

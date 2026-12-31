@@ -567,6 +567,7 @@ starts on the mesh of the case and repeats: converge the flow, remesh for the Ma
    surface = "wing_surface.meshb"       # optional: fine surface mesh, the geometry of curved walls (Tucanos only)
    surface_tol = 3e-4                   # optional: distance wanted between wall faces and geometry (Tucanos only)
    wall_spacing = 3e-6                  # optional: height wanted for the cells at no-slip walls (Tucanos only)
+   remesh_parts = 1                     # parts of the mesh remeshed at the same time, each on one CPU core (Tucanos only)
    restart_cfl = 10.0                   # first CFL number on every mesh but the first
    retries = 1                          # attempts with a tenth of the CFL number if a run does not converge
    require_convergence = true           # stop at a mesh whose flow does not converge
@@ -603,10 +604,17 @@ remesher puts new nodes on these triangles, so that curved walls keep its facets
 ``cases/onera_m6/adapted.toml`` is an example. Its two meshes come from the CAD file with ``scripts/onera_m6_meshes.py``, which needs gmsh: ``pip install gmsh``, and
 on a machine without a desktop its system libraries, on Ubuntu ``apt install libglu1-mesa libxcursor1 libxinerama1 libxft2 libxrender1 libfontconfig1``.
 ``scripts/onera_m6_compare.py`` prints its forces next to published ones; results are in :ref:`sec-results-adapted-m6`.
+``cases/HLPW6-TC1/adapted.toml`` is the high-lift wing of the 6th High Lift Prediction Workshop with the geometry of the workshop's CAD file, made in the same way by ``scripts/hlpw6_tc1_meshes.py``;
+``scripts/hlpw6_tc1_compare.py`` prints its forces next to the submissions to the workshop.
 
 **Remeshers.** Neither is on PyPI. *Tucanos* (https://github.com/tucanos/tucanos, LGPL-2.1) needs Rust: ``pip install ./pytucanos`` in a clone. *refine*
 (https://github.com/nasa/refine, Apache-2.0) is the program ``ref``; ``refine_command`` gives its path if it is not on the ``PATH``.
 Both run on the host.
+
+**Remeshing on several cores.** Remeshing takes about 2 minutes per million cells on one core, more than the flow on a GPU may take. ``remesh_parts = 8`` divides the mesh into 8 parts for Tucanos,
+remeshes them at the same time, and then the zones between them in the same way. This needs Tucanos built with METIS: ``apt install libmetis-dev clang``, then
+``pip install -C metis=true ./pytucanos`` in the clone. Without METIS the parts are cut along the boundary layer, more than half of all nodes lie in the zones between them, and little time is
+saved; the loop prints a warning. Measured on 400,000 cells of the ONERA M6 wing on 4 cores: 92 s with one part, 29 s with 8, the same quality of the cells and the same number of them.
 
 **Output**, in the output directory of the case:
 

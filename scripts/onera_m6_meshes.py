@@ -25,14 +25,15 @@ from pathlib import Path
 import numpy as np
 
 from rans_warp.io.mesh_io import write_mesh
-from rans_warp.mesh.elements import CellType, FaceType
-from rans_warp.mesh.geometry import fix_orientation
-from rans_warp.mesh.mesh import Marker, UnstructuredMesh
-from rans_warp.mesh.topology import orient_boundary_faces
+from rans_warp.mesh.mesh import UnstructuredMesh
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cad_meshes import deviation, import_gmsh, to_mesh  # noqa: E402
 
 URL = "https://raw.githubusercontent.com/TMBWG/turbmodels/main/Onerawingnumerics_grids/AileM6_with_sharp_TE.stp"
 ROOT_CHORD = 810.491484086  # mm
 FAR = 100.0  # radius of the domain in root chords
+KINDS = {"symmetry": "BCSymmetryPlane", "farfield": "BCFarfield"}
 OUT = Path(__file__).resolve().parents[1] / "cases" / "onera_m6"
 
 
@@ -91,39 +92,7 @@ def triangulate(gmsh, names: dict[int, str], dim: int, per_circle: float, h_min:
         f.setNumber(2, key, v)
     f.setAsBackgroundMesh(2)
     gmsh.model.mesh.generate(dim)
-    tags, x, _ = gmsh.model.mesh.getNodes()
-    index = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
-    index[tags] = np.arange(len(tags))
-    tris, marks = [], []
-    order = sorted(names, key=names.get)
-    for i, t in enumerate(order):
-        _, conn = gmsh.model.mesh.getElementsByType(2, t)
-        tris.append(index[conn].reshape(-1, 3))
-        marks.append(np.full(len(tris[-1]), i, dtype=np.int32))
-    cells = {}
-    if dim == 3:
-        cells[CellType.TET] = index[gmsh.model.mesh.getElementsByType(4)[1]].reshape(-1, 4)
-    tris = np.concatenate(tris)
-    used = np.unique(np.concatenate([tris.ravel(), *(c.ravel() for c in cells.values())]))
-    new = np.full(len(tags), -1, dtype=np.int32)
-    new[used] = np.arange(len(used), dtype=np.int32)
-    kinds = {"symmetry": "BCSymmetryPlane", "farfield": "BCFarfield"}
-    return UnstructuredMesh(x.reshape(-1, 3)[used], {ct: new[c] for ct, c in cells.items()}, {FaceType.TRI: new[tris]},
-                            {FaceType.TRI: np.concatenate(marks)}, [Marker(names[t], kinds.get(names[t], "BCWall")) for t in order])
-
-
-def deviation(gmsh, names: dict[int, str], surface: UnstructuredMesh, samples: int = 4000) -> dict[str, float]:
-    """Largest distance of triangle centers to the CAD face they approximate, per wing marker (at most ``samples`` centers)."""
-    rng, out = np.random.default_rng(0), {}
-    for tag, name in names.items():
-        if name in ("symmetry", "farfield"):
-            continue
-        i = [m.name for m in surface.markers].index(name)
-        c = surface.coords[surface.faces[FaceType.TRI][surface.face_markers[FaceType.TRI] == i]].mean(axis=1)
-        c = c if len(c) <= samples else c[rng.choice(len(c), samples, replace=False)]
-        near, _ = gmsh.model.getClosestPoint(2, tag, c.ravel())
-        out[name] = float(np.linalg.norm(near.reshape(-1, 3) - c, axis=1).max())
-    return out
+    return to_mesh(gmsh, names, dim, KINDS)
 
 
 def main(argv=None) -> int:
@@ -135,10 +104,7 @@ def main(argv=None) -> int:
     ap.add_argument("--first-size", type=float, default=0.08, help="largest edge of the first mesh on the wing")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args(argv)
-    try:
-        import gmsh
-    except (ImportError, OSError) as exc:
-        ap.error(f"this script needs gmsh (pip install gmsh; on Ubuntu also: apt install libglu1-mesa): {exc}")
+    gmsh = import_gmsh(ap)
     args.out.mkdir(parents=True, exist_ok=True)
     gmsh.initialize(["gmsh"], interruptible=False)
     try:
@@ -153,15 +119,13 @@ def main(argv=None) -> int:
                     step.write_bytes(r.read())
             names = build(gmsh, step)
         surface = triangulate(gmsh, names, 2, args.per_circle, args.h_min, args.h_max)
-        off = deviation(gmsh, names, surface)
+        off = deviation(gmsh, names, surface, skip=KINDS)
         path = write_mesh(args.out / "om6_surface.meshb", surface)
         counts = surface.marker_face_counts()
         print(f"{path}: {surface.n_nodes} nodes, {sum(counts.values())} triangles")
         for name, d in sorted(off.items()):
             print(f"  {name:16s} {counts[name]:8d} triangles, centers at most {d:.1e} root chords from the CAD surface")
         first = triangulate(gmsh, names, 3, 12.0, 0.008, args.first_size)
-        first, _ = fix_orientation(first)
-        first, _ = orient_boundary_faces(first)
         path = write_mesh(args.out / "om6_first.lb8.ugrid", first)
         print(f"{path}: {first.n_nodes} nodes, {first.n_cells} tetrahedra")
     finally:
