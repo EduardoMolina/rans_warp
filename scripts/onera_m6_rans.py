@@ -12,8 +12,8 @@ one size have the same surface mesh and the same growth away from the wall for e
 --out and used again unless the grid settings changed; --fresh repeats them. The printed table compares the forces with the codes of the TMR and the pressure
 with the measurements (cases/onera_m6/experiment.json); ``--figures`` draws the pressure at the seven measured stations.
 
-y+ is nominal: the first cell is y+ / (Re sqrt(c_f / 2)) root chords with c_f = 0.003. The table shows the range found in the
-flow with the wall function.
+y+ is nominal: the first cell is y+ / (Re sqrt(c_f / 2)) root chords with c_f = 0.003; the median found is about half of it.
+The table shows the range found in the flow with the wall function.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ SIZES = {
              "trailing_step": 1.5e-3},
 }
 FAR = 25.0  # distance of the far field in chords
+WAKE_SPREAD = 2e-3  # smallest thickness of the cells in the wake per distance behind the trailing edge
 WALLS = {"wall_function": "wall function", "no_slip_adiabatic": "no-slip wall"}
 
 
@@ -60,7 +61,8 @@ def make_grid(size: str, y_plus: float, data: dict | None = None) -> "Unstructur
     plan = WingPlanform(data["root_chord"], data["tip_chord"], data["semispan"],
                         data["semispan"] * np.tan(np.radians(data["leading_edge_sweep_deg"])))
     x, z = np.array(data["airfoil"]).T
-    return viscous_wing_mesh(plan, x, z, data["nose_radius"], wall_spacing=h, layers=layers, far=FAR, tip="round", **s)
+    return viscous_wing_mesh(plan, x, z, data["nose_radius"], wall_spacing=h, layers=layers, far=FAR, tip="round",
+                             wake_spread=WAKE_SPREAD, **s)
 
 
 def sections(walls: Path, data: dict) -> dict:
@@ -137,7 +139,7 @@ def run(size: str, y_plus: float, wall: str, args, data: dict) -> dict:
     grid = args.out / f"m6_{size}_y{y_plus:g}.su2"
     name = f"{grid.stem}_{wall}"
     result = args.out / f"{name}_result.json"
-    settings = {**SIZES[size], "tip": "round"}
+    settings = {**SIZES[size], "tip": "round", "wake_spread": WAKE_SPREAD}
     if result.exists() and not args.fresh:
         row = json.loads(result.read_text())
         if row.get("grid") == settings:  # not one of another version of the grids

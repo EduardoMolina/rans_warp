@@ -234,7 +234,8 @@ def wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose_radius:
 
 
 def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, around: int, wake: int, layers: int, radius: float,
-                         wall_spacing: float, nose_step: float = 2e-4, trailing_step: float = 2e-3) -> np.ndarray:
+                         wall_spacing: float, nose_step: float = 2e-4, trailing_step: float = 2e-3,
+                         wake_spread: float = 0.0) -> np.ndarray:
     """C-grid around a symmetric airfoil of unit chord with a sharp trailing edge.
 
     Parameters
@@ -249,6 +250,10 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
         Size of the cells at the wall in the direction away from it.
     nose_step, trailing_step : float, optional
         Length of the cells along the wall at the nose and at the trailing edge.
+    wake_spread : float, optional
+        About the smallest thickness of the cells in the wake per distance behind the trailing edge (the columns keep their length, which
+        takes up to a tenth away). 0 keeps the thickness of the cells at the wall down to the outer boundary, where they are extremely
+        flat for small ``wall_spacing``.
 
     Returns
     -------
@@ -260,6 +265,8 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
         raise ValueError("a section needs an even number of at least 8 cells around it, 2 layers and a cell along the wake")
     if not 0.0 < wall_spacing < radius / layers:
         raise ValueError("the wall spacing must be positive and smaller than that of even layers")
+    if not 0.0 <= wake_spread < 1.0 / layers:
+        raise ValueError("wake_spread must not be negative and must be smaller than 1 / layers")
     focus, scale, angle, height = _circle_plane(x, z, nose_radius)
     t = np.pi * (1.0 - np.linspace(0.0, 1.0, 8001) ** 2)  # fine points of the upper side, dense at the nose
     zeta = np.exp(_monotone(angle[::-1], height[::-1], t) + 1j * t)
@@ -283,6 +290,10 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
     turn = (fine / (fine + 0.5))[..., None]
     steps = (np.exp(1j * ((1.0 - turn) * near + turn * far)) * (np.diff(d) / sub)[:, None, None]).sum(axis=1)
     upper = np.concatenate([foot[None], foot + np.cumsum(steps, axis=0)])
+    if wake_spread > 0.0:  # the columns of the wake are straight; thicken their thin cells and keep their length
+        behind = foot[half + 1:].real - 1.0
+        size = np.hypot(np.diff(d)[:, None], wake_spread * behind)
+        upper[1:, half + 1:] = foot[half + 1:] + 1j * np.cumsum(size, axis=0) * (radius / size.sum(axis=0))
     upper[:, 0] = upper[:, 0].real
     both = np.concatenate([upper[:, :0:-1].conj(), upper], axis=1)
     return np.stack([both.real, both.imag + 0.0], axis=-1)
@@ -291,7 +302,7 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
 def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose_radius: float, wall_spacing: float = 2.5e-5,
                       around: int = 112, wake: int = 24, layers: int = 64, span: int = 24, beyond: int = 36, interior: int = 12,
                       tip_step: float = 5e-4, far: float = 15.0, nose_step: float = 2e-4,
-                      trailing_step: float = 2e-3, tip: str = "flat") -> UnstructuredMesh:
+                      trailing_step: float = 2e-3, tip: str = "flat", wake_spread: float = 0.0) -> UnstructuredMesh:
     """Grid of hexahedra for viscous flow around a half wing, with a few prisms at the tip.
 
     Parameters
@@ -317,6 +328,8 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
     tip : {"flat", "round"}, optional
         Shape of the tip. A round one is the last section turned about its chord line; it extends beyond the semispan by half the
         thickness, and ``beyond`` is not used.
+    wake_spread : float, optional
+        Smallest thickness of the cells in the wake per distance behind the trailing edge, as in :func:`viscous_section_grid`.
 
     Returns
     -------
@@ -335,7 +348,8 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
     if tip == "round" and interior < 2:
         raise ValueError("a round tip needs at least 2 cells around it")
     c0, half = planform.root_chord, around // 2
-    unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing, nose_step, trailing_step)
+    unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing, nose_step, trailing_step,
+                                wake_spread)
     on, off = _stations(planform.semispan, span, tip_step * c0, beyond, planform.semispan + far * c0, wall_spacing * c0)
     # numbers: both sides of the wake and the trailing edge are the same nodes
     n = 2 * wake + around + 1

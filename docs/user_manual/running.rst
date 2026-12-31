@@ -252,6 +252,9 @@ with the wall function or, below :math:`y^+ = 5`, with a no-slip wall, and print
    python scripts/onera_m6_rans.py --size medium --y-plus 1 50 100 --device cuda:0
    python scripts/onera_m6_rans.py --size coarse --y-plus 50 --grid-only  # the grid of the case file
 
+The nominal :math:`y^+` assumes a friction coefficient of 0.003 at the root chord. The median found in the flow is about half
+of it (9 to 56, median 25, for a nominal 50 on the ``coarse`` grid), so ask for 100 to get about 50.
+
 The ``medium`` grids have 0.59 (:math:`y^+ = 50`) and 0.79 million nodes (:math:`y^+ = 1`). Finished runs are kept in
 ``cases/onera_m6/output`` and not repeated. The tip is rounded (``tip="round"`` of :func:`~rans_warp.mesh.wing.viscous_wing_mesh`),
 as on the wing of the experiment; with a flat tip, the ``coarse`` cases at :math:`y^+ = 50` did not converge.

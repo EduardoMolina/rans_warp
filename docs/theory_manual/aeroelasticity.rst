@@ -100,3 +100,5 @@ cells of an O-grid would have an angle of almost 180° at the sharp trailing edg
 The flat tip has the same wall spacing, in the direction of the span and across the thickness. With ``tip="round"``, half of the
 grid of the last section is turned about its chord line instead, which makes the tip half a body of revolution with the same wall spacing;
 at incidence, the flow around the edges of a flat tip can keep a turbulent transonic case from converging.
+``wake_spread`` lets the cells of the wake thicken with the distance behind the trailing edge. Without it they are as thin at the far field as
+at the wall: for a first cell at :math:`y^+ = 1`, up to millions of times longer than thick.

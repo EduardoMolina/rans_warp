@@ -78,6 +78,29 @@ def test_viscous_section(sizes):
         assert sine.min() > np.sin(np.radians(55.0))
 
 
+@pytest.mark.parametrize("sizes", [(112, 24, 64, 1e-6), (24, 5, 12, 1e-3)])
+def test_wake_spread(sizes):
+    """Thicker cells behind the trailing edge only, on straight lines of the same length and as smooth as at the wall."""
+    around, wake, layers, h = sizes
+    plain, spread = (viscous_section_grid(X, Z, DATA["nose_radius"], around, wake, layers, 15.0, h, wake_spread=s) for s in (0.0, 2e-3))
+    np.testing.assert_array_equal(spread[:, wake:wake + around + 1], plain[:, wake:wake + around + 1])
+    np.testing.assert_array_equal(spread[:, ::-1] * [1.0, -1.0], spread)
+    np.testing.assert_allclose(spread[..., 0], plain[..., 0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(spread[-1], plain[-1], rtol=1e-12)
+    behind = spread[0, :wake, 0] - 1.0
+    size, before = (-np.diff(g[:, :wake, 1], axis=0) for g in (spread, plain))
+    assert np.all(size > 0.9 * 2e-3 * behind) and np.all(size > 0.9 * before)
+    assert (size[1:] / size[:-1]).max() < (before[1:] / before[:-1]).max() * (1.0 + 1e-9)
+    slope = np.diff(spread[:, :wake + 1, 1], axis=1) / np.diff(spread[:, :wake + 1, 0], axis=1)
+    assert np.abs(slope).max() < 2e-3 * layers
+
+
+@pytest.mark.parametrize("wake_spread", [-1e-3, 0.2])
+def test_wake_spread_out_of_range(wake_spread):
+    with pytest.raises(ValueError, match="wake_spread"):
+        viscous_section_grid(X, Z, DATA["nose_radius"], 24, 5, 12, 15.0, 1e-3, wake_spread=wake_spread)
+
+
 @pytest.mark.parametrize("sizes", [(24, 5, 12, 5, 8, 3), (48, 10, 28, 8, 12, 4), (16, 3, 8, 3, 6, 1)])
 def test_viscous_wing(sizes):
     h = 1e-3
