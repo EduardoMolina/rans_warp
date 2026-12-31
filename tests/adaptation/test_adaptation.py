@@ -208,6 +208,47 @@ def test_resume_with_more_sizes_and_wrong_cases(wedge, stand_in):
     assert r.cycles[:2] == first.cycles
 
 
+def test_start_from_another_loop(wedge, stand_in, monkeypatch, tmp_path):
+    """The next flow condition begins on the last mesh and from the last solution of the loop before."""
+    case = wedge("2000", restart_cfl=10.0)
+    before = loop.run_adaptation(case, verbose=False)
+    state = before.files["state"]
+    other = replace(case, flow=replace(case.flow, mach=2.6), output=replace(case.output, directory=tmp_path / "next", name="next"))
+    run_case, cfls = loop.run_case, []
+
+    def spy(case, mesh, verbose, start, stop):
+        cfls.append(start and start.cfl)
+        if len(cfls) == 1:
+            raise KeyboardInterrupt
+        return run_case(case, mesh, verbose, start, stop=stop)
+
+    monkeypatch.setattr(loop, "run_case", spy)
+    with pytest.raises(KeyboardInterrupt):
+        loop.run_adaptation(other, verbose=False, start=state)
+    r = loop.run_adaptation(other, resume=True, verbose=False)
+    assert r.finished and cfls == [10.0] * 3 and stand_in == [2000, 2000]
+    assert [c.nodes for c in r.cycles] == [before.cycles[-1].nodes] * 2 and r.cycles[0].wanted is None
+    # the same forces as from the free stream on this mesh
+    grid = before.directory / "cycle_01" / "wedge.lb8.ugrid"
+    fresh = run_case(replace(other, output=replace(other.output, directory=tmp_path / "fresh")), read_mesh(grid, fix=False), False)
+    assert r.cycles[0].CD == pytest.approx(fresh.forces.CD, rel=1e-6)
+    assert r.cycles[0].CD != pytest.approx(before.cycles[1].CD, rel=1e-2)
+
+    with pytest.raises(AdaptationError, match="not both"):
+        loop.run_adaptation(other, resume=True, verbose=False, start=state)
+    with pytest.raises(AdaptationError, match="overwritten"):
+        loop.run_adaptation(case, verbose=False, start=state)
+    with pytest.raises(AdaptationError, match="not the <name>_adaptation.json"):
+        loop.run_adaptation(other, verbose=False, start=before.files["table"])
+    mapbc = grid.with_name("wedge.mapbc")
+    mapbc.write_text(mapbc.read_text().replace("ymin", "slope"))
+    with pytest.raises(AdaptationError, match="markers"):
+        loop.run_adaptation(other, verbose=False, start=state)
+    state.write_text(json.dumps({**json.loads(state.read_text()), "cycles": []}))
+    with pytest.raises(AdaptationError, match="no finished mesh"):
+        loop.run_adaptation(other, verbose=False, start=state)
+
+
 def test_run_that_does_not_converge(wedge, stand_in, monkeypatch):
     cfls = []
     run_case = loop.run_case
@@ -281,6 +322,8 @@ def test_command(wedge, stand_in, tmp_path, cpu_device, capsys):
     assert main(args) == 0
     out = capsys.readouterr().out
     assert "=== cycle 1, attempt 1" in out and "CFL 10" in out
+    assert main([*args, "--start", "missing_adaptation.json"]) == 2
+    assert "cannot start from" in capsys.readouterr().err
     (tmp_path / "case.toml").write_text(WEDGE.split("[adaptation]")[0])
     assert main(args) == 2
     assert "[adaptation]" in capsys.readouterr().err

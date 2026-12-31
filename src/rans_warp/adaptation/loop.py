@@ -12,6 +12,10 @@ same start with a tenth of the CFL number (``retries``). Files, in the output di
 A cycle enters the ``.json`` file when its run is finished, and a new mesh when its files are complete. An interrupted loop
 continues with the run it was in, from its start. Values pass from one cycle to the next through the files, so an interrupted
 loop and an uninterrupted one do the same.
+
+A loop can also start from the last mesh and solution of another one, for example at the next angle of attack
+(``--start``): both are copied to its ``cycle_00``. The mesh of the case then only gives the markers and, without ``surface``,
+the geometry.
 """
 
 from __future__ import annotations
@@ -192,6 +196,7 @@ class _Loop:
         self.state = self.directory / f"{self.name}_adaptation.json"
         self.cycles: list[Cycle] = []
         self.ready: dict | None = None  # {"index", "remesh_seconds"}: mesh written, run not finished
+        self.start: str | None = None  # state file of the loop whose last mesh and solution are the first here
         self.first = self._ordered(read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device))[0]
         walls, self.no_slip = _wall_markers(case, self.first)
         self.remesh = make_remesher(self.first, self.settings, walls, self.no_slip)
@@ -217,7 +222,7 @@ class _Loop:
     def save(self) -> None:
         rows = [asdict(c) for c in self.cycles]
         _write_json(self.state, {"case": str(self.case.mesh.file), "flow": self._flow(),
-                                 "cells": list(self.settings.cells), "ready": self.ready, "cycles": rows})
+                                 "start": self.start, "cells": list(self.settings.cells), "ready": self.ready, "cycles": rows})
         with open(self.table, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(Cycle.__dataclass_fields__))
             w.writeheader()
@@ -230,19 +235,41 @@ class _Loop:
         data = json.loads(self.state.read_text())
         if data["flow"] != self._flow() or data["case"] != str(self.case.mesh.file):
             raise AdaptationError(f"{self.state} belongs to another mesh or flow condition")
-        self.cycles, self.ready = [Cycle(**c) for c in data["cycles"]], data["ready"]
+        self.cycles, self.ready, self.start = [Cycle(**c) for c in data["cycles"]], data["ready"], data.get("start")
         done = len(self.cycles) + (self.ready is not None) - 1
         if list(self.settings.cells[:done]) != data["cells"][:done]:
             raise AdaptationError(f"[adaptation] cells differ from those of the {done} meshes already made: "
                                   f"{data['cells'][:done]}")
 
+    def start_mesh(self) -> tuple[UnstructuredMesh, np.ndarray]:
+        """Last mesh and conservative state of the loop to start from."""
+        path = Path(self.start)
+        if not path.is_file() or not path.name.endswith("_adaptation.json"):
+            raise AdaptationError(f"cannot start from {path}: not the <name>_adaptation.json of a loop")
+        if path.parent.resolve() == self.directory.resolve():
+            raise AdaptationError(f"{path} is in the output directory of this case, whose files would be overwritten")
+        cycles, name = json.loads(path.read_text())["cycles"], path.name.removesuffix("_adaptation.json")
+        if not cycles:
+            raise AdaptationError(f"cannot start from {path}: the loop has no finished mesh")
+        folder = path.parent / f"cycle_{cycles[-1]['index']:02d}"
+        mesh, data = read_mesh(folder / f"{name}.lb8.ugrid", fix=False), read_restart(folder / f"{name}_restart.h5")
+        data.check_mesh(mesh.coords)
+        if {m.name for m in mesh.markers} != {m.name for m in self.first.markers}:
+            raise AdaptationError(f"the markers of {folder / name}.lb8.ugrid are not those of {self.case.mesh.file}")
+        return mesh, to_conservative(data.state, data.variables)
+
     # -- the steps of a cycle -------------------------------------------------
     def make_mesh(self, index: int) -> None:
         """Write the mesh of a cycle and the state its run starts from."""
         t0 = time.perf_counter()
-        self.folder(index).mkdir(parents=True, exist_ok=True)
-        if index == 0:
+        folder = self.folder(index)
+        folder.mkdir(parents=True, exist_ok=True)
+        if index == 0 and self.start is None:
             write_mesh(self.grid(0), self.first)
+        elif index == 0:
+            mesh, U = self.start_mesh()
+            write_mesh(self.grid(0), mesh)
+            np.savez(folder / f"{self.name}_start.npz", conservative=U)
         else:
             old = read_mesh(self.grid(index - 1), fix=False)
             data = read_restart(self.folder(index - 1) / f"{self.name}_restart.h5")
@@ -256,7 +283,7 @@ class _Loop:
             if self.verbose and low and low > self.settings.wall_spacing:
                 print(f"wall_spacing raised to {low:.2g}, which half of the cells allow", flush=True)
             write_mesh(self.grid(index), mesh)
-            np.savez(self.folder(index) / f"{self.name}_start.npz", conservative=U)
+            np.savez(folder / f"{self.name}_start.npz", conservative=U)
         self.ready = {"index": index, "remesh_seconds": time.perf_counter() - t0 if index else 0.0}
         self.save()
 
@@ -266,14 +293,14 @@ class _Loop:
         mesh = read_mesh(self.grid(index), fix=False)
         output = replace(case.output, directory=folder, force_interval=case.output.force_interval if s.force_tol is None else 1)
         U = None
-        if index:
+        if index or self.start is not None:
             with np.load(folder / f"{self.name}_start.npz") as f:
                 U = f["conservative"]
         t0 = time.perf_counter()
         for attempt in range(s.retries + 1):
             factor = 0.1**attempt
             solver, start = case.solver, None
-            if index:
+            if U is not None:
                 start = StartState(U, s.restart_cfl * factor)
             elif attempt:
                 solver = replace(solver, cfl_initial=solver.cfl_initial * factor)
@@ -304,7 +331,7 @@ class _Loop:
                   f"{c.remesh_seconds:7.1f}{note}", flush=True)
 
 
-def run_adaptation(case: CaseConfig, resume: bool = False, verbose: bool = True) -> AdaptationResult:
+def run_adaptation(case: CaseConfig, resume: bool = False, verbose: bool = True, start: str | Path | None = None) -> AdaptationResult:
     """Run the adaptation loop of a case.
 
     Parameters
@@ -316,6 +343,9 @@ def run_adaptation(case: CaseConfig, resume: bool = False, verbose: bool = True)
         the end of ``cells``. Settings of the solver may differ.
     verbose : bool, optional
         Print progress.
+    start : str or pathlib.Path, optional
+        The ``<name>_adaptation.json`` of another loop, in another directory. Its last mesh and solution are the first here,
+        in place of the mesh of the case and the free stream.
 
     Returns
     -------
@@ -327,14 +357,18 @@ def run_adaptation(case: CaseConfig, resume: bool = False, verbose: bool = True)
     ------
     AdaptationError
         Without an ``[adaptation]`` section, for a mesh with other cells than tetrahedra, if the remesher is missing or fails,
-        or if there is nothing to resume or it belongs to another case.
+        or if there is nothing to resume or to start from, or it belongs to another case.
     """
     if case.adaptation is None:
         raise AdaptationError("the case has no [adaptation] section")
+    if resume and start is not None:
+        raise AdaptationError("a loop is resumed or started from another one, not both")
     loop = _Loop(case, verbose)
     loop.directory.mkdir(parents=True, exist_ok=True)
     if resume:
         loop.resume()
+    elif start is not None:
+        loop.start = str(Path(start).resolve())
     n, stuck = len(case.adaptation.cells) + 1, False
     while len(loop.cycles) < n and not stuck:
         index = len(loop.cycles)

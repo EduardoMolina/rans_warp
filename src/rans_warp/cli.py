@@ -16,7 +16,8 @@ Commands
     restart`` and ``restart_cfl``.
 ``adapt CASE.toml``
     Repeat solve, remesh and interpolate for the sizes of section ``[adaptation]``
-    (:mod:`rans_warp.adaptation.loop`); ``--resume`` continues an interrupted loop or one with more sizes.
+    (:mod:`rans_warp.adaptation.loop`); ``--resume`` continues an interrupted loop or one with more sizes,
+    ``--start FILE`` begins with the last mesh and solution of another loop.
 ``adjoint CASE.toml``
     Adjoint solves about the converged state of a case and gradients of its
     force coefficients (:mod:`rans_warp.solver.adjoint`, section ``[adjoint]``);
@@ -107,7 +108,7 @@ def _cmd_adapt(args) -> int:
     if args.device is not None:
         case = replace(case, device=args.device)
     try:
-        result = run_adaptation(case, resume=args.resume, verbose=not args.quiet)
+        result = run_adaptation(case, resume=args.resume, verbose=not args.quiet, start=args.start)
     except (AdaptationError, RestartError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -251,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("adapt", help="adapt the mesh of a case to its solution")
     p.add_argument("case")
     p.add_argument("--resume", action="store_true", help="continue the loop in the output directory of the case")
+    p.add_argument("--start", metavar="FILE", help="begin with the last mesh and solution of another loop, "
+                                                   "given by its <name>_adaptation.json")
     p.add_argument("--quiet", action="store_true", help="no progress output")
     p.set_defaults(func=_cmd_adapt)
 

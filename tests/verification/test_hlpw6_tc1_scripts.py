@@ -1,6 +1,7 @@
 """Scripts of the adapted HLPW-6 test case 1 (the meshes themselves need gmsh and a download)."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +31,12 @@ def test_comparison_fits_one_screen(tmp_path, capsys):
     assert len(lines) <= 35 and max(map(len, lines)) < 150
     assert lines[-1].split()[:2] == [f"{100000 * (len(wanted) - 1) + 5:,}", "1.20000"]
     assert compare.main([str(tmp_path / "none.csv")]) == 1
+    capsys.readouterr()
+    table.with_suffix(".json").write_text(json.dumps({"flow": {"alpha": 25.0}}))  # the references of the angle of the run
+    assert compare.main([str(table)]) == 0
+    out = capsys.readouterr().out
+    assert "alpha 25 deg" in out and "2.14003" in out and "1.24430" not in out
+    assert all(compare.references(float(a)) for a in (10, 15, 20, 25, 30, 35)) and not compare.references(12.0)
 
 
 def test_finest_meshes_are_those_of_the_table():

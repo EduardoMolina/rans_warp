@@ -83,6 +83,18 @@ The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
 
 The first script needs gmsh. It downloads the CAD file, unless ``--step FILE`` names a copy. The loop can be stopped and continued with ``--resume``, also with other ``partitions``.
 
+A higher angle starts from the solution at the angle before. Copy the case, change ``alpha``, ``cells`` and the two entries of ``[output]``, and name the loop before:
+
+.. code-block:: bash
+
+   sed -e 's/^alpha = 10.0/alpha = 15.0/' -e 's/tc1_a10/tc1_a15/' -e 's|output/adapted|output/a15|' \
+       cases/HLPW6-TC1/adapted.toml > cases/HLPW6-TC1/a15.toml      # then shorten cells to the last sizes
+   rans-warp adapt cases/HLPW6-TC1/a15.toml --start cases/HLPW6-TC1/output/adapted/tc1_a10_adaptation.json
+   python scripts/hlpw6_tc1_compare.py cases/HLPW6-TC1/output/a15/tc1_a15_adaptation.csv
+
+At 25 degrees two flows appear in the submissions to the workshop: a lift coefficient of 1.91 with HEMLAB, adapted to the Mach number, up to 40 million nodes, and of 1.81 to 1.91 on some coarse fixed grids; 2.13 to 2.14 on the finest grids of
+FUN3D and USM3D and with CODA, which raised the angle in steps from the solution before.
+
 Output files
 ------------
 
@@ -561,6 +573,7 @@ Adapting the mesh to the solution
 
    rans-warp adapt CASE.toml
    rans-warp adapt CASE.toml --resume
+   rans-warp adapt CASE.toml --start OTHER/<name>_adaptation.json
 
 starts on the mesh of the case and repeats: converge the flow, remesh for the Mach number of the solution, interpolate, for each size in the section
 ``[adaptation]``. The settings of the solver should be those of :ref:`sec-adapted-grids`.
@@ -643,6 +656,10 @@ From 0.8 to 1.5 million cells with 8 parts on 2 cores it took 220 s and at most 
 **Interrupted or extended loops.** ``--resume`` repeats the run that was interrupted from its start and goes on; the result is the same as without
 the interruption. It also continues a finished loop when sizes were added to the end of ``cells``, and one that ended at a flow that did not converge, with other
 settings in ``[solver]``. Without ``--resume`` the loop starts again and overwrites the files.
+
+**Next angle of attack.** ``--start FILE`` begins with the last mesh and solution of another finished or unfinished loop, given by its ``<name>_adaptation.json``, instead of the mesh of the case and the free stream. The two
+cases need the same markers and different output directories. The first flow is then computed on that mesh, and the first size in ``cells`` is that of the second mesh, so start with a size near the last one of the loop before.
+The first CFL number is ``restart_cfl``. Starting from the angle before saves the small meshes, and near stall it can decide which flow the run finds.
 
 The exit status is 0 if all flows converged, 1 if one did not and 2 for errors. The steps are described in :doc:`../theory_manual/adaptation`, results in
 :ref:`sec-results-adaptation-loop`.
