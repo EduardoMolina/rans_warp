@@ -67,9 +67,11 @@ turbulence_scale = 1000.0
 cfl_max = 1000.0                       # above about 4000 the shock keeps the forces moving by 5e-5
 
 [adaptation]
-cells = [100000, 100000, 200000, 200000, 400000, 400000]
+cells = [100000, 200000, 200000, 400000, 400000, 400000, 800000, 800000, 800000,
+         1600000, 1600000, 1600000, 3200000, 3200000, 3200000]   # about 6 per node; --resume continues with sizes added
 surface = "om6_surface.meshb"          # the geometry: triangles within 9e-5 of the CAD surface
 surface_tol = 3e-4
+wall_spacing = 3e-6                    # y+ of 1 to 2; larger until the walls need less than half of the cells
 h_min = 1e-6
 h_max = 20.0
 force_tol = 1e-4
