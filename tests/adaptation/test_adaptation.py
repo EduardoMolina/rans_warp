@@ -404,6 +404,19 @@ def test_surface_errors(tmp_path):
         remesh(first, _layer(first.coords), mach_number(_layer(first.coords)), 500)
 
 
+def test_tolerance_without_curved_walls():
+    pytest.importorskip("pytucanos")
+    mesh = box_mesh("tet", 6)
+    U, results = _layer(mesh.coords), []
+    for tol in (None, 1e-6):
+        remesh = make_remesher(mesh, AdaptationConfig((6000,), surface_tol=tol))
+        results.append(remesh(mesh, U, mach_number(U), 6000)[0])
+        assert remesh.walls == [] and remesh.distance(results[-1]) == (0.0, 0.0)
+    np.testing.assert_array_equal(results[0].coords, results[1].coords)
+    with pytest.raises(AdaptationError, match="no metric with 300 cells .* h_max = 0.25"):
+        remesh(mesh, U, mach_number(U), 300)
+
+
 def test_sharp_edges():
     """Between markers they are not reported; with one marker for the whole cube all twelve are."""
     m = box_mesh("tet", 3)

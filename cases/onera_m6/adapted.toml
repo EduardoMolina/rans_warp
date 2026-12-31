@@ -72,8 +72,8 @@ surface = "om6_surface.meshb"          # the geometry: triangles within 9e-5 of 
 surface_tol = 3e-4
 h_min = 1e-6
 h_max = 20.0
-force_tol = 2e-5
-force_residual = 1e-4
+force_tol = 1e-4
+force_residual = 1e-3
 
 [output]
 directory = "output/adapted"

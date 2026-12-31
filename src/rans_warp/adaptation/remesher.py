@@ -284,14 +284,18 @@ class TucanosRemesher:
         target = max(round(cells / self.CELLS_PER_TARGET), 1)
         self.geometry.set_topo_map(t)
         walls = None
-        if s.surface_tol is not None:
+        if s.surface_tol is not None and self.walls:
             walls = self._wall_metric(mesh, s.surface_tol)
             needed = self.CELLS_PER_TARGET * aniso.metric_info(t, walls)[3]
             if needed > cells:
                 raise AdaptationError(f"surface_tol = {s.surface_tol:g} alone needs about {needed:.2g} cells, more than the {cells} "
                                       "asked for; use more cells or a larger tolerance")
         for _ in range(2):  # the gradation changes the number of cells
-            m = aniso.scale_metric(t, m, h_min=self.h_min, h_max=self.h_max, n_elems=target, fixed_m=walls)
+            try:
+                m = aniso.scale_metric(t, m, h_min=self.h_min, h_max=self.h_max, n_elems=target, fixed_m=walls)
+            except RuntimeError as exc:
+                raise AdaptationError(f"no metric with {cells} cells and edges from h_min = {self.h_min:g} to h_max = {self.h_max:g}: "
+                                      f"{exc}") from exc
             m = aniso.apply_metric_gradation(t, m, beta=s.gradation, t=0.125, n_iter=10)
         r = aniso(t, self.geometry, np.ascontiguousarray(m))
         r.remesh(self.geometry, self.tuc.RemesherParams.default())

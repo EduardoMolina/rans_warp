@@ -573,8 +573,13 @@ starts on the mesh of the case and repeats: converge the flow, remesh for the Ma
    force_window = 10                    # ... over so many steps ...
    force_residual = 1e-4                # ... and the residual is below this part of the free stream's
 
-Only ``cells`` is required. ``cells`` may repeat a size: the mesh of a given size improves over two or three adaptations, because the first one is based on
-a solution that had not resolved the features. Expect up to 20 % more or fewer cells than asked for.
+Only ``cells`` is required. Expect up to 20 % more or fewer cells than asked for, and half of it after the first mesh.
+
+**How many meshes.** Repeat a size: the mesh of a given size improves over the adaptations, because the first one is based on
+a solution that had not resolved the features. Without boundary-layer cells in the first mesh, most of the repetitions belong at the start. Each adaptation makes the cells at the wall only 2 to
+2.5 times lower, whatever the size, so that the way from 0.004 chords to :math:`y^+` of a few at a Reynolds number of 10 million takes about ten. Do these on the
+smallest mesh. The forces on the way mean nothing: the drag falls, rises again while the first cells are between :math:`y^+` = 1000 and 10, and then settles.
+The published runs on the ONERA M6 wing adapt 5 to 10 times per size :cite:p:`balan2020`.
 
 **First mesh.** It must consist of tetrahedra. It needs no boundary-layer cells. Without ``surface`` its boundary is the geometry of the whole loop: the
 remesher puts new nodes on these triangles, so that curved walls keep its facets.
