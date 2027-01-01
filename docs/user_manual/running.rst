@@ -78,6 +78,26 @@ The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
    python scripts/alpha_sweep.py cases/HLPW6-TC1/case.toml --alphas 10:35:5
    python scripts/report.py cases/HLPW6-TC1/case_a*.toml --y 10 20 32 45 60
 
+HLPW-6 test case 3
+------------------
+
+``cases/HLPW6-TC3/case.toml`` is the same wing in the wind tunnel
+(:math:`M_\infty = 0.142`, :math:`Re = 2.53\times10^6`, SA-neg, steady) on the ANSA
+grids H.1.TC3.01 (UGRID, mostly hexahedra, 59 to 65 million nodes, in meters):
+
+.. code-block:: bash
+
+   python scripts/download_hlpw6_tc3.py 10      # the grid for 10 degrees -> cases/HLPW6-TC3/
+   python scripts/memory_check.py cases/HLPW6-TC3/case.toml    # does it fit? two steps
+   rans-warp run cases/HLPW6-TC3/case.toml      # 8 partitions, on all GPUs
+
+It needs eight GPUs of 141 GiB (estimated, 130 to 143 GB on the fullest one), and a few
+hundred GB of main memory to renumber and split the grid. Every angle of attack (10, 15, 20,
+25, 30, 32, 35 degrees) has a grid of its own, in which the tunnel is turned and the model stays,
+so a sweep over one grid does not apply; the header of the case file has the command that writes the
+case of another angle. ``KWT_INLET`` holds the free stream, ``KWT_OUTLET`` its static
+pressure. The forces leave out the splitter plate and ``RF_NONMETRIC``.
+
 Angle-of-attack sweeps
 ----------------------
 

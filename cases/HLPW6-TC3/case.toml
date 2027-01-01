@@ -1,0 +1,113 @@
+# HLPW-6 test case 3: CRM-HLS (simplified high-lift CRM) in the wind tunnel, steady RANS, SA-neg (all terms)
+# https://aiaa-hlpw.org/assets/HLPW6/tc3/HLPW6_Test_Case_3_v1.1.pdf (version 1.1, 2026-12-17)
+# M 0.142, Re 2.53e6 on the MAC (30 in), T 518.67 R (288.15 K), semispan 72 in, Sref 2160 in^2. The grids are in METERS.
+# Angles of attack of the test case: 10, 20, 25, 30, 32, 35 deg (there is a grid for 15 as well).
+# Every angle has its own grid: the model stays and the tunnel turns about x = 30 in, z = 0. The tunnel axis of the grid is the
+# direction of the free stream at alpha (checked on the inlet for 10 deg), so alpha must be the angle of the grid.
+# Grid: Cadence ANSA family H.1.TC3.01 (Level C of H.1.TC1.02), hexahedra with some tetrahedra, pyramids and prisms. 10 deg:
+# 59,012,162 nodes, 70,152,630 cells; 35 deg: 64,897,681 nodes, 76,711,018 cells. First layer 0.005 mm.
+#   python scripts/download_hlpw6_tc3.py 10            # 2.0 GB, unpacked 3.5 GB
+# Another angle (the three lines that hold it):
+#   sed 's/_a10/_a20/; s/^alpha = 10.0/alpha = 20.0/' cases/HLPW6-TC3/case.toml > cases/HLPW6-TC3/case_a20.toml
+# scripts/alpha_sweep.py does not fit here: it runs all angles on one grid.
+# Not given by the test case, chosen as in cases/HLPW6-TC1: chi_inf 3, Pr 0.72, Pr_t 0.9, adiabatic walls.
+# Boundaries: the .mapbc file gives every marker the FUN3D number 4000 (viscous wall), inlet, outlet and tunnel walls included,
+# so each marker needs its line below. Only the splitter plate and the model are viscous. Forces are those of the model without
+# RF_NONMETRIC, the piece that closes the gap to the splitter plate.
+# Tunnel speed: the inlet holds the free stream through its characteristic flux, the outlet the free-stream static pressure. The
+# drag of the model then raises the pressure upstream by about CD Sref / A = 0.18 CD dynamic pressures (A = 7.54 m^2), which
+# lowers the inlet speed by less than 1 % (estimate, acoustic). Cp refers to the outlet pressure. Check both in the result.
+# Memory (estimate, not measured): 1.55 billion Jacobian blocks at 10 deg, 446 GB per matrix; 1.70 billion and 491 GB at 35 deg.
+# On the fullest of 8 GPUs, with what the card needs besides Warp's pool, at 10 / 35 deg:
+#   ilu_precision "double", 100 vectors   180 / 198 GB
+#   ilu_precision "single", 100 vectors   149 / 164 GB
+#   ilu_precision "single",  50 vectors   130 / 143 GB   (the settings below)
+# So it needs 8 GPUs of 141 GiB (H200, AWS p5en.48xlarge). 8 x 96 GiB (g7e.48xlarge) are not enough, nor 8 x 48 GiB (g6e.48xlarge).
+# The same estimate gives 23.8 GB for HLPW6-TC1 on one GPU, measured 24.4. To measure it here, in two steps, before a full run:
+#   python scripts/memory_check.py cases/HLPW6-TC3/case.toml
+# Status (2027-01-01): not run on the whole grid. Tried on four pieces cut out of the 10 deg grid (500 to 13,500 nodes, far field
+# on the cut, CPU): wing trailing edge at y = 1.40, a slat bracket, the fairing on the splitter plate, the front edge of the plate.
+# From the uniform free stream all steps are full up to CFL 130. With cfl_cap = 300 the solves at the trailing edge then fail at
+# CFL 195 (linear residual 0.8 to 1.0 after 100 vectors), with "single" and "double" factors and 50 and 100 stored vectors alike:
+# ILU(0) itself. With cfl_cap = 100 they take 34 to 38 vectors at CFL 1000, with 50 up to 51; ILU(1) works but needs more memory.
+# If the linear solves of the whole grid stop at 100 vectors, lower cfl_cap first, then cfl_max.
+# Run:  rans-warp run cases/HLPW6-TC3/case.toml
+
+[mesh]
+file = "CRM_HLS_TC3_a10.b8.ugrid"      # marker names from the .mapbc file next to it
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.142
+alpha = 10.0
+reynolds = 3320209.9737532808          # 2.53e6 per 0.762 m
+reference_temperature = 288.15
+sutherland_temperature = 110.333       # 198.6 R
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+ft2 = true
+
+[boundaries]
+KWT_INLET = "farfield"
+KWT_OUTLET = "pressure_outlet"
+KWT_INVISCID = "slip_wall"             # tunnel walls up- and downstream of the splitter plate
+KWT_WALLS = "slip_wall"                # tunnel walls around the splitter plate
+KWT_SPLITTER = "no_slip_adiabatic"
+WING = "no_slip_adiabatic"
+FLAP = "no_slip_adiabatic"
+FLAP_COVE = "no_slip_adiabatic"
+FLAP_BRACKETS = "no_slip_adiabatic"
+SLAT = "no_slip_adiabatic"
+SLAT_BRACKETS = "no_slip_adiabatic"
+ROOT_FAIRING = "no_slip_adiabatic"
+RF_NONMETRIC = "no_slip_adiabatic"
+
+[reference]
+area = 1.3935456                       # m^2 (2160 in^2, semispan)
+length = 0.762                         # m (30 in)
+moment_center = [0.88412828, 0.0, 0.0] # m (34.8082 in)
+markers = ["WING", "FLAP", "FLAP_COVE", "FLAP_BRACKETS", "SLAT", "SLAT_BRACKETS", "ROOT_FAIRING"]
+
+[discretization]
+variables = "primitive"
+shock_capturing = false
+viscous_strong_residual = false
+
+[solver]                               # as cases/HLPW6-TC1, with the changes that are noted
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+cfl_max = 1000.0                       # TC1 has 1e4, where its solves stop at 100 vectors unconverged
+omega_min = 0.1
+max_change = 0.2
+linear_tol = 1e-3
+linear_restart = 50                    # memory: 0.4 GB per vector and GPU; 50 more do not fit at 35 deg
+linear_maxiter = 100                   # one restart
+preconditioner = "ilu0"
+ilu_precision = "single"               # memory: 30 GB less per GPU than "double"
+cfl_cap = 100.0                        # the preconditioner; with 300 ILU(0) fails at the wing trailing edge (see Status)
+jfnk = true
+jfnk_below = 1e-1                      # exact Jacobian products from this drop on, as in cases/DPW8-CRM
+jfnk_epsilon = 1.5e-6
+jfnk_norm = "scaled"
+max_iterations = 500
+rel_tol = 1e-10
+turbulence_scale = 1000.0
+
+[output]
+directory = "output"
+name = "tc3_a10"
+force_interval = 1
+restart_interval = 10                  # output/tc3_a10_restart.h5; continue with --restart
+
+[runtime]
+device = "cuda:0"
+
+[parallel]
+partitions = 8                         # one per GPU
+devices = "auto"
