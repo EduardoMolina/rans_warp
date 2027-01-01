@@ -91,7 +91,7 @@ grids H.1.TC3.01 (UGRID, mostly hexahedra, 59 to 65 million nodes, in meters):
    python scripts/memory_check.py cases/HLPW6-TC3/case.toml    # does it fit? two steps
    rans-warp run cases/HLPW6-TC3/case.toml      # 8 partitions, on all GPUs
 
-It needs eight GPUs of 141 GiB (estimated, 130 to 143 GB on the fullest one), and a few
+It needs eight GPUs of 141 GiB (128 GB on the fullest one at 10 degrees, about 141 GB expected at 35), and a few
 hundred GB of main memory to renumber and split the grid. Every angle of attack (10, 15, 20,
 25, 30, 32, 35 degrees) has a grid of its own, in which the tunnel is turned and the model stays,
 so a sweep over one grid does not apply; the header of the case file has the command that writes the

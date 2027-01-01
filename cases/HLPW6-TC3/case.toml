@@ -17,13 +17,15 @@
 # Tunnel speed: the inlet holds the free stream through its characteristic flux, the outlet the free-stream static pressure. The
 # drag of the model then raises the pressure upstream by about CD Sref / A = 0.18 CD dynamic pressures (A = 7.54 m^2), which
 # lowers the inlet speed by less than 1 % (estimate, acoustic). Cp refers to the outlet pressure. Check both in the result.
-# Memory (estimate, not measured): 1.55 billion Jacobian blocks at 10 deg, 446 GB per matrix; 1.70 billion and 491 GB at 35 deg.
-# On the fullest of 8 GPUs, with what the card needs besides Warp's pool, at 10 / 35 deg:
+# Memory: 1.55 billion Jacobian blocks at 10 deg, 446 GB per matrix; 1.70 billion and 491 GB at 35 deg.
+# Measured with the settings below at 10 deg (user, 8x H200, 2027-01-01, scripts/memory_check.py): 127.8 GB of 150.1 on
+# the fullest card (126.6 in Warp's pool), 1003.5 GB in all pools. Scaled by the nodes, 35 deg needs 141 GB. Every stored vector more
+# takes 0.38 GB. Estimates made before, on the fullest of 8 GPUs, at 10 / 35 deg:
 #   ilu_precision "double", 100 vectors   180 / 198 GB
 #   ilu_precision "single", 100 vectors   149 / 164 GB
 #   ilu_precision "single",  50 vectors   130 / 143 GB   (the settings below)
 # So it needs 8 GPUs of 141 GiB (H200, AWS p5en.48xlarge). 8 x 96 GiB (g7e.48xlarge) are not enough, nor 8 x 48 GiB (g6e.48xlarge).
-# The same estimate gives 23.8 GB for HLPW6-TC1 on one GPU, measured 24.4. To measure it here, in two steps, before a full run:
+# To measure another angle, in two steps:
 #   python scripts/memory_check.py cases/HLPW6-TC3/case.toml
 # Status (2027-01-01): not run on the whole grid. Tried on four pieces cut out of the 10 deg grid (500 to 13,500 nodes, far field
 # on the cut, CPU): wing trailing edge at y = 1.40, a slat bracket, the fairing on the splitter plate, the front edge of the plate.
