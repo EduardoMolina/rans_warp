@@ -71,3 +71,51 @@ def test_force_markers_skip_symmetry_planes():
         force_coefficients(disc, U, ReferenceValues(markers=["wing"]))
     with pytest.raises(ValueError):
         ReferenceValues(markers="zmin")
+
+
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+@pytest.mark.parametrize("n_parts", [1, 3])
+def test_forces_from_the_surface_nodes(variables, n_parts, device):
+    """The coefficients use the nodes of the force markers only; the integral over all nodes gives the same."""
+    from rans_warp.discretization.distributed import DistributedDiscretization
+    from rans_warp.discretization.euler import EulerSettings
+    from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
+    from rans_warp.mesh.partition import partition_mesh
+    from rans_warp.physics.viscous import ViscousGas
+
+    m = box_mesh("mixed", (5, 4, 4), perturb=0.1)
+    fs = FreeStream(mach=0.4, alpha=7.0)
+    bcs = {mk.name: "no_slip_adiabatic" if mk.name in ("zmin", "ymin") else "farfield" for mk in m.markers}
+
+    def build(mesh, dev):
+        return NavierStokesDiscretization(mesh, fs, ViscousGas(reynolds=50.0), bcs, EulerSettings(variables=variables), device=dev)
+
+    serial = build(m, device)
+    disc = serial if n_parts == 1 else DistributedDiscretization(
+        partition_mesh(m, n_parts), lambda part, dev: build(part.mesh, dev), [device])
+    x = m.coords
+    U = primitive_to_conservative(1.0 + 0.1 * np.sin(x[:, 0] + x[:, 1]), np.stack([0.3 * x[:, 2], 0.1 * x[:, 0], 0.05 * x[:, 1]], 1),
+                                  1.0 / GAMMA + 0.05 * np.cos(x[:, 0] - x[:, 2]))
+    ref = ReferenceValues(area=0.7, length=0.3, moment_center=(0.2, 0.1, 0.3), markers=["zmin"])
+    c = force_coefficients(disc, disc.solver_state(U), ref)
+    assert force_coefficients(disc, disc.solver_state(U), ref).as_dict() == c.as_dict()  # the surface is kept
+    p = (GAMMA - 1.0) * (U[:, 4] - 0.5 * np.sum(U[:, 1:4] ** 2, axis=1) / U[:, 0])
+    Fp = pressure_nodal_forces(m, p, fs.pressure, ["zmin"], serial.settings.degree)
+    _, visc, _ = serial.wall_forces(serial.solver_state(U))
+    Fv = np.zeros_like(Fp)
+    Fv[serial.wall_nodes] = visc
+    Fv[np.setdiff1d(np.arange(m.n_nodes), m.boundary_nodes(["zmin"]))] = 0.0  # ymin is a wall too, but not asked for
+    F = Fp + Fv
+    assert np.abs(Fv).sum() > 1e-4
+    np.testing.assert_allclose(c.force, F.sum(axis=0), rtol=1e-11, atol=1e-14)
+    np.testing.assert_allclose(c.moment, np.cross(x - np.array([0.2, 0.1, 0.3]), F).sum(axis=0), rtol=1e-11, atol=1e-14)
+
+
+def test_nodal_sampler(device):
+    """Only the asked rows come to the host, in the order they were asked for."""
+    from types import SimpleNamespace
+
+    X = np.random.default_rng(0).normal(size=(50, 6))
+    nodes = np.array([3, 49, 0, 17])
+    sample = EulerDiscretization.nodal_sampler(SimpleNamespace(device=device), nodes)
+    np.testing.assert_array_equal(sample(wp.array(X, dtype=vec6d, device=device)), X[nodes])

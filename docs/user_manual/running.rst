@@ -24,14 +24,24 @@ The inviscid ONERA M6 wing (:math:`M_\infty = 0.8395`,
    rans-warp run cases/onera_m6/case.toml       # default device
    rans-warp --device cuda:0 run cases/onera_m6/case.toml
 
+First come the times of the set-up: reading and checking the grid, renumbering,
+partitioning, wall distance and discretization. Most of it runs on the CPU, partly in
+parallel, so give a batch job all cores of the node (Slurm: ``--exclusive``). On grids of
+tens of millions of nodes it takes minutes, with idle GPUs.
+
 Each step prints one line: the residual norm after the step, the CFL number
 used, the relaxation :math:`\omega` (1 = full Newton update, 0 = rejected
-step), the GMRES iterations and final linear residual, and, when the case
-has walls, the force coefficients (see ``force_interval`` below):
+step), the GMRES iterations and final linear residual, the seconds since the
+line before, and, when the case has walls, the force coefficients (see
+``force_interval`` below). At the end one line tells where the time of the steps went
+(matrix, linear solves, line search, forces, restart files) and the time per Krylov
+vector. With the environment variable ``RANS_WARP_TIMING=1`` a partitioned run also
+prints, after its third step, the time of the main operations on one partition alone
+and on all of them; about equal times mean that the GPUs work at the same time:
 
 .. code-block:: text
 
-    iter     residual        cfl  omega lin its   lin res
+    iter     residual        cfl  omega lin its   lin rel     sec
        0   5.4090e-03
        1   3.1773e-03  5.000e+00  0.938       7  2.76e-05
      ...
@@ -77,6 +87,26 @@ The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
 
    python scripts/alpha_sweep.py cases/HLPW6-TC1/case.toml --alphas 10:35:5
    python scripts/report.py cases/HLPW6-TC1/case_a*.toml --y 10 20 32 45 60
+
+HLPW-6 test case 3
+------------------
+
+``cases/HLPW6-TC3/case.toml`` is the same wing in the wind tunnel
+(:math:`M_\infty = 0.142`, :math:`Re = 2.53\times10^6`, SA-neg, steady) on the ANSA
+grids H.1.TC3.01 (UGRID, mostly hexahedra, 59 to 65 million nodes, in meters):
+
+.. code-block:: bash
+
+   python scripts/download_hlpw6_tc3.py 10      # the grid for 10 degrees -> cases/HLPW6-TC3/
+   python scripts/memory_check.py cases/HLPW6-TC3/case.toml    # does it fit? two steps
+   rans-warp run cases/HLPW6-TC3/case.toml      # 8 partitions, on all GPUs
+
+It needs eight GPUs of 141 GiB (128 GB on the fullest one at 10 degrees, about 141 GB expected at 35), and a few
+hundred GB of main memory to renumber and split the grid. Every angle of attack (10, 15, 20,
+25, 30, 32, 35 degrees) has a grid of its own, in which the tunnel is turned and the model stays,
+so a sweep over one grid does not apply; the header of the case file has the command that writes the
+case of another angle. ``KWT_INLET`` holds the free stream, ``KWT_OUTLET`` its static
+pressure. The forces leave out the splitter plate and ``RF_NONMETRIC``.
 
 Angle-of-attack sweeps
 ----------------------
@@ -483,7 +513,11 @@ Sections
           residuals are the scaled norms.
       * - ``preconditioner``
         - ``"ilu0"``
-        - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_iterative"``
+        - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_colored"``
+          (the same with the rows renumbered by colored clusters, for GPUs and
+          grids of more than about a million nodes per GPU: far fewer kernel
+          launches per vector, more vectors at high CFL numbers, see
+          :ref:`sec-colored-clusters`), ``"ilu0_iterative"``
           (fine-grained ILU for GPUs; tune ``ilu_sweeps``,
           ``ilu_trisolve_sweeps``), ``"line_gs"`` (multicolor line
           Gauss-Seidel; ``line_aspect`` sets the anisotropy that starts a
@@ -500,11 +534,15 @@ Sections
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
       * - ``ilu_precision``
         - ``"double"``
-        - Precision in which the factors of ``"ilu0"``, ``"iluk"``, ``"ilub"`` and
+        - Precision in which the factors of ``"ilu0"``, ``"ilu0_colored"``, ``"iluk"``, ``"ilub"`` and
           ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
           matrix, the vectors and all arithmetic stay double, so the solution and the
           attainable residual are the same, but the number of Krylov vectors
           can change (:ref:`sec-single-factors`). An error for the other preconditioners.
+      * - ``ilu_cluster_size``
+        - 128
+        - Nodes per cluster of ``"ilu0_colored"``. Smaller clusters give fewer
+          launches per vector and more vectors (:ref:`sec-colored-clusters`).
       * - ``schwarz_overlap``
         - 1
         - Partitioned runs (``[parallel]``): node levels of overlap of the

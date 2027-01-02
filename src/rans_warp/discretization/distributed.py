@@ -17,6 +17,7 @@ handed to the factory: the RANS wall distance is the example
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from itertools import chain
 from types import SimpleNamespace
 
 import numpy as np
@@ -25,7 +26,7 @@ import warp as wp
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
 from rans_warp.linalg.distributed import DistributedLayout, DistributedMatrix, DistributedVector, PerPart
 from rans_warp.mesh.partition import Partition, PartitionedMesh
-from rans_warp.types import vec6d
+from rans_warp.types import mat66d, vec6d
 
 __all__ = ["DistributedDiscretization", "global_wall_distance", "rans_factory", "required_overlap"]
 
@@ -169,6 +170,7 @@ class DistributedDiscretization:
             if hasattr(first, name):
                 setattr(self, name, getattr(first, name))
         self._wall_nodes = None
+        self._sample_wall = None
 
     def _consistent(self, arrays: list) -> PerPart:
         arrays = PerPart(arrays)
@@ -234,6 +236,42 @@ class DistributedDiscretization:
         """Global nodal eddy viscosity (RANS)."""
         return self.pmesh.gather([d.eddy_viscosity(x) for d, x in zip(self.parts, X.parts)])
 
+    def nodal_sampler(self, nodes: np.ndarray):
+        """Function that brings the values at some global nodes to the host (see the serial method).
+
+        Parameters
+        ----------
+        nodes : numpy.ndarray
+            Global node indices.
+
+        Returns
+        -------
+        callable
+            ``sample(X) -> numpy.ndarray`` for a :class:`~rans_warp.linalg.distributed.DistributedVector`.
+        """
+        nodes = np.asarray(nodes)
+        owner = self.pmesh.owner[nodes]
+        picks = []
+        for p, (part, d) in enumerate(zip(self.pmesh.parts, self.parts)):
+            at = np.nonzero(owner == p)[0]
+            if len(at):  # the owned nodes are numbered in global order
+                picks.append((p, at, d.nodal_sampler(np.searchsorted(part.global_nodes[: part.n_owned], nodes[at]))))
+
+        def sample(X: DistributedVector) -> np.ndarray:
+            out = np.empty((len(nodes), 6))
+            for p, at, pick in picks:
+                out[at] = pick(X.parts[p])
+            return out
+
+        return sample
+
+    def wall_reaction(self, X: DistributedVector) -> np.ndarray:
+        """Viscous force on the wall at the global nodes :attr:`wall_nodes` (see the serial method)."""
+        if self._sample_wall is None:
+            self._sample_wall = self.nodal_sampler(self.wall_nodes)
+        R = DistributedVector([d.residual(x, strong=False) for d, x in zip(self.parts, X.parts)], self.layout)
+        return -self._sample_wall(R)[:, 1:4]
+
     def wall_forces(self, X: DistributedVector) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Pressure and viscous force and lumped area per global wall node (see the serial method).
 
@@ -241,14 +279,13 @@ class DistributedDiscretization:
         exact, so each partition contributes its owned wall nodes.
         """
         nodes = self.wall_nodes
-        pos = {int(g): k for k, g in enumerate(nodes)}
         P, V, A = np.zeros((len(nodes), 3)), np.zeros((len(nodes), 3)), np.zeros(len(nodes))
         for part, d, x in zip(self.pmesh.parts, self.parts, X.parts):
             if not len(d.wall_nodes):
                 continue
             p_, v_, a_ = d.wall_forces(x)
             own = d.wall_nodes < part.n_owned
-            idx = np.array([pos[int(g)] for g in part.global_nodes[d.wall_nodes[own]]], dtype=np.int64)
+            idx = np.searchsorted(nodes, part.global_nodes[d.wall_nodes[own]])
             P[idx], V[idx], A[idx] = p_[own], v_[own], a_[own]
         return P, V, A
 
@@ -327,7 +364,13 @@ class DistributedDiscretization:
         DistributedMatrix
             The local Jacobians.
         """
-        coeffs = coeffs or [None] * len(self.parts)
-        mats = [d.jacobian(x, c, None if out is None else o)
-                for d, x, c, o in zip(self.parts, X.parts, coeffs, out.mats if out is not None else coeffs)]
-        return DistributedMatrix(mats, self.layout) if out is None else out
+        if out is None:
+            out = DistributedMatrix([d.pattern.make_matrix(mat66d) for d in self.parts], self.layout)
+        by_device: dict[str, list] = {}
+        for d, x, c, A in zip(self.parts, X.parts, coeffs or [None] * len(self.parts), out.mats):
+            by_device.setdefault(d.device.alias, []).append(d.jacobian_batches(x, c or d.coefficients(x), A))
+        # one batch per GPU in turn: all launches of one GPU first would fill its queue and leave the others idle
+        work = [chain.from_iterable(batches) for batches in by_device.values()]
+        while work:
+            work = [w for w in work if next(w, work) is not work]
+        return out

@@ -178,7 +178,9 @@ Mesh geometry and sparsity (M1)
 * Mesh topology (exterior faces, boundary matching) uses NumPy sorting on the
   host; ``warp.utils`` (``radix_sort_pairs``, ``runlength_encode``,
   ``array_scan``) can move this to the device later if host time becomes a
-  bottleneck (currently about 1 s per million cells).
+  bottleneck. To match the boundary faces of a file with their cells,
+  ``exterior_faces(mesh, listed=True)`` sorts only the faces between boundary
+  nodes, a few of a thousand on large grids.
 
 Scalar SUPG prototype (M2)
 --------------------------
@@ -297,6 +299,25 @@ Survey of Warp 1.19 before writing the block ILU:
   ``array_inner`` with ``out`` and ``bsr_mv`` without aliasing are
   capturable; Warp 1.19 also captures on the CPU device, which the tests use.
   ``RANS_WARP_CAPTURE=0``/``1`` overrides the default (on for CUDA).
+* **Launching on several GPUs at the same time**: the queue of a GPU holds about a
+  thousand launches, so launching a graph of thousands of kernels probably keeps the calling
+  thread busy until most of them ran. Called for one GPU after the other, the GPUs then work
+  in turn: ``nvidia-smi`` showed one or two of eight busy on the 59-million-node grid
+  (the cause is inferred from that, not profiled). Inside
+  :func:`rans_warp.linalg.graph.launch_together` the graphs are collected and launched
+  at the end by one thread per device, each with the CUDA context of its device. Additive
+  Schwarz uses it for the factorizations and the triangular solves.
+  ``RANS_WARP_LAUNCH_THREADS=0`` launches one after the other.
+  The Jacobian has the same problem without a graph: 1,900 launches for 7.4 million
+  nodes. Its batches are launched in turn for all GPUs
+  (``jacobian_batches``), which needs no threads.
+  ``RANS_WARP_TIMING=1`` shows whether the GPUs work at the same time
+  (:mod:`rans_warp.solver.timing`).
+* **Memory pools**: CUDA returns freed pool memory to the driver whenever the program
+  waits for the device, unless the release threshold of the pool is raised.
+  :func:`rans_warp.runtime.initialize` raises it to the whole memory, since every step
+  frees and allocates the Krylov vectors and coefficients
+  (``RANS_WARP_KEEP_MEMORY=0``: not).
 * **Thread blocks**: ``wp.launch`` uses 256 threads per block by default, so
   a launch of fewer than 256 threads runs on one multiprocessor. The
   level-scheduled kernels pass ``block_dim=32``.

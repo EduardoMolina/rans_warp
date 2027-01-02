@@ -53,7 +53,7 @@ layers.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 import numpy as np
 import warp as wp
@@ -584,7 +584,7 @@ def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[n
     ``-1`` padded), ``fN (nf, nq, 8)`` and ``fD (nf, nq, 8, 3)``. They do not depend on the
     node positions; :func:`_face_gradient_kernel` turns ``fD`` into physical gradients.
     """
-    ext = exterior_faces(mesh)
+    ext = exterior_faces(mesh, listed=True)
     out = {}
     for ft, faces in mesh.faces.items():
         if len(faces) == 0:
@@ -839,6 +839,7 @@ class NavierStokesDiscretization(EulerDiscretization):
         strong_nodes = np.nonzero(rows.any(axis=1))[0].astype(np.int32)
         self.strong_nodes = strong_nodes
         self.wall_nodes = strong_nodes[dirichlet[strong_nodes] == 0]
+        self._sample_wall = None
         self.wall_velocity = u_w
         self.wall_isothermal = iso
         self.wall_temperature = T_w
@@ -955,25 +956,24 @@ class NavierStokesDiscretization(EulerDiscretization):
                       outputs=[R], device=self.device)
         return R
 
-    def jacobian(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wps.BsrMatrix | None = None
-                 ) -> wps.BsrMatrix:
-        """Jacobian :math:`\\partial R/\\partial U` (viscous terms exact, :math:`\\tau_e` and :math:`\\nu_e` frozen).
+    def jacobian_batches(self, U: wp.array, coeffs: CellCoefficients, A: wps.BsrMatrix) -> Iterator[None]:
+        """The launches of :meth:`jacobian` in portions (viscous terms exact, :math:`\\tau_e` and :math:`\\nu_e` frozen).
 
         Parameters
         ----------
         U : warp.array
             Nodal state (``vec6d``).
-        coeffs : CellCoefficients, optional
-            Frozen coefficients (default: evaluated at ``U``).
-        out : warp.sparse.BsrMatrix, optional
-            Matrix on :attr:`pattern` to overwrite.
+        coeffs : CellCoefficients
+            Frozen coefficients.
+        A : warp.sparse.BsrMatrix
+            Matrix on :attr:`pattern`, overwritten; complete when the iterator ends.
 
-        Returns
-        -------
-        warp.sparse.BsrMatrix
-            ``mat66d`` block matrix.
+        Yields
+        ------
+        None
+            After every batch of cells.
         """
-        A = super().jacobian(U, coeffs, out)
+        yield from super().jacobian_batches(U, coeffs, A)
         deg, law = self.settings.degree, self._law_args()
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
@@ -986,7 +986,23 @@ class NavierStokesDiscretization(EulerDiscretization):
             wp.launch(_strong_bc_jacobian_kernel, dim=len(self.strong_nodes),
                       inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],
                       device=self.device)
-        return A
+
+    def wall_reaction(self, U: wp.array) -> np.ndarray:
+        """Viscous force on the wall at the nodes :attr:`wall_nodes` (the second result of :meth:`wall_forces`).
+
+        Parameters
+        ----------
+        U : warp.array
+            State (``vec6d``).
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(n_wall_nodes, 3)``.
+        """
+        if self._sample_wall is None:
+            self._sample_wall = self.nodal_sampler(self.wall_nodes)
+        return -self._sample_wall(self.residual(U, strong=False))[:, 1:4]
 
     def wall_forces(self, U: wp.array) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Force of the fluid on the no-slip walls, per wall node.

@@ -120,9 +120,11 @@ from rans_warp.discretization.smoothing import ResidualSmoothing
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
 from rans_warp.linalg.precond import check_ilu_precision
+from rans_warp.linalg.precond.coloring import CLUSTER_SIZE
 from rans_warp.linalg.precond.staged import block_overloads, get_block, set_block
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.solver.backend import make_backend
+from rans_warp.solver.timing import StepTiming, timing_requested
 from rans_warp.types import mat66d, vec6d
 
 __all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCRestart", "PTCResult", "PTCSettings", "PTCStep",
@@ -243,6 +245,10 @@ class PTCSettings:
         ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
         matrix, the vectors and all arithmetic stay double, so the converged
         solution is the same (:ref:`sec-single-factors`).
+    ilu_cluster_size : int
+        Nodes per cluster of ``"ilu0_colored"`` (:mod:`rans_warp.linalg.precond.coloring`).
+        Smaller clusters give fewer levels, so faster triangular solves on GPUs, and more
+        Krylov vectors.
     schwarz_overlap : int
         Partitioned runs: node levels of overlap of the additive-Schwarz
         preconditioner (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`;
@@ -295,6 +301,7 @@ class PTCSettings:
     ilub_relaxation: float = 0.4
     ilu_fill: int = 1
     ilu_precision: str = "double"
+    ilu_cluster_size: int = CLUSTER_SIZE
     schwarz_overlap: int = 1
     irs_coefficient: float = 0.0
     verbose: bool = False
@@ -303,6 +310,8 @@ class PTCSettings:
         if self.preconditioner not in PRECONDITIONERS:
             raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(PRECONDITIONERS)}")
         check_ilu_precision(self.preconditioner, self.ilu_precision)
+        if self.ilu_cluster_size < 1:
+            raise ValueError(f"ilu_cluster_size must be at least 1, got {self.ilu_cluster_size}")
         if not self.turbulence_scale > 0:
             raise ValueError("turbulence_scale must be positive")
         if not 0.0 < self.jfnk_epsilon < 1.0:
@@ -348,7 +357,7 @@ class PTCStep:
     linear : KrylovResult
         Linear-solver outcome.
     seconds : float
-        Wall time of the step.
+        Wall time of the step, without the ``callback`` and the ``checkpoint``.
     operator : str
         Krylov operator of the last attempt: ``"jfnk"`` or ``"assembled"``
         (a JFNK step that failed is retried with the assembled Jacobian).
@@ -364,6 +373,9 @@ class PTCStep:
     attempts : list of PTCAttempt
         Every linear solve of the step and its line search, in order (JFNK, then
         the assembled retry); the last one is the step taken, if any.
+    phases : dict of str to float
+        Wall time of the parts of the step: ``"matrix"`` (Jacobian and factorization), ``"solve"`` (linear solves),
+        ``"update"`` (line search) and ``"callback"``.
     """
 
     iteration: int
@@ -378,6 +390,7 @@ class PTCStep:
     limit_variable: str = ""
     extra: dict = field(default_factory=dict)
     attempts: list = field(default_factory=list)
+    phases: dict = field(default_factory=dict)
 
     @property
     def rejections(self) -> str:
@@ -897,6 +910,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         Final state, convergence flag and history.
     """
     st = settings or PTCSettings()
+    begin = time.perf_counter()
     bk = make_backend(disc, U0)
     U = bk.clone(U0)
     Ut = bk.empty_like(U)
@@ -931,14 +945,20 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                        first_iteration=first, cfl=cfl)
     target = max(st.rel_tol * result.initial_residual, st.abs_tol)
     if st.verbose:
-        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9}")
-        print(f"{first:5d} {r:12.4e}" + (f"  restart, next CFL {cfl:.4g}" if restart is not None else ""))
+        print(f"set-up: matrices and preconditioner, {time.perf_counter() - begin:.1f} s", flush=True)
+        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9} {'sec':>7}")
+        print(f"{first:5d} {r:12.4e}" + (f"  restart, next CFL {cfl:.4g}" if restart is not None else ""), flush=True)
 
+    printed = time.perf_counter()
     for it in range(first + 1, first + st.max_iterations + 1):
         if r <= target:
             result.converged = True
             break
         t0 = time.perf_counter()
+        # the third step: kernels loaded, graphs captured
+        timing = StepTiming(disc) if it == first + 3 and bk.distributed and timing_requested() else None
+        if timing is not None:
+            timing.assembly(U, coeffs, A)
         dts = disc.nodal_time_scale(coeffs)
         Tm = disc.time_matrix(U) if vs else None
         disc.jacobian(U, coeffs, out=A)
@@ -962,8 +982,13 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         if scaling.active:
             scaling.apply(rhs, scaling.w, rhs)
         bk.fill(dU, 0.0)
-        M = precond.update(A, P)
+        if timing is None:
+            M = precond.update(A, P)
+        else:
+            M = timing.factorization(lambda P=P: precond.update(A, P))
+            timing.solve(A, M, rhs, st.linear_restart)
         bnorm = bk.norm(rhs)
+        phases = {"matrix": time.perf_counter() - t0, "solve": 0.0}  # a norm waits for the devices
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
         accepted = False
         lin_ok = False
@@ -971,6 +996,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         limit_info = (-1, "")
         attempts = []
         for attempt in ("jfnk", "assembled"):
+            t1 = time.perf_counter()
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
@@ -981,6 +1007,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             else:
                 bk.fill(dU, 0.0)
                 lin = bk.gmres(A, rhs, dU, M, st)
+            phases["solve"] += time.perf_counter() - t1
             lin_ok = lin.converged or (ahrabi and lin.residual <= st.linear_accept_tol * bnorm)
             info = PTCAttempt(attempt, lin, lin.residual / bnorm if bnorm > 0 else 0.0)
             attempts.append(info)
@@ -1024,10 +1051,13 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 new_cfl = next_cfl_ahrabi(st, cfl, None)
             else:
                 new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
-        step = PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt,
-                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info, attempts=attempts)
+        seconds = time.perf_counter() - t0
+        phases["update"] = seconds - phases["matrix"] - phases["solve"]
+        step = PTCStep(it, r, cfl, omega, lin, seconds, attempt,
+                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info, attempts=attempts, phases=phases)
         if callback is not None:
             step.extra = dict(callback(it, U) or {})
+        phases["callback"] = time.perf_counter() - t0 - seconds
         result.history.append(step)
         if st.verbose:
             extra = "".join(f"  {k} {v:.6g}" for k, v in step.extra.items())
@@ -1036,11 +1066,15 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 x = disc.mesh.coords[limit_info[0]]
                 extra += f"  [{limit_info[1]} @ {limit_info[0]} ({x[0]:.4g}, {x[1]:.4g}, {x[2]:.4g})]"
             rel = lin.residual / bnorm if bnorm > 0 else 0.0
-            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e}"
+            now, last = time.perf_counter(), printed  # since the line before, so with the restart file
+            printed = now
+            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e} {now - last:7.2f}"
                   f"{'  jfnk' if attempt == 'jfnk' else ''}{'  dual' if P is not None else ''}{extra}", flush=True)
             if any(not a.accepted for a in attempts):
                 for a in attempts:
                     print(_attempt_line(a, disc.mesh.coords), flush=True)
+        if timing is not None:
+            print(timing.table(phases), flush=True)
         stop = not accepted and cfl <= st.cfl_min
         cfl = new_cfl
         result.U, result.cfl = U, cfl

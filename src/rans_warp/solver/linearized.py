@@ -39,6 +39,7 @@ from rans_warp.linalg.bsr_tools import BlockTranspose
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS, check_ilu_precision
+from rans_warp.linalg.precond.coloring import CLUSTER_SIZE
 from rans_warp.solver.backend import make_backend
 from rans_warp.solver.ptc import _cw_scale_kernel, _Scaling
 from rans_warp.types import mat66d, vec6d
@@ -91,6 +92,8 @@ class LinearizedSettings:
         Level of fill of ``"iluk"``.
     ilu_precision : {"double", "single"}
         Precision of the stored factors, as :attr:`rans_warp.solver.ptc.PTCSettings.ilu_precision`.
+    ilu_cluster_size : int
+        Nodes per cluster of ``"ilu0_colored"``.
     turbulence_scale : float
         Scale :math:`C` of the turbulence unknown, as
         :attr:`rans_warp.solver.ptc.PTCSettings.turbulence_scale`: the solver works on
@@ -108,6 +111,7 @@ class LinearizedSettings:
     preconditioner: str = "iluk"
     ilu_fill: int = 1
     ilu_precision: str = "double"
+    ilu_cluster_size: int = CLUSTER_SIZE
     turbulence_scale: float = 1.0
     schwarz_overlap: int = 1
     ilu_sweeps: int = 3

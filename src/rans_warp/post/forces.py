@@ -38,6 +38,7 @@ from rans_warp.discretization.linearization import ResidualTape
 from rans_warp.discretization.mesh_derivatives import residual_mesh_transpose
 from rans_warp.mesh.reference import reference_face
 from rans_warp.physics.gas import GAMMA
+from rans_warp.physics.variables import to_conservative
 from rans_warp.types import vec6d
 
 __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coefficients", "force_derivatives",
@@ -155,11 +156,44 @@ def pressure_nodal_forces(mesh, p: np.ndarray, p_ref: float, markers: Sequence[s
     numpy.ndarray
         ``(n_nodes, 3)`` nodal forces (zero away from the markers).
     """
-    P = np.zeros((mesh.n_nodes, 3))
-    for f, N, nvec in _marker_quadrature(mesh, markers, degree):
+    return _integrate_pressure(mesh.n_nodes, _marker_quadrature(mesh, markers, degree), p, p_ref)
+
+
+def _integrate_pressure(n_nodes: int, quadrature, p: np.ndarray, p_ref: float) -> np.ndarray:
+    """Nodal pressure forces from the faces and quadrature of :func:`_marker_quadrature`."""
+    P = np.zeros((n_nodes, 3))
+    for f, N, nvec in quadrature:
         ph = np.einsum("qa,ma->mq", N, p[f] - p_ref)
         np.add.at(P, f, np.einsum("qa,mq,mqi->mai", N, ph, nvec))
     return P
+
+
+class _Surface:
+    """What the forces on some markers need, over the nodes of their faces only.
+
+    A large grid has about a hundred times more nodes than its walls: gathering and processing the whole state at
+    every step took about 50 s for 59 million nodes, with idle GPUs.
+    """
+
+    def __init__(self, disc, markers: Sequence[str]):
+        self.mesh = disc.mesh
+        self.nodes = nodes = disc.mesh.boundary_nodes(markers)
+        self.coords = disc.mesh.coords[nodes]
+        self.quadrature = [(np.searchsorted(nodes, f), N, nvec)
+                           for f, N, nvec in _marker_quadrature(disc.mesh, markers, disc.settings.degree)]
+        self.sample = disc.nodal_sampler(nodes)
+        wall = np.asarray(getattr(disc, "wall_nodes", [])) if getattr(disc, "viscous", False) else np.zeros(0)
+        self.of_wall = np.nonzero(np.isin(wall, nodes))[0]  # wall nodes on these markers, and where they are here
+        self.wall = np.searchsorted(nodes, wall[self.of_wall])
+
+
+def _surface(disc, markers: Sequence[str]) -> _Surface:
+    """The :class:`_Surface` of some markers, built once per discretization."""
+    known = disc.__dict__.setdefault("_force_surfaces", {})
+    key = tuple(markers)
+    if key not in known or known[key].mesh is not disc.mesh:
+        known[key] = _Surface(disc, markers)
+    return known[key]
 
 
 def force_markers(disc, reference: ReferenceValues | None = None, markers: Sequence[str] | None = None) -> list[str]:
@@ -214,12 +248,9 @@ def _pressure(Un: np.ndarray) -> np.ndarray:
 def _viscous_nodal_forces(disc, U, markers: Sequence[str]) -> np.ndarray:
     """Viscous forces ``(n_nodes, 3)`` at the no-slip nodes of the markers."""
     F = np.zeros((disc.mesh.n_nodes, 3))
-    if getattr(disc, "viscous", False) and len(getattr(disc, "wall_nodes", [])):
-        _, visc, _ = disc.wall_forces(U)
-        F[disc.wall_nodes] = visc
-        keep = np.zeros(disc.mesh.n_nodes, dtype=bool)
-        keep[disc.mesh.boundary_nodes(markers)] = True
-        F[~keep] = 0.0
+    s = _surface(disc, markers)
+    if len(s.wall):
+        F[s.nodes[s.wall]] = disc.wall_reaction(U)[s.of_wall]
     return F
 
 
@@ -251,9 +282,13 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     """
     ref = reference or ReferenceValues()
     markers = force_markers(disc, ref, markers)
-    Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
-    Fp = pressure_nodal_forces(disc.mesh, _pressure(Un), disc.freestream.pressure, markers, disc.settings.degree)
-    return _from_nodal_forces(disc.freestream, ref, disc.mesh.coords, Fp, _viscous_nodal_forces(disc, U, markers))
+    s = _surface(disc, markers)
+    Un = to_conservative(s.sample(U), disc.variables)
+    Fp = _integrate_pressure(len(s.nodes), s.quadrature, _pressure(Un), disc.freestream.pressure)
+    Fv = np.zeros_like(Fp)
+    if len(s.wall):
+        Fv[s.wall] = disc.wall_reaction(U)[s.of_wall]
+    return _from_nodal_forces(disc.freestream, ref, s.coords, Fp, Fv)
 
 
 def _from_nodal_forces(fs, ref: ReferenceValues, coords: np.ndarray, Fp: np.ndarray, Fv: np.ndarray) -> ForceCoefficients:

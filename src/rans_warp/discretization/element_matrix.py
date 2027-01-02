@@ -31,16 +31,17 @@ The derivatives take 3.5 KB per point, so the cells are processed in batches tha
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import warp as wp
 
 from rans_warp.types import mat36d
 
-__all__ = ["BUFFER_BYTES", "PointDerivatives", "assemble_element_matrices"]
+__all__ = ["BUFFER_BYTES", "PointDerivatives", "assemble_element_matrices", "element_matrix_batches"]
 
-#: Size of the buffer of :class:`PointDerivatives` on a GPU and on the CPU (where it should fit into the cache).
-BUFFER_BYTES = {"cuda": 256 << 20, "cpu": 2 << 20}
+#: Size of the buffer of :class:`PointDerivatives` on a GPU (where a batch should fill all multiprocessors: 30,000
+#: hexahedra give 240,000 threads) and on the CPU (where it should fit into the cache).
+BUFFER_BYTES = {"cuda": 1 << 30, "cpu": 2 << 20}
 
 mat34d = wp.types.matrix(shape=(3, 4), dtype=wp.float64)
 _mat86d = wp.types.matrix(shape=(8, 6), dtype=wp.float64)
@@ -159,7 +160,17 @@ def _element_matrix_kernel(
 
 def assemble_element_matrices(linearize: wp.Kernel, args: Sequence, conn: wp.array, N: wp.array, blocks: wp.array,
                                values: wp.array, source: bool, diffusive: wp.array | None = None) -> None:
-    """Add the element matrices of all cells of one type to a block matrix.
+    """Add the element matrices of all cells of one type to a block matrix (see :func:`element_matrix_batches`)."""
+    for _ in element_matrix_batches(linearize, args, conn, N, blocks, values, source, diffusive):
+        pass
+
+
+def element_matrix_batches(linearize: wp.Kernel, args: Sequence, conn: wp.array, N: wp.array, blocks: wp.array,
+                           values: wp.array, source: bool, diffusive: wp.array | None = None) -> Iterator[None]:
+    """Add the element matrices of all cells of one type to a block matrix, one batch of cells at a time.
+
+    A large partition takes more launches than the queue of a GPU holds, so launching all of them waits for that
+    GPU. Advancing the iterators of several GPUs in turn keeps all of them busy.
 
     Parameters
     ----------
@@ -181,6 +192,11 @@ def assemble_element_matrices(linearize: wp.Kernel, args: Sequence, conn: wp.arr
         Whether ``linearize`` writes the derivatives of a source.
     diffusive : warp.array, optional
         1 at the nodes whose energy equation keeps only the viscous flux.
+
+    Yields
+    ------
+    None
+        After the launches of every batch.
     """
     dev, ne, nv, nq = conn.device, conn.shape[0], conn.shape[1], N.shape[0]
     if ne == 0:
@@ -199,3 +215,4 @@ def assemble_element_matrices(linearize: wp.Kernel, args: Sequence, conn: wp.arr
         second.set_param_at_index(8, start)
         first.launch()
         second.launch()
+        yield

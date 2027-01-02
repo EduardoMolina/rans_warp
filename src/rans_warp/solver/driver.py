@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -66,6 +67,20 @@ class RunResult:
     files: dict[str, Path]
     seconds: float
     forces: ForceCoefficients | None = field(default=None)
+
+
+def _step_times(result: PTCResult, seconds: float) -> str:
+    """Where the time of the nonlinear steps went, in one line."""
+    total = {"matrix": 0.0, "solve": 0.0, "update": 0.0, "callback": 0.0}
+    for h in result.history:
+        for k, v in h.phases.items():
+            total[k] += v
+    vectors = sum(a.linear.iterations for h in result.history for a in h.attempts)
+    total["restart files and other"] = seconds - sum(total.values())
+    total["forces"] = total.pop("callback")
+    parts = ", ".join(f"{k} {v:.1f}" for k, v in total.items())
+    return (f"{len(result.history)} steps in {seconds:.1f} s: {parts}; "
+            f"{1e3 * total['solve'] / max(vectors, 1):.1f} ms per Krylov vector ({vectors})")
 
 
 def history_csv(result: PTCResult, previous: str = "") -> str:
@@ -231,8 +246,8 @@ def partition_overlap(case: CaseConfig) -> int:
     return max(required_overlap(case.flow.viscous, strong), case.solver.schwarz_overlap + 1)
 
 
-def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, wall_distance: np.ndarray | None = None
-                                     ) -> DistributedDiscretization:
+def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, wall_distance: np.ndarray | None = None,
+                                     done: Callable[[str], None] | None = None) -> DistributedDiscretization:
     """The discretization of a case on ``[parallel] partitions`` partitions.
 
     Parameters
@@ -243,6 +258,8 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, w
         The global mesh.
     wall_distance : numpy.ndarray, optional
         Precomputed global nodal wall distance (RANS; default: computed from the mesh).
+    done : callable, optional
+        Called with the name of each phase when it ends, e.g. to print its time.
 
     Returns
     -------
@@ -255,9 +272,13 @@ def build_distributed_discretization(case: CaseConfig, mesh: UnstructuredMesh, w
         warn_shared_gpus(par.partitions, devices)
     enable_peer_access(devices)
     pmesh = partition_mesh(mesh, par.partitions, overlap=partition_overlap(case), method=par.method)
+    if done:
+        done("grid partitioned")
     wd = wall_distance
     if wd is None and case.flow.equations == "rans":
         wd = global_wall_distance(mesh, case.boundaries, devices[0])
+        if done:
+            done("wall distance computed")
     return DistributedDiscretization(
         pmesh, lambda part, dev: build_discretization(case, part.mesh, dev,
                                                       None if wd is None else wd[part.global_nodes]), devices)
@@ -350,21 +371,33 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
     RunResult
         Mesh, discretization, solution and output files.
     """
-    t0 = time.perf_counter()
+    t0 = last = time.perf_counter()
+
+    def done(phase: str) -> None:
+        """Print how long a phase of the set-up took: on large grids the first step is minutes away."""
+        nonlocal last
+        now = time.perf_counter()
+        if verbose:
+            print(f"set-up: {phase}, {now - last:.1f} s", flush=True)
+        last = now
+
     initialize()
     if mesh is None:
         mesh = read_mesh(case.mesh.file, fix=case.mesh.fix, device=case.device)
+        done("grid read and checked")
         if case.mesh.reorder == "rcm":
             mesh = renumber_nodes(mesh, rcm_order(mesh))
+            done("nodes renumbered")
     if verbose:
         print(mesh.summary(), flush=True)
     if case.parallel.partitions > 1:
-        disc = build_distributed_discretization(case, mesh)
+        disc = build_distributed_discretization(case, mesh, done=done)
         if verbose:
             print(disc.pmesh.summary(), flush=True)
             print("devices: " + ", ".join(str(d) for d in disc.layout.devices), flush=True)
     else:
         disc = build_discretization(case, mesh)
+    done("discretization built")
     fs = disc.freestream
     if verbose:
         if case.turbulence is not None:
@@ -408,7 +441,10 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         if interval and res.iteration % interval == 0:
             save(res)
 
+    t1 = time.perf_counter()
     result = solve_ptc(disc, U0, solver, callback=monitor, restart=start, checkpoint=checkpoint if interval else None)
+    if verbose and result.history:
+        print(_step_times(result, time.perf_counter() - t1), flush=True)
     fields = solution_fields(case, disc, result.U)
     files = {"volume": write_volume(out / f"{case.output.name}.vtu", mesh, point_data=fields)}
     forces = None

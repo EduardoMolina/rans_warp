@@ -294,3 +294,26 @@ def test_map_mesh_rejects_inversion():
     shifted = map_mesh(m, lambda x: x + 1.0)
     np.testing.assert_allclose(shifted.coords, m.coords + 1.0)
     assert shifted.markers == m.markers
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_exterior_faces_of_the_listed_faces(kind):
+    """Only faces between nodes of boundary faces: for a complete list all exterior faces, in the same order."""
+    m = box_mesh(kind, (3, 2, 4))
+    full, listed = exterior_faces(m), exterior_faces(m, listed=True)
+    for ft in FaceType:
+        np.testing.assert_array_equal(listed.faces[ft], full.faces[ft])
+        np.testing.assert_array_equal(listed.owner_type[ft], full.owner_type[ft])
+        np.testing.assert_array_equal(listed.owner_cell[ft], full.owner_cell[ft])
+        assert listed.owner_cell[ft].dtype == full.owner_cell[ft].dtype
+    # a part of the list, as on a partition: the faces of one marker find the same cells, the far side is left out
+    keep = {ft: mk == m.marker_index("zmin") for ft, mk in m.face_markers.items()}
+    part = UnstructuredMesh(m.coords, m.cells, {ft: f[keep[ft]] for ft, f in m.faces.items()},
+                            {ft: mk[keep[ft]] for ft, mk in m.face_markers.items()}, m.markers)
+    some = exterior_faces(part, listed=True)
+    for ft in FaceType:
+        owner = {tuple(sorted(f)): (t, c) for f, t, c in zip(full.faces[ft].tolist(), full.owner_type[ft], full.owner_cell[ft])}
+        got = {tuple(sorted(f)): (t, c) for f, t, c in zip(some.faces[ft].tolist(), some.owner_type[ft], some.owner_cell[ft])}
+        assert all(owner[f] == c for f, c in got.items())
+        assert {tuple(sorted(f)) for f in part.faces[ft].tolist()} <= set(got)
+        assert len(got) < len(owner) or not owner

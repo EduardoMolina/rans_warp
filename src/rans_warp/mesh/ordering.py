@@ -11,13 +11,18 @@ the profile; :func:`renumber_nodes` applies a permutation to a mesh.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import scipy.sparse as sps
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 
 from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.runtime import usable_threads
 
 __all__ = ["node_graph", "rcm_order", "renumber_nodes"]
+
+_BLOCK_ROWS = 1 << 20  # rows of the node graph that one thread builds at a time
 
 
 def node_graph(mesh: UnstructuredMesh) -> sps.csr_matrix:
@@ -33,15 +38,27 @@ def node_graph(mesh: UnstructuredMesh) -> sps.csr_matrix:
     scipy.sparse.csr_matrix
         ``(n_nodes, n_nodes)`` boolean pattern, diagonal included.
     """
-    rows, cols = [], []
-    for conn in mesh.cells.values():
-        nn = conn.shape[1]
-        rows.append(np.repeat(conn, nn, axis=1).ravel())
-        cols.append(np.tile(conn, (1, nn)).ravel())
-    r, c = np.concatenate(rows), np.concatenate(cols)
-    g = sps.csr_matrix((np.ones(len(r), dtype=np.int8), (r, c)), shape=(mesh.n_nodes, mesh.n_nodes))
-    g.sum_duplicates()
-    return g
+    n, cells = mesh.n_nodes, list(mesh.cells.values())
+    size = np.concatenate([np.zeros(0, np.int64), *(np.full(len(c), c.shape[1], dtype=np.int64) for c in cells)])
+    nodes = np.concatenate([np.zeros(0, np.int32), *(c.ravel() for c in cells)])
+    start = np.concatenate([[0], np.cumsum(size)])
+    # cell -> node and node -> cell incidence; the node graph is the pattern of their product, built in blocks of rows
+    cell_nodes = sps.csr_matrix((np.ones(len(nodes), dtype=bool), nodes, start), shape=(len(size), n))
+    node_cells = cell_nodes.T.tocsr()
+
+    def block(first: int) -> tuple[np.ndarray, np.ndarray]:
+        g = node_cells[first:first + _BLOCK_ROWS] @ cell_nodes
+        g.sort_indices()
+        return np.diff(g.indptr), g.indices
+
+    firsts = range(0, n, _BLOCK_ROWS)
+    with ThreadPoolExecutor(usable_threads(len(firsts))) as pool:
+        parts = list(pool.map(block, firsts))
+    offsets = np.zeros(n + 1, dtype=np.int64)
+    if n:
+        np.cumsum(np.concatenate([count for count, _ in parts]), out=offsets[1:])
+    columns = np.concatenate([c for _, c in parts]) if parts else np.zeros(0, np.int32)
+    return sps.csr_matrix((np.ones(len(columns), dtype=np.int8), columns, offsets), shape=(n, n))
 
 
 def rcm_order(mesh: UnstructuredMesh) -> np.ndarray:

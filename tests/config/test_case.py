@@ -153,7 +153,9 @@ def test_run_case_writes_output(tmp_path, capsys):
     with open(files["history"]) as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == len(result.solution.history) + 1
-    assert "converged" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "converged" in out
+    assert out.index("set-up: grid read and checked, ") < out.index("set-up: discretization built, ") < out.index(" iter ")
 
 
 def test_cli_run(tmp_path):
@@ -364,7 +366,13 @@ def test_run_case_restart_continues_the_run(tmp_path, monkeypatch, capsys):
     case = load_case(path)
     assert case.restart.file == tmp_path / "out" / "part1_restart.h5" and case.restart.cfl is None
     part2 = run_case(case, verbose=True)
-    assert "restart from" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "restart from" in out
+    steps = part2.solution.history
+    assert f"{len(steps)} steps in " in out and "ms per Krylov vector" in out  # where the time went
+    for h in steps:
+        assert h.seconds == pytest.approx(h.phases["matrix"] + h.phases["solve"] + h.phases["update"])
+        assert min(h.phases.values()) >= 0.0 and h.phases["solve"] > 0.0
     assert part2.solution.converged and part2.solution.first_iteration == 4
     np.testing.assert_array_equal(part2.solution.U.numpy(), full.solution.U.numpy())
     with open(full.files["history"]) as fh:

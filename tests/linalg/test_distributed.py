@@ -89,6 +89,26 @@ def test_rcb_balance(n_parts):
     assert counts.max() - counts.min() <= 3
 
 
+@pytest.mark.parametrize("n_parts", [2, 3, 7, 8])
+def test_rcb_is_that_of_a_full_sort(n_parts):
+    """Each cut takes the smallest coordinates, and among equal ones the lowest node numbers."""
+    coords = np.random.default_rng(3).integers(0, 5, (400, 3)).astype(float)  # many equal coordinates
+    expected = np.empty(len(coords), dtype=np.int32)
+
+    def split(idx, k, first):
+        if k == 1:
+            expected[idx] = first
+            return
+        x = coords[idx]
+        order = np.lexsort((idx, x[:, int(np.argmax(np.ptp(x, axis=0)))]))
+        n_left = int(round(len(idx) * (k // 2) / k))
+        split(idx[order[:n_left]], k // 2, first)
+        split(idx[order[n_left:]], k - k // 2, first + k // 2)
+
+    split(np.arange(len(coords)), n_parts, 0)
+    np.testing.assert_array_equal(rcb_partition(coords, n_parts), expected)
+
+
 @pytest.mark.parametrize("overlap", [1, 3])
 def test_partition_structure(mesh, overlap):
     pm = partition_mesh(mesh, 4, overlap=overlap)

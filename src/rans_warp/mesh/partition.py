@@ -33,6 +33,7 @@ receive lists stored here.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -41,6 +42,7 @@ import scipy.sparse as sps
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import node_graph
+from rans_warp.runtime import usable_threads
 from rans_warp.mesh.topology import _match, exterior_faces
 
 __all__ = [
@@ -99,10 +101,13 @@ def rcb_partition(coords: np.ndarray, n_parts: int) -> np.ndarray:
         axis = int(np.argmax(x.max(axis=0) - x.min(axis=0)))
         k_left = k // 2
         n_left = int(round(len(idx) * k_left / k))
-        # stable order: ties broken by node index, so results are reproducible
-        order = np.lexsort((idx, x[:, axis]))
-        split(idx[order[:n_left]], k_left, first)
-        split(idx[order[n_left:]], k - k_left, first + k_left)
+        # the n_left smallest coordinates; ties broken by node index (idx is ascending), so results are reproducible
+        x = x[:, axis]
+        cut = np.partition(x, n_left)[n_left]
+        left = x < cut
+        left[np.nonzero(x == cut)[0][:n_left - np.count_nonzero(left)]] = True
+        split(idx[left], k_left, first)
+        split(idx[~left], k - k_left, first + k_left)
 
     split(np.arange(n), n_parts, 0)
     return part
@@ -320,24 +325,17 @@ class PartitionedMesh:
 # ----------------------------------------------------------------------------
 # Construction
 # ----------------------------------------------------------------------------
-def _node_cell_incidence(mesh: UnstructuredMesh):
-    """Node-to-cell incidence over all cell types (global cell ids by type blocks)."""
-    types = list(mesh.cells)
-    starts = np.cumsum([0] + [len(mesh.cells[ct]) for ct in types])
-    rows, cols = [], []
-    for ct, s in zip(types, starts[:-1]):
-        conn = mesh.cells[ct]
-        rows.append(conn.ravel())
-        cols.append(np.repeat(np.arange(len(conn)) + s, conn.shape[1]))
-    r = np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
-    c = np.concatenate(cols) if cols else np.zeros(0, dtype=np.int64)
-    inc = sps.csr_matrix((np.ones(len(r), dtype=np.int8), (r, c)), shape=(mesh.n_nodes, int(starts[-1])))
-    return types, starts, inc
+def _touching(conn: np.ndarray, flag: np.ndarray) -> np.ndarray:
+    """Whether each cell has a flagged node."""
+    out = flag[conn[:, 0]]
+    for a in range(1, conn.shape[1]):
+        out |= flag[conn[:, a]]
+    return out
 
 
 def _face_owner_cells(mesh: UnstructuredMesh, types, starts) -> dict[FaceType, np.ndarray]:
     """Global cell id (in the incidence numbering) owning each boundary face."""
-    ext = exterior_faces(mesh)
+    ext = exterior_faces(mesh, listed=True)
     start_of = {ct: s for ct, s in zip(types, starts[:-1])}
     out = {}
     for ft, faces in mesh.faces.items():
@@ -392,8 +390,8 @@ def partition_mesh(mesh: UnstructuredMesh, n_parts: int, overlap: int = 3, metho
         if owner.min() < 0 or owner.max() >= n_parts or np.any(np.bincount(owner, minlength=n_parts) == 0):
             raise ValueError("owner must use every partition index in [0, n_parts)")
         used = "given"
-    types, starts, inc = _node_cell_incidence(mesh)
-    inc_t = sps.csr_matrix(inc.T)  # cell -> nodes
+    types = list(mesh.cells)
+    starts = np.cumsum([0] + [len(mesh.cells[ct]) for ct in types])  # global cell ids by type blocks
     face_cell = _face_owner_cells(mesh, types, starts)
     n = mesh.n_nodes
     # owned local index of every global node within its owner partition
@@ -402,19 +400,18 @@ def partition_mesh(mesh: UnstructuredMesh, n_parts: int, overlap: int = 3, metho
         nodes = np.nonzero(owner == p)[0]
         owned_index[nodes] = np.arange(len(nodes))
 
-    parts = []
-    for p in range(n_parts):
-        level = np.full(n, -1, dtype=np.int64)
-        frontier = np.nonzero(owner == p)[0]
-        level[frontier] = 0
-        in_cell = np.zeros(inc.shape[1], dtype=bool)
+    def build(p: int) -> Partition:
+        level = np.where(owner == p, 0, -1)
+        in_cell = np.zeros(int(starts[-1]), dtype=bool)
         for k in range(1, overlap + 1):
-            touch = np.unique(inc[frontier].indices)
-            touch = touch[~in_cell[touch]]
-            in_cell[touch] = True
-            nodes = np.unique(inc_t[touch].indices)
-            frontier = nodes[level[nodes] < 0]
-            level[frontier] = k
+            inside, reached = level >= 0, np.zeros(n, dtype=bool)
+            for ct, s in zip(types, starts[:-1]):
+                conn = mesh.cells[ct]
+                known = in_cell[s:s + len(conn)]
+                new = _touching(conn, inside) & ~known
+                reached[conn[new].ravel()] = True
+                known |= new
+            level[reached & ~inside] = k
         local = np.nonzero(level >= 0)[0]
         # owned first, then halo by level; global order within a level
         local = local[np.lexsort((local, level[local]))]
@@ -444,7 +441,10 @@ def partition_mesh(mesh: UnstructuredMesh, n_parts: int, overlap: int = 3, metho
         for q in np.unique(ho):
             sel = np.nonzero(ho == q)[0]
             recv[int(q)] = (n_owned + sel).astype(np.int64)
-        parts.append(Partition(p, lmesh, local.astype(np.int64), n_owned, level_offsets, gcells, recv))
+        return Partition(p, lmesh, local.astype(np.int64), n_owned, level_offsets, gcells, recv)
+
+    with ThreadPoolExecutor(usable_threads(n_parts)) as pool:
+        parts = list(pool.map(build, range(n_parts)))
     # send lists: owned local index (= position among owned nodes) of what each neighbor receives
     for q, part in enumerate(parts):
         for p, lidx in part.recv.items():

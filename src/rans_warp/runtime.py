@@ -19,6 +19,7 @@ Design notes
 
 from __future__ import annotations
 
+import os
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -33,8 +34,30 @@ __all__ = [
     "initialize",
     "runtime_info",
     "select_devices",
+    "usable_threads",
     "warn_shared_gpus",
 ]
+
+_MAX_THREADS = 32  # each may hold work arrays of a few bytes per node of the mesh
+
+
+def usable_threads(tasks: int) -> int:
+    """Number of threads for independent NumPy and SciPy work on the host.
+
+    Both release the interpreter lock in their loops.
+
+    Parameters
+    ----------
+    tasks : int
+        Number of independent pieces of work.
+
+    Returns
+    -------
+    int
+        At least 1, at most the processors this process may use (a batch system may allow fewer than there are).
+    """
+    usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return max(1, min(tasks, usable, _MAX_THREADS))
 
 
 def initialize(quiet: bool = True) -> None:
@@ -52,11 +75,19 @@ def initialize(quiet: bool = True) -> None:
 
     Notes
     -----
+    The memory pools of the GPUs keep what is freed. By default CUDA returns it to the
+    driver whenever the program waits for a GPU, and every step would map tens of
+    gigabytes again. ``RANS_WARP_KEEP_MEMORY=0`` leaves the default.
+
     Warp 1.19 controls its messages with ``warp.config.log_level``; the
     older ``warp.config.quiet`` flag no longer has any effect.
     """
     wp.config.log_level = wp.LOG_WARNING if quiet else wp.LOG_INFO
     wp.init()
+    if os.environ.get("RANS_WARP_KEEP_MEMORY", "").strip() != "0":
+        for d in wp.get_cuda_devices():
+            if d.is_mempool_enabled:
+                wp.set_mempool_release_threshold(d, 1.0)
 
 
 @dataclass(frozen=True)

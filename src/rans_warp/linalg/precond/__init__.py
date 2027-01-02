@@ -24,6 +24,7 @@ import warp.sparse as wps
 from warp.optim.linear import LinearOperator, preconditioner
 
 from rans_warp.linalg.krylov import mark_linear
+from rans_warp.linalg.precond.coloring import CLUSTER_SIZE, ClusterOrdering, cluster_ordering
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
 from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
@@ -33,8 +34,9 @@ from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.lines import LineSet, build_lines
 from rans_warp.types import mat66d
 
-__all__ = ["ILU_KINDS", "KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "LevelSchedule", "LinePreconditioner", "Preconditioner",
-           "StagedMatrix", "check_ilu_precision", "fill_pattern", "level_schedule"]
+__all__ = ["COORDINATE_KINDS", "ILU_KINDS", "KINDS", "BlockILU0", "BlockILUK", "BlockILUSmoother", "ClusterOrdering",
+           "LevelSchedule", "LinePreconditioner", "Preconditioner", "StagedMatrix", "check_ilu_precision",
+           "cluster_ordering", "fill_pattern", "level_schedule"]
 
 #: Accepted preconditioner names and what they build.
 KINDS: dict[str, str] = {
@@ -42,6 +44,7 @@ KINDS: dict[str, str] = {
     "diag": "Warp: scalar Jacobi",
     "block_jacobi_direct": "Warp: inverse of the 6x6 diagonal blocks",
     "ilu0": "block ILU(0), level-scheduled factorization and triangular solves (exact)",
+    "ilu0_colored": "ilu0 with the rows renumbered by colored clusters: few levels on any grid size (GPU)",
     "ilu0_iterative": "block ILU(0), fine-grained iterative factorization and Jacobi triangular solves (GPU)",
     "iluk": "block ILU(k), level-scheduled, with level of fill k = ilu_fill (more memory, fewer iterations)",
     "line": "line Jacobi: block Thomas along geometric lines, block Jacobi elsewhere",
@@ -50,7 +53,10 @@ KINDS: dict[str, str] = {
 }
 
 #: The kinds with incomplete LU factors, whose storage precision can be chosen.
-ILU_KINDS = ("ilu0", "ilu0_iterative", "iluk", "ilub")
+ILU_KINDS = ("ilu0", "ilu0_colored", "ilu0_iterative", "iluk", "ilub")
+
+#: The kinds that use the node coordinates.
+COORDINATE_KINDS = ("line", "line_gs", "ilu0_colored")
 
 
 def check_ilu_precision(kind: str, precision: str) -> None:
@@ -88,7 +94,8 @@ class Preconditioner:
     trisolve_sweeps : int, optional
         Jacobi sweeps per triangular solve of ``"ilu0_iterative"``.
     coords : numpy.ndarray, optional
-        Node coordinates, from which ``"line"`` builds its lines.
+        Node coordinates, from which ``"line"`` builds its lines and ``"ilu0_colored"`` its clusters
+        (without them, clusters of consecutive rows).
     lines : LineSet, optional
         Ready-made lines for ``"line"`` (instead of ``coords``).
     line_aspect : float, optional
@@ -108,6 +115,10 @@ class Preconditioner:
     source : warp.array, optional
         For matrices on a larger pattern (additive Schwarz): ``int32`` index in
         their blocks of every block of ``pattern``.
+    ordering : ClusterOrdering, optional
+        Ready-made renumbering for ``"ilu0_colored"`` (instead of ``coords``).
+    cluster_size : int, optional
+        Nodes per cluster of ``"ilu0_colored"`` (not used with ``ordering``).
 
     Raises
     ------
@@ -118,7 +129,8 @@ class Preconditioner:
     def __init__(self, kind: str, pattern: SparsityPattern, sweeps: int = 3, trisolve_sweeps: int = 3,
                  coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
                  ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1,
-                 ilu_precision: str = "double", source: wp.array | None = None):
+                 ilu_precision: str = "double", source: wp.array | None = None,
+                 ordering: ClusterOrdering | None = None, cluster_size: int = CLUSTER_SIZE):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
         check_ilu_precision(kind, ilu_precision)
@@ -138,6 +150,15 @@ class Preconditioner:
             self.line = LinePreconditioner(pattern, lines, "jacobi" if kind == "line" else "gs", sweeps=line_sweeps)
         elif kind == "ilu0":
             self.ilu = BlockILU0(pattern, "levels", "levels", precision=ilu_precision)
+        elif kind == "ilu0_colored":
+            if ordering is None:
+                ordering = cluster_ordering(pattern.offsets.numpy(), pattern.columns.numpy(), coords, cluster_size)
+            dev = pattern.device
+            renumbered = SparsityPattern(pattern.n_rows, pattern.nnz, wp.array(ordering.offsets, dtype=wp.int32, device=dev),
+                                         wp.array(ordering.columns, dtype=wp.int32, device=dev), {}, dev)
+            self.ilu = BlockILU0(renumbered, "levels", "levels", precision=ilu_precision, rows=ordering.rows)
+            blocks = ordering.blocks if source is None else source.numpy()[ordering.blocks]
+            self.source = wp.array(blocks, dtype=wp.int32, device=dev)
         elif kind == "iluk":
             self.ilu = BlockILUK(pattern, ilu_fill, precision=ilu_precision)
         elif kind == "ilub":
@@ -165,7 +186,7 @@ class Preconditioner:
     def stage(self, A: wps.BsrMatrix, system: bool = False) -> StagedMatrix | None:
         """Copy a matrix to where it will be factored, to be modified there before :meth:`update`.
 
-        ``"ilu0"``, ``"iluk"`` and ``"ilub"`` factor in place: the copy is in the
+        ``"ilu0"``, ``"ilu0_colored"``, ``"iluk"`` and ``"ilub"`` factor in place: the copy is in the
         storage of the factors and takes no further memory. The other kinds need
         one more matrix, allocated at the first call.
 
