@@ -178,7 +178,9 @@ Mesh geometry and sparsity (M1)
 * Mesh topology (exterior faces, boundary matching) uses NumPy sorting on the
   host; ``warp.utils`` (``radix_sort_pairs``, ``runlength_encode``,
   ``array_scan``) can move this to the device later if host time becomes a
-  bottleneck (currently about 1 s per million cells).
+  bottleneck. To match the boundary faces of a file with their cells,
+  ``exterior_faces(mesh, listed=True)`` sorts only the faces between boundary
+  nodes, a few of a thousand on large grids.
 
 Scalar SUPG prototype (M2)
 --------------------------

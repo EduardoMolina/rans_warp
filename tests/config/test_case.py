@@ -153,7 +153,9 @@ def test_run_case_writes_output(tmp_path, capsys):
     with open(files["history"]) as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == len(result.solution.history) + 1
-    assert "converged" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "converged" in out
+    assert out.index("set-up: grid read and checked, ") < out.index("set-up: discretization built, ") < out.index(" iter ")
 
 
 def test_cli_run(tmp_path):

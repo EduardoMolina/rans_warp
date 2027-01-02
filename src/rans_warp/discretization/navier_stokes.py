@@ -584,7 +584,7 @@ def _owner_tables(mesh: UnstructuredMesh, degree: int) -> dict[FaceType, tuple[n
     ``-1`` padded), ``fN (nf, nq, 8)`` and ``fD (nf, nq, 8, 3)``. They do not depend on the
     node positions; :func:`_face_gradient_kernel` turns ``fD`` into physical gradients.
     """
-    ext = exterior_faces(mesh)
+    ext = exterior_faces(mesh, listed=True)
     out = {}
     for ft, faces in mesh.faces.items():
         if len(faces) == 0:

@@ -24,6 +24,11 @@ The inviscid ONERA M6 wing (:math:`M_\infty = 0.8395`,
    rans-warp run cases/onera_m6/case.toml       # default device
    rans-warp --device cuda:0 run cases/onera_m6/case.toml
 
+First come the times of the set-up: reading and checking the grid, renumbering,
+partitioning, wall distance and discretization. Most of it runs on the CPU, partly in
+parallel, so give a batch job all cores of the node (Slurm: ``--exclusive``). On grids of
+tens of millions of nodes it takes minutes, with idle GPUs.
+
 Each step prints one line: the residual norm after the step, the CFL number
 used, the relaxation :math:`\omega` (1 = full Newton update, 0 = rejected
 step), the GMRES iterations and final linear residual, and, when the case

@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from rans_warp.mesh import ordering
 from rans_warp.mesh.generators import box_mesh, flat_plate_mesh, geometric_spacing
 from rans_warp.mesh.geometry import nodal_volumes
 from rans_warp.mesh.ordering import node_graph, rcm_order, renumber_nodes
@@ -46,3 +47,18 @@ def test_geometric_spacing():
     m = flat_plate_mesh("hex", (2, 4, 10), first_spacing=1e-4)
     ys = np.unique(np.round(m.coords[:, 1], 14))
     assert ys[1] == pytest.approx(1e-4)
+
+
+@pytest.mark.parametrize("kind", ["hex", "tet", "mixed"])
+def test_node_graph_in_blocks(kind, monkeypatch):
+    """Built in blocks of rows by several threads, the graph is that of all node pairs of all cells."""
+    mesh = renumber_nodes(m := box_mesh(kind, (5, 4, 3)), np.random.default_rng(0).permutation(m.n_nodes))
+    pairs = np.zeros((mesh.n_nodes, mesh.n_nodes), dtype=bool)
+    for conn in mesh.cells.values():
+        for cell in conn:
+            pairs[np.ix_(cell, cell)] = True
+    for rows in (7, mesh.n_nodes, 1 << 20):
+        monkeypatch.setattr(ordering, "_BLOCK_ROWS", rows)
+        g = node_graph(mesh)
+        np.testing.assert_array_equal(g.indptr, np.concatenate([[0], np.cumsum(pairs.sum(axis=1))]))
+        np.testing.assert_array_equal(g.indices, np.nonzero(pairs)[1])  # sorted in every row: RCM depends on it
