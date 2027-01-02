@@ -945,9 +945,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                        first_iteration=first, cfl=cfl)
     target = max(st.rel_tol * result.initial_residual, st.abs_tol)
     if st.verbose:
-        print(f"set-up: matrices and preconditioner, {time.perf_counter() - begin:.1f} s")
+        print(f"set-up: matrices and preconditioner, {time.perf_counter() - begin:.1f} s", flush=True)
         print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9} {'sec':>7}")
-        print(f"{first:5d} {r:12.4e}" + (f"  restart, next CFL {cfl:.4g}" if restart is not None else ""))
+        print(f"{first:5d} {r:12.4e}" + (f"  restart, next CFL {cfl:.4g}" if restart is not None else ""), flush=True)
 
     printed = time.perf_counter()
     for it in range(first + 1, first + st.max_iterations + 1):

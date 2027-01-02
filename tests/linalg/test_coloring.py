@@ -69,6 +69,25 @@ def test_compact_clusters():
         compact_clusters(x, 0)
 
 
+@pytest.mark.parametrize("n", [0, 1, 33, 4097, 9001])
+@pytest.mark.parametrize("size", [1, 32, 5000])
+def test_compact_clusters_halve_one_by_one(n, size):
+    """The pieces halved together are those of plain recursion, in the same order."""
+    x = np.random.default_rng(n).random((n, 3)) * [3.0, 1.0, 0.01]
+    expected, count, todo = np.empty(n, dtype=int), 0, [np.arange(n)] if n else []
+    while todo:
+        i = todo.pop()
+        if len(i) <= size:
+            expected[i] = count
+            count += 1
+            continue
+        i = i[np.argsort(x[i, np.argmax(np.ptp(x[i], axis=0))])]
+        todo += [i[len(i) // 2:], i[:len(i) // 2]]
+    c, k = compact_clusters(x, size)
+    assert k == count
+    np.testing.assert_array_equal(c, expected)
+
+
 def test_levels_do_not_grow_with_the_grid():
     levels = {}
     for m in (10, 20, 30):

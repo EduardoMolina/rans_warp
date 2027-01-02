@@ -35,6 +35,9 @@ __all__ = ["CLUSTER_SIZE", "ClusterOrdering", "cluster_ordering", "compact_clust
 #: Nodes per cluster. Smaller clusters give fewer levels and more Krylov vectors.
 CLUSTER_SIZE = 128
 
+#: Pieces of at most this many nodes are halved all together.
+_PIECE = 4096
+
 
 @dataclass(frozen=True)
 class ClusterOrdering:
@@ -84,34 +87,55 @@ def compact_clusters(coords: np.ndarray, size: int) -> tuple[np.ndarray, int]:
     """
     if size < 1:
         raise ValueError(f"the cluster size must be at least 1, got {size}")
-    cluster = np.zeros(len(coords), dtype=np.int32)
-    count = 0
-    todo = [(np.arange(len(coords), dtype=np.int32), np.asarray(coords, dtype=np.float64))] if len(coords) else []
+    x = np.asarray(coords, dtype=np.float64)
+    order = np.arange(len(x), dtype=np.int32)  # every cluster is a range of it
+    pieces = []
+    todo = [(0, len(x))] if len(x) else []
     while todo:
-        idx, x = todo.pop()
-        if len(idx) <= size:
-            cluster[idx] = count
-            count += 1
+        a, b = todo.pop()
+        if b - a <= max(size, _PIECE):
+            pieces.append((a, b - a))
             continue
-        axis = int(np.argmax(x.max(axis=0) - x.min(axis=0)))
-        half = len(idx) // 2
-        order = np.argpartition(x[:, axis], half)
-        for part in (order[half:], order[:half]):
-            todo.append((idx[part], x[part]))
-    return cluster, count
+        idx = order[a:b]
+        y = x[idx]
+        axis = int(np.argmax(y.max(axis=0) - y.min(axis=0)))
+        half = (b - a) // 2
+        order[a:b] = idx[np.argpartition(y[:, axis], half)]
+        todo += [(a + half, b), (a, a + half)]
+    start, length = np.array(pieces, dtype=np.int64).reshape(-1, 2).T
+    # all small pieces at once, one per row: one by one, the threads of several partitions would wait for each
+    # other at the interpreter lock
+    while len(start) and length.max() > size:
+        split = length > size
+        a, n = start[split], length[split]
+        k = np.arange(n.max())
+        used = k < n[:, None]
+        at = np.where(used, a[:, None] + k, a[:, None])  # shorter rows repeat their first node
+        idx = order[at]
+        y = x[idx]
+        axis = np.argmax(y.max(axis=1) - y.min(axis=1), axis=1)
+        along = np.take_along_axis(y, axis[:, None, None], axis=2)[:, :, 0]
+        along[~used] = np.inf
+        order[at[used]] = np.take_along_axis(idx, np.argsort(along, axis=1), axis=1)[used]
+        start = np.concatenate([start[~split], a, a + n // 2])
+        length = np.concatenate([length[~split], n // 2, n - n // 2])
+    by_start = np.argsort(start)
+    cluster = np.empty(len(x), dtype=np.int32)
+    cluster[order] = np.repeat(np.arange(len(start), dtype=np.int32), length[by_start])
+    return cluster, len(start)
 
 
 def _greedy_colors(graph: sps.csr_matrix) -> np.ndarray:
     """Color of every vertex, the smallest one that no colored neighbor has; vertices with most neighbors first."""
-    color = np.full(graph.shape[0], -1, dtype=np.int64)
-    offsets, neighbors = graph.indptr.tolist(), graph.indices
+    color = [-1] * graph.shape[0]  # lists: NumPy calls on a few entries are slower, above all in several threads
+    offsets, neighbors = graph.indptr.tolist(), graph.indices.tolist()
     for v in np.argsort(-np.diff(graph.indptr), kind="stable").tolist():
-        used = set(color[neighbors[offsets[v]:offsets[v + 1]]].tolist())
+        used = {color[w] for w in neighbors[offsets[v]:offsets[v + 1]]}
         c = 0
         while c in used:
             c += 1
         color[v] = c
-    return color
+    return np.array(color, dtype=np.int64)
 
 
 def cluster_ordering(offsets: np.ndarray, columns: np.ndarray, coords: np.ndarray | None = None,
