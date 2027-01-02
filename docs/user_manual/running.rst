@@ -31,12 +31,15 @@ tens of millions of nodes it takes minutes, with idle GPUs.
 
 Each step prints one line: the residual norm after the step, the CFL number
 used, the relaxation :math:`\omega` (1 = full Newton update, 0 = rejected
-step), the GMRES iterations and final linear residual, and, when the case
-has walls, the force coefficients (see ``force_interval`` below):
+step), the GMRES iterations and final linear residual, the seconds since the
+line before, and, when the case has walls, the force coefficients (see
+``force_interval`` below). At the end one line tells where the time of the steps went
+(matrix, linear solves, line search, forces, restart files) and the time per Krylov
+vector:
 
 .. code-block:: text
 
-    iter     residual        cfl  omega lin its   lin res
+    iter     residual        cfl  omega lin its   lin rel     sec
        0   5.4090e-03
        1   3.1773e-03  5.000e+00  0.938       7  2.76e-05
      ...
@@ -508,7 +511,11 @@ Sections
           residuals are the scaled norms.
       * - ``preconditioner``
         - ``"ilu0"``
-        - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_iterative"``
+        - ``"ilu0"`` (block ILU(0), exact level-scheduled), ``"ilu0_colored"``
+          (the same with the rows renumbered by colored clusters, for GPUs and
+          grids of more than about a million nodes per GPU: far fewer kernel
+          launches per vector, more vectors at high CFL numbers, see
+          :ref:`sec-colored-clusters`), ``"ilu0_iterative"``
           (fine-grained ILU for GPUs; tune ``ilu_sweeps``,
           ``ilu_trisolve_sweeps``), ``"line_gs"`` (multicolor line
           Gauss-Seidel; ``line_aspect`` sets the anisotropy that starts a
@@ -525,7 +532,7 @@ Sections
           boundary-layer cells) ``"line_gs"`` converged where ILU(0) did not.
       * - ``ilu_precision``
         - ``"double"``
-        - Precision in which the factors of ``"ilu0"``, ``"iluk"``, ``"ilub"`` and
+        - Precision in which the factors of ``"ilu0"``, ``"ilu0_colored"``, ``"iluk"``, ``"ilub"`` and
           ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
           matrix, the vectors and all arithmetic stay double, so the solution and the
           attainable residual are the same, but the number of Krylov vectors

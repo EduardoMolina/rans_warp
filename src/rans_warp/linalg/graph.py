@@ -18,6 +18,14 @@ allocates), the runner falls back to eager execution for good.
 Capture is on by default on CUDA devices and off on the CPU (where it also
 works, which the tests use). The environment variable ``RANS_WARP_CAPTURE``
 (``0`` or ``1``) overrides the default, for profiling with and without it.
+
+Launching a graph of thousands of kernels keeps the calling thread busy until
+nearly all of them are queued, since the queue of a GPU holds about a thousand.
+Called for one GPU after the other, the GPUs would then work in turn instead of
+together. Inside :func:`launch_together` the graphs are collected and launched at
+its end from one thread per device. Only the launch of a finished graph runs in
+these threads, a single call of the CUDA driver. ``RANS_WARP_LAUNCH_THREADS=0``
+launches one after the other.
 """
 
 from __future__ import annotations
@@ -25,11 +33,16 @@ from __future__ import annotations
 import os
 import warnings
 import weakref
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import warp as wp
 
-__all__ = ["GraphRunner", "capture_default"]
+__all__ = ["GraphRunner", "capture_default", "launch_together"]
+
+_waiting: list | None = None  # graphs collected by launch_together
+_pool: ThreadPoolExecutor | None = None
 
 
 def capture_default(device) -> bool:
@@ -49,6 +62,45 @@ def capture_default(device) -> bool:
     if env in ("0", "1"):
         return env == "1"
     return wp.get_device(device).is_cuda
+
+
+def _launch_all(graphs: list) -> None:
+    """Launch graphs of one device in their order."""
+    device = graphs[0].device
+    if device.is_cuda:
+        device.make_current()  # the CUDA context belongs to the thread
+    for graph in graphs:
+        wp.capture_launch(graph)
+
+
+@contextmanager
+def launch_together() -> Iterator[None]:
+    """Launch the captured graphs of several devices at the same time, at the end of the block.
+
+    Every :class:`GraphRunner` called inside that has its graph is launched at the end of the block, one thread per
+    device; the others run at once. So nothing inside the block may depend on what a runner called in it computes.
+    """
+    global _waiting, _pool
+    if _waiting is not None:
+        raise RuntimeError("launch_together cannot be nested")
+    _waiting = []
+    try:
+        yield
+        graphs = _waiting
+    finally:
+        _waiting = None
+    by_device: dict[str, list] = {}
+    for graph in graphs:
+        by_device.setdefault(graph.device.alias, []).append(graph)
+    groups = list(by_device.values())
+    if len(groups) < 2 or os.environ.get("RANS_WARP_LAUNCH_THREADS", "").strip() == "0":
+        for group in groups:
+            _launch_all(group)
+        return
+    if _pool is None or _pool._max_workers < len(groups):
+        _pool = ThreadPoolExecutor(len(groups), thread_name_prefix="graph-launch")
+    for done in [_pool.submit(_launch_all, group) for group in groups]:
+        done.result()
 
 
 class GraphRunner:
@@ -107,7 +159,10 @@ class GraphRunner:
             self.body()
             return
         if self._graph is not None and key == self._key:
-            wp.capture_launch(self._graph)
+            if _waiting is not None:
+                _waiting.append(self._graph)
+            else:
+                wp.capture_launch(self._graph)
             return
         if key != self._warm_key:  # first call for this key: eager, loads the modules
             self._graph = None

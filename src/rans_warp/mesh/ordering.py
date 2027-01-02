@@ -11,7 +11,6 @@ the profile; :func:`renumber_nodes` applies a permutation to a mesh.
 
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -19,17 +18,11 @@ import scipy.sparse as sps
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 
 from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.runtime import usable_threads
 
 __all__ = ["node_graph", "rcm_order", "renumber_nodes"]
 
 _BLOCK_ROWS = 1 << 20  # rows of the node graph that one thread builds at a time
-_MAX_THREADS = 32  # each holds work arrays of a few bytes per node of the mesh
-
-
-def _threads(tasks: int) -> int:
-    """Threads for independent NumPy and SciPy work (both release the interpreter lock in their loops)."""
-    usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    return max(1, min(tasks, usable, _MAX_THREADS))
 
 
 def node_graph(mesh: UnstructuredMesh) -> sps.csr_matrix:
@@ -59,7 +52,7 @@ def node_graph(mesh: UnstructuredMesh) -> sps.csr_matrix:
         return np.diff(g.indptr), g.indices
 
     firsts = range(0, n, _BLOCK_ROWS)
-    with ThreadPoolExecutor(_threads(len(firsts))) as pool:
+    with ThreadPoolExecutor(usable_threads(len(firsts))) as pool:
         parts = list(pool.map(block, firsts))
     offsets = np.zeros(n + 1, dtype=np.int64)
     if n:

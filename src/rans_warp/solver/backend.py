@@ -39,7 +39,7 @@ from rans_warp.linalg.distributed import (
     distributed_fgmres,
 )
 from rans_warp.linalg.krylov import KrylovResult, solve_gmres
-from rans_warp.linalg.precond import Preconditioner
+from rans_warp.linalg.precond import COORDINATE_KINDS, Preconditioner
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.types import mat66d, vec6d
 
@@ -141,7 +141,7 @@ class SerialBackend:
     def preconditioner(self, st):
         """The preconditioner the settings select."""
         return Preconditioner(st.preconditioner, self.disc.pattern, st.ilu_sweeps, st.ilu_trisolve_sweeps,
-                              coords=self.disc.mesh.coords if st.preconditioner.startswith("line") else None,
+                              coords=self.disc.mesh.coords if st.preconditioner in COORDINATE_KINDS else None,
                               line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
                               ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation,
                               ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision)

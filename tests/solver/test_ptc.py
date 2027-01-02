@@ -456,7 +456,9 @@ def test_ptc_attempts_of_clean_steps_and_history_columns(cpu_device, tmp_path, c
         (a,) = h.attempts
         assert (a.operator, a.accepted, a.reason, a.omega) == ("assembled", True, "", h.relaxation)
         assert a.linear is h.linear and a.linear_relative < 1e-8
-    assert not any(":" in line for line in capsys.readouterr().out.splitlines())
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("set-up: matrices and preconditioner, ")
+    assert not any(":" in line for line in lines[1:])
     with open(write_history(tmp_path / "h.csv", res)) as fh:
         rows = list(csv.DictReader(fh))
     assert {"operator", "limit", "rejections"} <= set(rows[0])

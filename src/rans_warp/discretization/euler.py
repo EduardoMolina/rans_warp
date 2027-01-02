@@ -1265,6 +1265,23 @@ class EulerDiscretization:
         """
         return to_conservative(X.numpy() if isinstance(X, wp.array) else X, self.variables)
 
+    def nodal_sampler(self, nodes: np.ndarray):
+        """Function that brings the values at some nodes to the host.
+
+        Parameters
+        ----------
+        nodes : numpy.ndarray
+            Node indices.
+
+        Returns
+        -------
+        callable
+            ``sample(X) -> numpy.ndarray``: the rows ``nodes`` of a nodal array (``warp.array``). They are
+            gathered on the device, so only they are copied.
+        """
+        index = wp.array(np.asarray(nodes, dtype=np.int32), dtype=wp.int32, device=self.device)
+        return lambda X: wp.indexedarray(X, [index]).numpy()
+
     def solver_state(self, U: np.ndarray) -> wp.array:
         """Nodal unknowns on the device from a conservative state.
 

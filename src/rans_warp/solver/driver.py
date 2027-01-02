@@ -69,6 +69,20 @@ class RunResult:
     forces: ForceCoefficients | None = field(default=None)
 
 
+def _step_times(result: PTCResult, seconds: float) -> str:
+    """Where the time of the nonlinear steps went, in one line."""
+    total = {"matrix": 0.0, "solve": 0.0, "update": 0.0, "callback": 0.0}
+    for h in result.history:
+        for k, v in h.phases.items():
+            total[k] += v
+    vectors = sum(a.linear.iterations for h in result.history for a in h.attempts)
+    total["restart files and other"] = seconds - sum(total.values())
+    total["forces"] = total.pop("callback")
+    parts = ", ".join(f"{k} {v:.1f}" for k, v in total.items())
+    return (f"{len(result.history)} steps in {seconds:.1f} s: {parts}; "
+            f"{1e3 * total['solve'] / max(vectors, 1):.1f} ms per Krylov vector ({vectors})")
+
+
 def history_csv(result: PTCResult, previous: str = "") -> str:
     """The convergence history as CSV text.
 
@@ -427,7 +441,10 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         if interval and res.iteration % interval == 0:
             save(res)
 
+    t1 = time.perf_counter()
     result = solve_ptc(disc, U0, solver, callback=monitor, restart=start, checkpoint=checkpoint if interval else None)
+    if verbose and result.history:
+        print(_step_times(result, time.perf_counter() - t1), flush=True)
     fields = solution_fields(case, disc, result.U)
     files = {"volume": write_volume(out / f"{case.output.name}.vtu", mesh, point_data=fields)}
     forces = None

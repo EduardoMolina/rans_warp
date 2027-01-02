@@ -300,6 +300,12 @@ theory in :doc:`../theory_manual/linear_algebra`.
   results over several matrices and right-hand sides, including the early
   stop and the divergence stop of ILUB inside the graph and an FGMRES solve
   with the captured operator; on every available device.
+* **Colored clusters** (``tests/linalg/test_coloring.py``): the renumbered pattern is that of
+  SciPy; ``ilu0_colored`` gives the plain ILU(0) of the matrix renumbered by hand to
+  :math:`10^{-12}`, for whole matrices and subdomains, with the staged matrix, in both
+  precisions, eager and captured; the number of levels stays while that of RCM grows with the
+  grid. Graphs launched together run at the same time in one thread per device (imitated
+  devices), and an error in one of them is reported.
 * **Operator**: :math:`z = \alpha M^{-1}x + \beta y`, and with
   :math:`\beta = 0` a ``nan``-filled ``y`` is not read (same test for the
   JFNK operator); PTC converges with each preconditioner.

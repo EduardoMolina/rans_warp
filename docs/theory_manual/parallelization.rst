@@ -172,7 +172,9 @@ uses distributed matrices, additive Schwarz and the distributed FGMRES:
   scaling act on every local matrix. The preconditioner is additive Schwarz
   around the selected one (``ilu0``, ``ilub``, ``line_gs``, ...). The
   subdomain matrices, with the dual CFL number or not, are built in the
-  storage of the local factors (:ref:`sec-staged`).
+  storage of the local factors (:ref:`sec-staged`). The ILU factorizations and
+  triangular solves of all GPUs are launched together, from one thread per GPU
+  (:func:`rans_warp.linalg.graph.launch_together`).
 
 With one partition the steps are those of the serial solver (tested). With
 several, only the preconditioner differs, so the nonlinear iterations match

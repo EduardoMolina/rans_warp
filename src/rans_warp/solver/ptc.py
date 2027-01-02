@@ -348,7 +348,7 @@ class PTCStep:
     linear : KrylovResult
         Linear-solver outcome.
     seconds : float
-        Wall time of the step.
+        Wall time of the step, without the ``callback`` and the ``checkpoint``.
     operator : str
         Krylov operator of the last attempt: ``"jfnk"`` or ``"assembled"``
         (a JFNK step that failed is retried with the assembled Jacobian).
@@ -364,6 +364,9 @@ class PTCStep:
     attempts : list of PTCAttempt
         Every linear solve of the step and its line search, in order (JFNK, then
         the assembled retry); the last one is the step taken, if any.
+    phases : dict of str to float
+        Wall time of the parts of the step: ``"matrix"`` (Jacobian and factorization), ``"solve"`` (linear solves),
+        ``"update"`` (line search) and ``"callback"``.
     """
 
     iteration: int
@@ -378,6 +381,7 @@ class PTCStep:
     limit_variable: str = ""
     extra: dict = field(default_factory=dict)
     attempts: list = field(default_factory=list)
+    phases: dict = field(default_factory=dict)
 
     @property
     def rejections(self) -> str:
@@ -897,6 +901,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         Final state, convergence flag and history.
     """
     st = settings or PTCSettings()
+    begin = time.perf_counter()
     bk = make_backend(disc, U0)
     U = bk.clone(U0)
     Ut = bk.empty_like(U)
@@ -931,9 +936,11 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                        first_iteration=first, cfl=cfl)
     target = max(st.rel_tol * result.initial_residual, st.abs_tol)
     if st.verbose:
-        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9}")
+        print(f"set-up: matrices and preconditioner, {time.perf_counter() - begin:.1f} s")
+        print(f"{'iter':>5} {'residual':>12} {'cfl':>10} {'omega':>6} {'lin its':>7} {'lin rel':>9} {'sec':>7}")
         print(f"{first:5d} {r:12.4e}" + (f"  restart, next CFL {cfl:.4g}" if restart is not None else ""))
 
+    printed = time.perf_counter()
     for it in range(first + 1, first + st.max_iterations + 1):
         if r <= target:
             result.converged = True
@@ -964,6 +971,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         bk.fill(dU, 0.0)
         M = precond.update(A, P)
         bnorm = bk.norm(rhs)
+        phases = {"matrix": time.perf_counter() - t0, "solve": 0.0}  # a norm waits for the devices
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
         accepted = False
         lin_ok = False
@@ -971,6 +979,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         limit_info = (-1, "")
         attempts = []
         for attempt in ("jfnk", "assembled"):
+            t1 = time.perf_counter()
             if attempt == "jfnk":
                 if not use_jfnk:
                     continue
@@ -981,6 +990,7 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             else:
                 bk.fill(dU, 0.0)
                 lin = bk.gmres(A, rhs, dU, M, st)
+            phases["solve"] += time.perf_counter() - t1
             lin_ok = lin.converged or (ahrabi and lin.residual <= st.linear_accept_tol * bnorm)
             info = PTCAttempt(attempt, lin, lin.residual / bnorm if bnorm > 0 else 0.0)
             attempts.append(info)
@@ -1024,10 +1034,13 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 new_cfl = next_cfl_ahrabi(st, cfl, None)
             else:
                 new_cfl = next_cfl(st, cfl, r, None, 0.0, lin.converged, result.initial_residual)
-        step = PTCStep(it, r, cfl, omega, lin, time.perf_counter() - t0, attempt,
-                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info, attempts=attempts)
+        seconds = time.perf_counter() - t0
+        phases["update"] = seconds - phases["matrix"] - phases["solve"]
+        step = PTCStep(it, r, cfl, omega, lin, seconds, attempt,
+                       limit if ahrabi else (1.0 if accepted else 0.0), *limit_info, attempts=attempts, phases=phases)
         if callback is not None:
             step.extra = dict(callback(it, U) or {})
+        phases["callback"] = time.perf_counter() - t0 - seconds
         result.history.append(step)
         if st.verbose:
             extra = "".join(f"  {k} {v:.6g}" for k, v in step.extra.items())
@@ -1036,7 +1049,9 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
                 x = disc.mesh.coords[limit_info[0]]
                 extra += f"  [{limit_info[1]} @ {limit_info[0]} ({x[0]:.4g}, {x[1]:.4g}, {x[2]:.4g})]"
             rel = lin.residual / bnorm if bnorm > 0 else 0.0
-            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e}"
+            now, last = time.perf_counter(), printed  # since the line before, so with the restart file
+            printed = now
+            print(f"{it:5d} {r:12.4e} {cfl:10.3e} {omega:6.3f}{lim} {lin.iterations:7d} {rel:9.2e} {now - last:7.2f}"
                   f"{'  jfnk' if attempt == 'jfnk' else ''}{'  dual' if P is not None else ''}{extra}", flush=True)
             if any(not a.accepted for a in attempts):
                 for a in attempts:

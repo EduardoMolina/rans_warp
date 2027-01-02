@@ -41,7 +41,8 @@ import scipy.sparse as sps
 
 from rans_warp.mesh.elements import CellType, FaceType
 from rans_warp.mesh.mesh import UnstructuredMesh
-from rans_warp.mesh.ordering import _threads, node_graph
+from rans_warp.mesh.ordering import node_graph
+from rans_warp.runtime import usable_threads
 from rans_warp.mesh.topology import _match, exterior_faces
 
 __all__ = [
@@ -442,7 +443,7 @@ def partition_mesh(mesh: UnstructuredMesh, n_parts: int, overlap: int = 3, metho
             recv[int(q)] = (n_owned + sel).astype(np.int64)
         return Partition(p, lmesh, local.astype(np.int64), n_owned, level_offsets, gcells, recv)
 
-    with ThreadPoolExecutor(_threads(n_parts)) as pool:
+    with ThreadPoolExecutor(usable_threads(n_parts)) as pool:
         parts = list(pool.map(build, range(n_parts)))
     # send lists: owned local index (= position among owned nodes) of what each neighbor receives
     for q, part in enumerate(parts):

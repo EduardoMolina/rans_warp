@@ -839,6 +839,7 @@ class NavierStokesDiscretization(EulerDiscretization):
         strong_nodes = np.nonzero(rows.any(axis=1))[0].astype(np.int32)
         self.strong_nodes = strong_nodes
         self.wall_nodes = strong_nodes[dirichlet[strong_nodes] == 0]
+        self._sample_wall = None
         self.wall_velocity = u_w
         self.wall_isothermal = iso
         self.wall_temperature = T_w
@@ -987,6 +988,23 @@ class NavierStokesDiscretization(EulerDiscretization):
                       inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],
                       device=self.device)
         return A
+
+    def wall_reaction(self, U: wp.array) -> np.ndarray:
+        """Viscous force on the wall at the nodes :attr:`wall_nodes` (the second result of :meth:`wall_forces`).
+
+        Parameters
+        ----------
+        U : warp.array
+            State (``vec6d``).
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(n_wall_nodes, 3)``.
+        """
+        if self._sample_wall is None:
+            self._sample_wall = self.nodal_sampler(self.wall_nodes)
+        return -self._sample_wall(self.residual(U, strong=False))[:, 1:4]
 
     def wall_forces(self, U: wp.array) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Force of the fluid on the no-slip walls, per wall node.

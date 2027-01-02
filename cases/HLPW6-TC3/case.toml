@@ -20,19 +20,23 @@
 # Memory: 1.55 billion Jacobian blocks at 10 deg, 446 GB per matrix; 1.70 billion and 491 GB at 35 deg.
 # Measured with the settings below at 10 deg (user, 8x H200, 2027-01-01, scripts/memory_check.py): 127.8 GB of 150.1 on
 # the fullest card (126.6 in Warp's pool), 1003.5 GB in all pools. Scaled by the nodes, 35 deg needs 141 GB. Every stored vector more
-# takes 0.38 GB. Estimates made before, on the fullest of 8 GPUs, at 10 / 35 deg:
+# takes 0.38 GB, "ilu0_colored" instead of "ilu0" about 0.5 GB (scaled). Estimates made before, on the fullest of 8 GPUs, at 10 / 35 deg:
 #   ilu_precision "double", 100 vectors   180 / 198 GB
 #   ilu_precision "single", 100 vectors   149 / 164 GB
 #   ilu_precision "single",  50 vectors   130 / 143 GB   (the settings below)
 # So it needs 8 GPUs of 141 GiB (H200, AWS p5en.48xlarge). 8 x 96 GiB (g7e.48xlarge) are not enough, nor 8 x 48 GiB (g6e.48xlarge).
 # To measure another angle, in two steps:
 #   python scripts/memory_check.py cases/HLPW6-TC3/case.toml
-# Status (2027-01-01): not run on the whole grid. Tried on four pieces cut out of the 10 deg grid (500 to 13,500 nodes, far field
-# on the cut, CPU): wing trailing edge at y = 1.40, a slat bracket, the fairing on the splitter plate, the front edge of the plate.
-# From the uniform free stream all steps are full up to CFL 130. With cfl_cap = 300 the solves at the trailing edge then fail at
-# CFL 195 (linear residual 0.8 to 1.0 after 100 vectors), with "single" and "double" factors and 50 and 100 stored vectors alike:
-# ILU(0) itself. With cfl_cap = 100 they take 34 to 38 vectors at CFL 1000, with 50 up to 51; ILU(1) works but needs more memory.
-# If the linear solves of the whole grid stop at 100 vectors, lower cfl_cap first, then cfl_max.
+# Status (2027-01-02): started on the whole 10 deg grid (user, 8x H200) with "ilu0", cfl_cap = 100 and 100 vectors, stopped after 23
+# steps because it was far too slow. Linear solves: 15 vectors at CFL 38, 26 at 58, 62 at 86; from CFL 130 on they stopped at 100
+# vectors (linear residual 9e-3 at 130, 0.1 at 195, 0.8 at 292: rejected). The limiting nodes are 2 to 3 mm off the trailing edge of
+# the flap; a piece of the grid cut out there (69,961 nodes, CPU) does not show it: 26 vectors at CFL 130, 37 at 292.
+# Two causes of the slowness, both changed since, neither timed on GPUs yet: 22,500 kernel launches per triangular solve, sent to one
+# GPU after the other (now about 850, to all GPUs at the same time, with "ilu0_colored"), and the force coefficients of every step
+# on the CPU with idle GPUs (now from the nodes of the walls only).
+# cfl_cap = 50 takes no more vectors than 100 up to CFL 300 on that piece, about 10 % more at CFL 1000.
+# If the linear solves still stop at linear_maxiter, lower cfl_cap first (25 costs 30 % more vectors there), then cfl_max.
+# The column "sec" of the log is the time per step; nvidia-smi should show all 8 GPUs busy.
 # Run:  rans-warp run cases/HLPW6-TC3/case.toml
 
 [mesh]
@@ -89,10 +93,10 @@ omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
 linear_restart = 50                    # memory: 0.4 GB per vector and GPU; 50 more do not fit at 35 deg
-linear_maxiter = 100                   # one restart
-preconditioner = "ilu0"
+linear_maxiter = 200                   # three restarts
+preconditioner = "ilu0_colored"        # ILU(0) with few levels: about 850 launches per solve instead of 22,500
 ilu_precision = "single"               # memory: 30 GB less per GPU than "double"
-cfl_cap = 100.0                        # the preconditioner; with 300 ILU(0) fails at the wing trailing edge (see Status)
+cfl_cap = 50.0                         # the preconditioner; with 300 ILU(0) fails at the wing trailing edge, 100 see Status
 jfnk = true
 jfnk_below = 1e-1                      # exact Jacobian products from this drop on, as in cases/DPW8-CRM
 jfnk_epsilon = 1.5e-6
@@ -105,7 +109,7 @@ turbulence_scale = 1000.0
 directory = "output"
 name = "tc3_a10"
 force_interval = 1
-restart_interval = 10                  # output/tc3_a10_restart.h5; continue with --restart
+restart_interval = 50                  # 4 GB each; output/tc3_a10_restart.h5; continue with --restart
 
 [runtime]
 device = "cuda:0"

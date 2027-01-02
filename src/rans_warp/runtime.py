@@ -19,6 +19,7 @@ Design notes
 
 from __future__ import annotations
 
+import os
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -33,8 +34,30 @@ __all__ = [
     "initialize",
     "runtime_info",
     "select_devices",
+    "usable_threads",
     "warn_shared_gpus",
 ]
+
+_MAX_THREADS = 32  # each may hold work arrays of a few bytes per node of the mesh
+
+
+def usable_threads(tasks: int) -> int:
+    """Number of threads for independent NumPy and SciPy work on the host.
+
+    Both release the interpreter lock in their loops.
+
+    Parameters
+    ----------
+    tasks : int
+        Number of independent pieces of work.
+
+    Returns
+    -------
+    int
+        At least 1, at most the processors this process may use (a batch system may allow fewer than there are).
+    """
+    usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return max(1, min(tasks, usable, _MAX_THREADS))
 
 
 def initialize(quiet: bool = True) -> None:

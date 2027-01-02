@@ -392,6 +392,24 @@ def _lincomb_kernel(a: wp.array(dtype=vec6d), b: wp.array(dtype=vec6d), alpha: w
 
 
 @wp.kernel
+def _gather_kernel(a: wp.array(dtype=vec6d), rows: wp.array(dtype=wp.int32), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[i] = a[rows[i]]
+
+
+@wp.kernel
+def _scatter_kernel(a: wp.array(dtype=vec6d), rows: wp.array(dtype=wp.int32), out: wp.array(dtype=vec6d)):
+    i = wp.tid()
+    out[rows[i]] = a[i]
+
+
+@wp.kernel
+def _scatter_index_kernel(a: wp.array(dtype=wp.int32), rows: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.int32)):
+    i = wp.tid()
+    out[rows[i]] = a[i]
+
+
+@wp.kernel
 def _row_index_kernel(offsets: wp.array(dtype=wp.int32), rows: wp.array(dtype=wp.int32)):
     i = wp.tid()
     for p in range(offsets[i], offsets[i + 1]):
@@ -438,6 +456,9 @@ class BlockILU0:
         instead of one; ``None``: on CUDA devices. Same result either way.
     precision : {"double", "single"}, optional
         Precision of the stored factors (:attr:`LU`, :attr:`Dinv`); all arithmetic is double.
+    rows : numpy.ndarray, optional
+        For a pattern with renumbered rows (:mod:`rans_warp.linalg.precond.coloring`): original number of
+        every row. Vectors and :attr:`StagedMatrix.diag` keep the original numbering.
 
     Attributes
     ----------
@@ -464,7 +485,7 @@ class BlockILU0:
 
     def __init__(self, pattern: SparsityPattern, factorization: str = "levels", trisolve: str = "levels",
                  sweeps: int = 3, trisolve_sweeps: int = 3, capture: bool | None = None,
-                 component_threads: bool | None = None, precision: str = "double"):
+                 component_threads: bool | None = None, precision: str = "double", rows: np.ndarray | None = None):
         if factorization not in ("levels", "iterative"):
             raise ValueError(f"factorization must be 'levels' or 'iterative', got {factorization!r}")
         if trisolve not in ("levels", "jacobi"):
@@ -477,6 +498,7 @@ class BlockILU0:
         self._kernels = _instances(precision)
         block = BLOCK_TYPES[precision]
         self.pattern = pattern
+        self._rows = None if rows is None else wp.array(rows, dtype=wp.int32, device=pattern.device)
         # where the blocks of a matrix go in LU (None: same order), and how many there are
         self._target: wp.array | None = None
         self._n_blocks = pattern.nnz
@@ -576,7 +598,12 @@ class BlockILU0:
         if self._target is not None:  # blocks of the fill
             self.LU.zero_()
         copy_blocks(self.LU, A.values, self._n_blocks, source, self._target)
-        return StagedMatrix(self.LU, self.diag, self.pattern.n_rows, self._n_blocks, source, self._target)
+        diag = self.diag
+        if self._rows is not None:  # by original row, as the caller numbers its terms
+            diag = wp.empty_like(self.diag)
+            wp.launch(_scatter_index_kernel, dim=self.pattern.n_rows, inputs=[self.diag, self._rows], outputs=[diag],
+                      device=self.device)
+        return StagedMatrix(self.LU, diag, self.pattern.n_rows, self._n_blocks, source, self._target)
 
     def factorize_loaded(self) -> BlockILU0:
         """Factor the matrix that :meth:`load` put into :attr:`LU`, in place.
@@ -623,12 +650,43 @@ class BlockILU0:
         x : warp.array
             Output (``vec6d``), overwritten; may not alias ``b``.
         """
-        if not self.capture:
+        if not self.capture and self._rows is None:
             self.solve(b, x)
             return
-        wp.copy(self._b_in, b)
+        self.start(b)
+        self.finish(x)
+
+    def start(self, b: wp.array) -> None:
+        """Begin :meth:`apply`: take the right-hand side and launch the solves.
+
+        Between ``start`` and :meth:`finish` other devices can be started too, in a block of
+        :func:`rans_warp.linalg.graph.launch_together`.
+
+        Parameters
+        ----------
+        b : warp.array
+            Right-hand side (``vec6d``).
+        """
+        if self._rows is None:
+            wp.copy(self._b_in, b)
+        else:
+            wp.launch(_gather_kernel, dim=self.pattern.n_rows, inputs=[b, self._rows], outputs=[self._b_in],
+                      device=self.device)
         self._solve_graph(())
-        wp.copy(x, self._x_out)
+
+    def finish(self, x: wp.array) -> None:
+        """End :meth:`apply`: give the solution of the last :meth:`start`.
+
+        Parameters
+        ----------
+        x : warp.array
+            Output (``vec6d``), overwritten.
+        """
+        if self._rows is None:
+            wp.copy(x, self._x_out)
+        else:
+            wp.launch(_scatter_kernel, dim=self.pattern.n_rows, inputs=[self._x_out, self._rows], outputs=[x],
+                      device=self.device)
 
     def solve(self, b: wp.array, x: wp.array) -> None:
         """Launch the triangular solves directly (no graph); for callers that capture them themselves.
@@ -696,4 +754,6 @@ class BlockILU0:
                               wp.float64(0.0 if beta == 0.0 else beta)],
                       outputs=[z], device=dev)
 
-        return mark_linear(LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec))
+        op = LinearOperator(shape=self.shape, dtype=wp.float64, device=dev, matvec=matvec)
+        op.start, op.finish = self.start, self.finish  # the two halves of an application
+        return mark_linear(op)

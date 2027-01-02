@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -39,12 +40,13 @@ import warp.sparse as wps
 from warp.fem.linalg import array_axpy
 
 from rans_warp.linalg.block_vectors import Basis
+from rans_warp.linalg.graph import launch_together
 from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core, is_linear
-from rans_warp.linalg.precond import Preconditioner, StagedMatrix
+from rans_warp.linalg.precond import COORDINATE_KINDS, Preconditioner, StagedMatrix, cluster_ordering
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.partition import PartitionedMesh
-from rans_warp.runtime import assign_partitions_to_devices
+from rans_warp.runtime import assign_partitions_to_devices, usable_threads
 from rans_warp.types import mat66d, vec6d
 
 __all__ = [
@@ -392,16 +394,21 @@ def prefix_pattern(pattern: SparsityPattern, n: int) -> tuple[SparsityPattern, w
     blocks : warp.array
         ``int32`` index, in the parent's block array, of every block of ``sub``.
     """
-    off = pattern.offsets.numpy()
-    cols = pattern.columns.numpy()
-    rows = np.repeat(np.arange(pattern.n_rows), np.diff(off))
-    keep = np.nonzero((rows < n) & (cols < n))[0]
-    sub_off = np.zeros(n + 1, dtype=np.int32)
-    np.cumsum(np.bincount(rows[keep], minlength=n)[:n], out=sub_off[1:])
-    dev = pattern.device
-    sub = SparsityPattern(n, len(keep), wp.array(sub_off, dtype=wp.int32, device=dev),
-                          wp.array(cols[keep].astype(np.int32), dtype=wp.int32, device=dev), {}, dev)
-    return sub, wp.array(keep.astype(np.int32), dtype=wp.int32, device=dev)
+    return _sub_pattern(pattern.device, *_leading_block(pattern.offsets.numpy(), pattern.columns.numpy(), n))
+
+
+def _leading_block(offsets: np.ndarray, columns: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Offsets and columns of the leading ``n x n`` block of a CSR pattern, and the index of its entries."""
+    keep = np.nonzero(columns[: offsets[n]] < n)[0].astype(np.int32)
+    sub = np.searchsorted(keep, offsets[: n + 1]).astype(np.int32)
+    return sub, columns[keep], keep
+
+
+def _sub_pattern(dev, offsets: np.ndarray, columns: np.ndarray, blocks: np.ndarray) -> tuple[SparsityPattern, wp.array]:
+    """The result of :func:`_leading_block` on a device."""
+    sub = SparsityPattern(len(offsets) - 1, len(columns), wp.array(offsets, dtype=wp.int32, device=dev),
+                          wp.array(columns, dtype=wp.int32, device=dev), {}, dev)
+    return sub, wp.array(blocks, dtype=wp.int32, device=dev)
 
 
 class DistributedStagedMatrix:
@@ -440,11 +447,18 @@ class _SchwarzOperator:
     def matvec(self, x: DistributedVector, y: DistributedVector, z: DistributedVector, alpha: float,
                beta: float) -> None:
         s = self.owner
+        split = all(hasattr(op, "start") for op in self.ops)
+        if split:  # the solves of all devices at the same time
+            with launch_together():
+                for nk, v, op in zip(s.sizes, x.parts, self.ops):
+                    op.start(v[:nk])
         for p, op in enumerate(self.ops):
             dev = s.layout.devices[p]
             nk, no = s.sizes[p], s.layout.n_owned[p]
             t = s._tmp[p]
-            if op is None:
+            if split:
+                op.finish(t)
+            elif op is None:
                 wp.copy(t, x.parts[p], count=nk)
             else:
                 op.matvec(x.parts[p][:nk], t, t, 1.0, 0.0)
@@ -481,17 +495,28 @@ class AdditiveSchwarz:
         self.layout = layout
         #: Overlap used, :math:`\\min(k, L - 1)`.
         self.overlap = max(0, min(int(overlap), layout.pmesh.overlap - 1))
-        self.sizes, self.sub, self.local, self._tmp = [], [], [], []
-        for part, pat, dev in zip(layout.pmesh.parts, patterns, layout.devices):
-            nk = part.n_up_to_level(self.overlap)
-            if nk == pat.n_rows:
-                sub, blocks = pat, None
-            else:
-                sub, blocks = prefix_pattern(pat, nk)
+        self.sub, self.local, self._tmp = [], [], []
+        self.sizes = [part.n_up_to_level(self.overlap) for part in layout.pmesh.parts]
+
+        def prepare(nk: int, part, offsets: np.ndarray, columns: np.ndarray) -> tuple:  # NumPy and SciPy only
+            block = None if nk == len(offsets) - 1 else _leading_block(offsets, columns, nk)
+            if kind != "ilu0_colored":
+                return block, None
+            if block is not None:
+                offsets, columns = block[:2]
+            return block, cluster_ordering(offsets, columns, part.mesh.coords[:nk])
+
+        with ThreadPoolExecutor(usable_threads(len(patterns))) as pool:  # seconds per million nodes
+            blocks_of, orderings = zip(*pool.map(prepare, self.sizes, layout.pmesh.parts,
+                                                 [pat.offsets.numpy() for pat in patterns],
+                                                 [pat.columns.numpy() for pat in patterns]))
+        subs = [(pat, None) if b is None else _sub_pattern(pat.device, *b) for pat, b in zip(patterns, blocks_of)]
+        for part, nk, (sub, blocks), dev, ordering in zip(layout.pmesh.parts, self.sizes, subs, layout.devices, orderings):
             opts = dict(options)
-            if kind in ("line", "line_gs") and "lines" not in opts:
+            if ordering is not None:
+                opts["ordering"] = ordering
+            elif kind in COORDINATE_KINDS and "lines" not in opts:
                 opts["coords"] = part.mesh.coords[:nk]
-            self.sizes.append(nk)
             self.sub.append(sub)
             self.local.append(Preconditioner(kind, sub, source=blocks, **opts))
             self._tmp.append(wp.zeros(nk, dtype=vec6d, device=dev))
@@ -534,7 +559,8 @@ class AdditiveSchwarz:
         """
         if self.kind == "none":
             return None
-        ops = [pre.update(M, None if P is None else P.mats[p]) for p, (pre, M) in enumerate(zip(self.local, A.mats))]
+        with launch_together():  # the factorizations
+            ops = [pre.update(M, None if P is None else P.mats[p]) for p, (pre, M) in enumerate(zip(self.local, A.mats))]
         return _SchwarzOperator(self, ops)
 
 
