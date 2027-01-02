@@ -8,6 +8,8 @@ import pytest
 import scipy.sparse as sps
 import warp as wp
 
+from rans_warp.discretization.distributed import DistributedDiscretization
+from rans_warp.discretization.euler import EulerDiscretization
 from rans_warp.linalg import graph
 from rans_warp.linalg.distributed import AdditiveSchwarz, DistributedLayout, DistributedMatrix, prefix_pattern
 from rans_warp.linalg.precond import BlockILU0, Preconditioner, cluster_ordering, level_schedule
@@ -16,6 +18,9 @@ from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.ordering import node_graph, rcm_order, renumber_nodes
 from rans_warp.mesh.partition import partition_mesh
+from rans_warp.physics.gas import FreeStream
+from rans_warp.solver.backend import make_backend
+from rans_warp.solver.ptc import PTCSettings
 from rans_warp.types import mat66d, vec6d
 
 
@@ -71,6 +76,8 @@ def test_levels_do_not_grow_with_the_grid():
         g = node_graph(mesh)
         o = cluster_ordering(g.indptr, g.indices, mesh.coords)
         levels[m] = level_schedule(g.indptr, g.indices).n_lower, level_schedule(o.offsets, o.columns).n_lower
+    small = cluster_ordering(g.indptr, g.indices, mesh.coords, 16)
+    assert level_schedule(small.offsets, small.columns).n_lower < 0.6 * levels[30][1]
     assert levels[30][0] > 2.5 * levels[10][0]  # RCM
     assert levels[30][1] < 1.5 * levels[20][1] and levels[30][1] < levels[30][0]
 
@@ -205,3 +212,25 @@ def test_schwarz_launched_together(devices, kind, monkeypatch):
     np.testing.assert_array_equal(run(gpus, "1", "0"), together)
     np.testing.assert_allclose(run(["cpu"], "0", "0"), together, rtol=0.0, atol=1e-6 * np.abs(together).max())
     assert not np.allclose(together[2], together[3])  # every matrix has its own factors
+
+
+@pytest.mark.parametrize("partitions", [1, 3])
+def test_cluster_size_setting(partitions):
+    """``PTCSettings.ilu_cluster_size`` reaches the ordering of every partition."""
+    mesh = _mesh()
+    fs = FreeStream(mach=0.5)
+    bcs = {m.name: "farfield" for m in mesh.markers}
+    if partitions == 1:
+        disc = EulerDiscretization(mesh, fs, bcs, device="cpu")
+    else:
+        disc = DistributedDiscretization(partition_mesh(mesh, partitions),
+                                         lambda part, dev: EulerDiscretization(part.mesh, fs, bcs, device=dev), ["cpu"])
+    levels = {}
+    for size in (8, 128):
+        st = PTCSettings(preconditioner="ilu0_colored", ilu_cluster_size=size)
+        pre = make_backend(disc, disc.freestream_state()).preconditioner(st)
+        levels[size] = [p.ilu.schedule.n_lower for p in (getattr(pre, "local", None) or [pre])]
+    assert len(levels[8]) == partitions
+    assert all(a < b for a, b in zip(levels[8], levels[128]))
+    with pytest.raises(ValueError, match="ilu_cluster_size"):
+        PTCSettings(ilu_cluster_size=0)

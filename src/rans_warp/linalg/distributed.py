@@ -43,6 +43,7 @@ from rans_warp.linalg.block_vectors import Basis
 from rans_warp.linalg.graph import launch_together
 from rans_warp.linalg.krylov import KrylovResult, VectorSpace, fgmres_core, is_linear
 from rans_warp.linalg.precond import COORDINATE_KINDS, Preconditioner, StagedMatrix, cluster_ordering
+from rans_warp.linalg.precond.coloring import CLUSTER_SIZE
 from rans_warp.linalg.reductions import inner_product
 from rans_warp.mesh.connectivity import SparsityPattern
 from rans_warp.mesh.partition import PartitionedMesh
@@ -504,7 +505,8 @@ class AdditiveSchwarz:
                 return block, None
             if block is not None:
                 offsets, columns = block[:2]
-            return block, cluster_ordering(offsets, columns, part.mesh.coords[:nk])
+            return block, cluster_ordering(offsets, columns, part.mesh.coords[:nk],
+                                           options.get("cluster_size", CLUSTER_SIZE))
 
         with ThreadPoolExecutor(usable_threads(len(patterns))) as pool:  # seconds per million nodes
             blocks_of, orderings = zip(*pool.map(prepare, self.sizes, layout.pmesh.parts,

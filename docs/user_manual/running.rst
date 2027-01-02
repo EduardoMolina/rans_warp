@@ -539,6 +539,10 @@ Sections
           matrix, the vectors and all arithmetic stay double, so the solution and the
           attainable residual are the same, but the number of Krylov vectors
           can change (:ref:`sec-single-factors`). An error for the other preconditioners.
+      * - ``ilu_cluster_size``
+        - 128
+        - Nodes per cluster of ``"ilu0_colored"``. Smaller clusters give fewer
+          launches per vector and more vectors (:ref:`sec-colored-clusters`).
       * - ``schwarz_overlap``
         - 1
         - Partitioned runs (``[parallel]``): node levels of overlap of the

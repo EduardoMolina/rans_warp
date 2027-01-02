@@ -31,9 +31,11 @@
 # steps because it was far too slow. Linear solves: 15 vectors at CFL 38, 26 at 58, 62 at 86; from CFL 130 on they stopped at 100
 # vectors (linear residual 9e-3 at 130, 0.1 at 195, 0.8 at 292: rejected). The limiting nodes are 2 to 3 mm off the trailing edge of
 # the flap; a piece of the grid cut out there (69,961 nodes, CPU) does not show it: 26 vectors at CFL 130, 37 at 292.
-# Two causes of the slowness, both changed since, neither timed on GPUs yet: 22,500 kernel launches per triangular solve, sent to one
-# GPU after the other (now about 850, to all GPUs at the same time, with "ilu0_colored"), and the force coefficients of every step
-# on the CPU with idle GPUs (now from the nodes of the walls only).
+# Second run (user, 8x H200, 2027-01-02), "ilu0_colored" with clusters of 128, cfl_cap = 50, cfl_max = 1000, 200 vectors: 8.0 s per
+# step plus 0.17 s per vector (read from photos of steps 1-8 and 101-121). Full steps from CFL 132 to 667 with 11 to 71 vectors; at
+# 1000 the temperature limiter stopped the steps at single nodes 0.2 to 0.7 mm off the wing leading edge behind the slat, and 5 of
+# the next 6 steps were rejected, back to CFL 2.3. CL 1.449, CD 0.168 at step 121, not converged. Hence cfl_max = 300 below, not
+# run yet. The 8 s: the GPUs probably worked in turn in the Jacobian, changed since, not timed yet.
 # cfl_cap = 50 takes no more vectors than 100 up to CFL 300 on that piece, about 10 % more at CFL 1000.
 # If the linear solves still stop at linear_maxiter, lower cfl_cap first (25 costs 30 % more vectors there), then cfl_max.
 # The column "sec" of the log is the time per step; nvidia-smi should show all 8 GPUs busy.
@@ -88,13 +90,14 @@ viscous_strong_residual = false
 controller = "ahrabi"
 cfl_initial = 1.0
 cfl_beta = 1.5
-cfl_max = 1000.0                       # TC1 has 1e4, where its solves stop at 100 vectors unconverged
+cfl_max = 300.0                        # at 1000 the steps fail on the whole grid, see Status
 omega_min = 0.1
 max_change = 0.2
 linear_tol = 1e-3
 linear_restart = 50                    # memory: 0.4 GB per vector and GPU; 50 more do not fit at 35 deg
 linear_maxiter = 200                   # three restarts
 preconditioner = "ilu0_colored"        # ILU(0) with few levels: about 850 launches per solve instead of 22,500
+ilu_cluster_size = 32                  # half the launches of 128 (the default), about 20 % more vectors
 ilu_precision = "single"               # memory: 30 GB less per GPU than "double"
 cfl_cap = 50.0                         # the preconditioner; with 300 ILU(0) fails at the wing trailing edge, 100 see Status
 jfnk = true

@@ -24,7 +24,7 @@ import warp.sparse as wps
 from warp.optim.linear import LinearOperator, preconditioner
 
 from rans_warp.linalg.krylov import mark_linear
-from rans_warp.linalg.precond.coloring import ClusterOrdering, cluster_ordering
+from rans_warp.linalg.precond.coloring import CLUSTER_SIZE, ClusterOrdering, cluster_ordering
 from rans_warp.linalg.precond.ilu import BlockILU0, LevelSchedule, level_schedule
 from rans_warp.linalg.precond.ilub import BlockILUSmoother
 from rans_warp.linalg.precond.iluk import BlockILUK, fill_pattern
@@ -117,6 +117,8 @@ class Preconditioner:
         their blocks of every block of ``pattern``.
     ordering : ClusterOrdering, optional
         Ready-made renumbering for ``"ilu0_colored"`` (instead of ``coords``).
+    cluster_size : int, optional
+        Nodes per cluster of ``"ilu0_colored"`` (not used with ``ordering``).
 
     Raises
     ------
@@ -128,7 +130,7 @@ class Preconditioner:
                  coords=None, lines: LineSet | None = None, line_aspect: float = 4.0, line_sweeps: int = 1,
                  ilub_sweeps: int = 20, ilub_relaxation: float = 0.4, ilu_fill: int = 1,
                  ilu_precision: str = "double", source: wp.array | None = None,
-                 ordering: ClusterOrdering | None = None):
+                 ordering: ClusterOrdering | None = None, cluster_size: int = CLUSTER_SIZE):
         if kind not in KINDS:
             raise ValueError(f"Unknown preconditioner {kind!r}; choose from {sorted(KINDS)}")
         check_ilu_precision(kind, ilu_precision)
@@ -150,7 +152,7 @@ class Preconditioner:
             self.ilu = BlockILU0(pattern, "levels", "levels", precision=ilu_precision)
         elif kind == "ilu0_colored":
             if ordering is None:
-                ordering = cluster_ordering(pattern.offsets.numpy(), pattern.columns.numpy(), coords)
+                ordering = cluster_ordering(pattern.offsets.numpy(), pattern.columns.numpy(), coords, cluster_size)
             dev = pattern.device
             renumbered = SparsityPattern(pattern.n_rows, pattern.nnz, wp.array(ordering.offsets, dtype=wp.int32, device=dev),
                                          wp.array(ordering.columns, dtype=wp.int32, device=dev), {}, dev)

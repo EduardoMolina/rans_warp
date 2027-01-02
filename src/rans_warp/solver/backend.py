@@ -144,7 +144,8 @@ class SerialBackend:
                               coords=self.disc.mesh.coords if st.preconditioner in COORDINATE_KINDS else None,
                               line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
                               ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation,
-                              ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision)
+                              ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision,
+                              cluster_size=st.ilu_cluster_size)
 
     def gmres(self, A, b, x, M, st) -> KrylovResult:
         """Solve :math:`Ax = b` (``x`` holds the initial guess)."""
@@ -260,7 +261,8 @@ class DistributedBackend(SerialBackend):
                                sweeps=st.ilu_sweeps, trisolve_sweeps=st.ilu_trisolve_sweeps,
                                line_aspect=st.line_aspect, line_sweeps=st.line_sweeps,
                                ilub_sweeps=st.ilub_sweeps, ilub_relaxation=st.ilub_relaxation,
-                               ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision)
+                               ilu_fill=st.ilu_fill, ilu_precision=st.ilu_precision,
+                               cluster_size=st.ilu_cluster_size)
 
     def gmres(self, A, b, x, M, st) -> KrylovResult:
         return distributed_fgmres(A, b, x, M, tol=st.linear_tol, restart=st.linear_restart,

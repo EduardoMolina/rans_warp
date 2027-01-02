@@ -120,6 +120,7 @@ from rans_warp.discretization.smoothing import ResidualSmoothing
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.linalg.precond import KINDS as PRECONDITIONERS
 from rans_warp.linalg.precond import check_ilu_precision
+from rans_warp.linalg.precond.coloring import CLUSTER_SIZE
 from rans_warp.linalg.precond.staged import block_overloads, get_block, set_block
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.solver.backend import make_backend
@@ -244,6 +245,10 @@ class PTCSettings:
         ``"ilu0_iterative"`` are stored. ``"single"`` halves their memory; the
         matrix, the vectors and all arithmetic stay double, so the converged
         solution is the same (:ref:`sec-single-factors`).
+    ilu_cluster_size : int
+        Nodes per cluster of ``"ilu0_colored"`` (:mod:`rans_warp.linalg.precond.coloring`).
+        Smaller clusters give fewer levels, so faster triangular solves on GPUs, and more
+        Krylov vectors.
     schwarz_overlap : int
         Partitioned runs: node levels of overlap of the additive-Schwarz
         preconditioner (:class:`rans_warp.linalg.distributed.AdditiveSchwarz`;
@@ -296,6 +301,7 @@ class PTCSettings:
     ilub_relaxation: float = 0.4
     ilu_fill: int = 1
     ilu_precision: str = "double"
+    ilu_cluster_size: int = CLUSTER_SIZE
     schwarz_overlap: int = 1
     irs_coefficient: float = 0.0
     verbose: bool = False
@@ -304,6 +310,8 @@ class PTCSettings:
         if self.preconditioner not in PRECONDITIONERS:
             raise ValueError(f"Unknown preconditioner {self.preconditioner!r}; choose from {sorted(PRECONDITIONERS)}")
         check_ilu_precision(self.preconditioner, self.ilu_precision)
+        if self.ilu_cluster_size < 1:
+            raise ValueError(f"ilu_cluster_size must be at least 1, got {self.ilu_cluster_size}")
         if not self.turbulence_scale > 0:
             raise ValueError("turbulence_scale must be positive")
         if not 0.0 < self.jfnk_epsilon < 1.0:

@@ -198,7 +198,7 @@ so one triangular solve needs 22,500 launches for a median of 637 rows each.
 ``ilu0_colored`` is the same level-scheduled ILU(0) with the rows renumbered for the
 factorization only, by algebraic block multicolor ordering :cite:p:`iwashita2012`:
 
-1. The nodes are divided into clusters of at most 128 by halving them again and again
+1. The nodes are divided into clusters of at most ``ilu_cluster_size`` (128) by halving them again and again
    normal to their longest side. The clusters are compact in physical space, so a
    boundary layer, thinner than the clusters are wide, is not cut across and the strong
    couplings normal to the wall stay inside them.
@@ -249,6 +249,55 @@ the system / cap of the preconditioner):
      - 18
      - 77
      - 84
+
+Smaller clusters on the same piece, 50 stored vectors, cap 50 (CFL number of the system in
+the last columns); the levels of the partition of 7.4 million nodes are in the third column:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Nodes per cluster
+     - Levels
+     - 7.4 million nodes
+     - 130
+     - 300
+     - 450
+   * - 128
+     - 278
+     - 421
+     - 23
+     - 40
+     - 54
+   * - 64
+     - 198
+     -
+     - 25
+     - 43
+     - 58
+   * - 32
+     - 129
+     - 197
+     - 28
+     - 48
+     - 65
+   * - 16
+     - 83
+     - 137
+     - 31
+     - 54
+     - 73
+   * - 8
+     - 67
+     -
+     - 34
+     - 59
+     - 80
+   * - 1
+     - 15
+     -
+     - 66
+     - 106
+     - 136
 
 With the CPU as device the levels cost nothing, and ``ilu0`` is the better choice.
 
