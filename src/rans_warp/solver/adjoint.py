@@ -246,7 +246,7 @@ def weak_multipliers(disc, solution: AdjointSolution, reference: ReferenceValues
 def adjoint_fields(disc, solution: AdjointSolution, reference: ReferenceValues | None = None) -> dict[str, np.ndarray]:
     """Adjoint field for plots: the multipliers of the conservation laws.
 
-    :attr:`AdjointSolution.field` is conjugate to the rows of the solver, and at no-slip and Dirichlet nodes
+    :attr:`AdjointSolution.field` is conjugate to the rows of the solver, and at viscous walls and Dirichlet nodes
     some of these are boundary conditions instead of conservation laws. Here those entries are replaced
     by the multiplier of the weak-form row they stand for: zero, and for the momentum
     rows of the walls that enter the coefficient the weight :math:`\\boldsymbol\\ell_i` of the

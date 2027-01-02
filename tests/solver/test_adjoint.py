@@ -143,6 +143,13 @@ def rans(tmp_path_factory):
     return _setup(tmp_path_factory.mktemp("rans"), RANS, mesh)
 
 
+@pytest.fixture(scope="module")
+def wall_function(tmp_path_factory):
+    mesh = flat_plate_mesh("hex", (4, 8, 12), length=2.0, upstream=0.33, height=1.0, beta_x=2.0, first_spacing=5e-4)
+    text = RANS.replace('plate = "no_slip_adiabatic"', 'plate = "wall_function"')
+    return _setup(tmp_path_factory.mktemp("wall_function"), text, mesh)
+
+
 def _table(text):
     rows = [[c.strip() for c in ln.strip("|").split("|")] for ln in text.splitlines() if ln.startswith("| C")]
     return {(r[0], r[1], float(r[2])): [0.0 if v == "-" else float(v) for v in r[3:]] for r in rows}
@@ -153,6 +160,7 @@ def _table(text):
     ("laminar", {"alpha": (0.1, 0.05), "beta": (0.1, 0.05), "mach": (2e-3, 1e-3), "reynolds": (4.0, 2.0),
                  "bump": (2e-3, 1e-3), "twist": (0.02, 0.01)}, 1e-3),
     ("rans", {"alpha": (0.02, 0.01), "mach": (4e-4, 2e-4), "bump": (1e-5, 5e-6)}, 1e-4),
+    ("wall_function", {"alpha": (0.02, 0.01), "mach": (4e-4, 2e-4), "bump": (1e-4, 5e-5)}, 1e-4),
 ])
 def test_gradients_match_converged_runs(flow, steps, tol, script, request, capsys):
     """The gate: central differences of converged runs, and a remainder that falls with the square of the step."""

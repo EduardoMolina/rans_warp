@@ -81,7 +81,7 @@ class TurbulentPlateResult:
 
 def turbulent_plate_case(n=(12, 48, 48), first_spacing: float = 2.0e-6, kind: str = "hex", mach: float = 0.2,
                          reynolds: float = 5.0e6, settings=None, discretization=None, turbulence=None,
-                         device=None) -> TurbulentPlateResult:
+                         device=None, wall: str = "no_slip_adiabatic") -> TurbulentPlateResult:
     """Solve the TMR turbulent flat plate with SA-neg.
 
     Parameters
@@ -106,6 +106,8 @@ def turbulent_plate_case(n=(12, 48, 48), first_spacing: float = 2.0e-6, kind: st
         Model options.
     device : warp.context.Device or str, optional
         Device.
+    wall : str, optional
+        Boundary condition of the plate; ``"wall_function"`` for grids without the viscous sublayer.
 
     Returns
     -------
@@ -125,7 +127,7 @@ def turbulent_plate_case(n=(12, 48, 48), first_spacing: float = 2.0e-6, kind: st
     m = renumber_nodes(m, rcm_order(m))  # ILU(0) needs a bandwidth-reducing order on this grid
     gas = ViscousGas(reynolds=reynolds, reference_temperature=300.0)
     disc = RANSDiscretization(m, FreeStream(mach=mach), gas, turbulence,
-                              {"outflow": "pressure_outlet", "top": "pressure_outlet"},
+                              {"plate": wall, "outflow": "pressure_outlet", "top": "pressure_outlet"},
                               discretization or EulerSettings(shock_capturing=False), device=device)
     # the residual rises while the turbulent boundary layer develops: keep ramping the CFL number through it
     st = settings or PTCSettings(rel_tol=1e-9, max_iterations=300, preconditioner="ilu0", cfl_initial=10.0,

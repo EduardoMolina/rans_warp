@@ -466,7 +466,7 @@ top boundaries brought it back within 2.4 % of Blasius
 energy component of :math:`U_o` depends on :math:`U` differently from
 :math:`U` itself. The strong conditions of viscous runs
 (``no_slip_adiabatic``, ``no_slip_isothermal``, ``dirichlet``) are described
-in :ref:`sec-viscous-terms`.
+in :ref:`sec-viscous-terms`, the ``wall_function`` of RANS runs in :ref:`sec-wall-function`.
 
 .. _sec-viscous-terms:
 
@@ -586,7 +586,9 @@ moves). On isothermal walls the energy equation is replaced as well, by
 * ``dirichlet`` markers replace all equations: :math:`R_i = U_i - U_{b,i}`.
   Their faces carry the far-field flux, which only the free rows of nodes
   shared with other markers see.
-* At nodes shared by several strong markers, no-slip wins over Dirichlet,
+* ``wall_function`` markers (:ref:`sec-wall-function`) replace the SA equation only; their momentum equations are kept
+  and contain the friction.
+* At nodes shared by several strong markers, no-slip wins over wall functions, these over Dirichlet,
   and isothermal over adiabatic.
 
 The replaced rows are linear in :math:`U` and are linearized exactly. They

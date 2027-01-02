@@ -15,6 +15,11 @@ orthogonal, and the cells near both edges are small in both directions.
 have an angle of almost 180 degrees at the sharp trailing edge. The grid lines leave the section along its normal, turned upright behind
 the thickest point so that they do not cross those of the wake, and fan out with the distance. Their angles never decrease from the
 wake to the nose, so neighbouring lines never meet. The wall spacing is the same along the section, at the flat tip and across it.
+
+The tip can also be rounded: half of the grid of the last section is turned about its chord line, from the lower to the upper side. The
+tip is then half a body of revolution, as on the ONERA M6 wing, the wall spacing goes around it unchanged, and no grid lines beyond the
+tip are needed. The cells along the chord line are prisms, with pyramids at the trailing edge. At incidence, the flow around the edges
+of a flat tip expands so strongly that a turbulent transonic case may not converge.
 """
 
 from __future__ import annotations
@@ -229,7 +234,8 @@ def wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose_radius:
 
 
 def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, around: int, wake: int, layers: int, radius: float,
-                         wall_spacing: float, nose_step: float = 2e-4, trailing_step: float = 2e-3) -> np.ndarray:
+                         wall_spacing: float, nose_step: float = 2e-4, trailing_step: float = 2e-3,
+                         wake_spread: float = 0.0) -> np.ndarray:
     """C-grid around a symmetric airfoil of unit chord with a sharp trailing edge.
 
     Parameters
@@ -244,6 +250,10 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
         Size of the cells at the wall in the direction away from it.
     nose_step, trailing_step : float, optional
         Length of the cells along the wall at the nose and at the trailing edge.
+    wake_spread : float, optional
+        About the smallest thickness of the cells in the wake per distance behind the trailing edge (the columns keep their length, which
+        takes up to a tenth away). 0 keeps the thickness of the cells at the wall down to the outer boundary, where they are extremely
+        flat for small ``wall_spacing``.
 
     Returns
     -------
@@ -255,6 +265,8 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
         raise ValueError("a section needs an even number of at least 8 cells around it, 2 layers and a cell along the wake")
     if not 0.0 < wall_spacing < radius / layers:
         raise ValueError("the wall spacing must be positive and smaller than that of even layers")
+    if not 0.0 <= wake_spread < 1.0 / layers:
+        raise ValueError("wake_spread must not be negative and must be smaller than 1 / layers")
     focus, scale, angle, height = _circle_plane(x, z, nose_radius)
     t = np.pi * (1.0 - np.linspace(0.0, 1.0, 8001) ** 2)  # fine points of the upper side, dense at the nose
     zeta = np.exp(_monotone(angle[::-1], height[::-1], t) + 1j * t)
@@ -278,6 +290,10 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
     turn = (fine / (fine + 0.5))[..., None]
     steps = (np.exp(1j * ((1.0 - turn) * near + turn * far)) * (np.diff(d) / sub)[:, None, None]).sum(axis=1)
     upper = np.concatenate([foot[None], foot + np.cumsum(steps, axis=0)])
+    if wake_spread > 0.0:  # the columns of the wake are straight; thicken their thin cells and keep their length
+        behind = foot[half + 1:].real - 1.0
+        size = np.hypot(np.diff(d)[:, None], wake_spread * behind)
+        upper[1:, half + 1:] = foot[half + 1:] + 1j * np.cumsum(size, axis=0) * (radius / size.sum(axis=0))
     upper[:, 0] = upper[:, 0].real
     both = np.concatenate([upper[:, :0:-1].conj(), upper], axis=1)
     return np.stack([both.real, both.imag + 0.0], axis=-1)
@@ -285,8 +301,9 @@ def viscous_section_grid(x: np.ndarray, z: np.ndarray, nose_radius: float, aroun
 
 def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose_radius: float, wall_spacing: float = 2.5e-5,
                       around: int = 112, wake: int = 24, layers: int = 64, span: int = 24, beyond: int = 36, interior: int = 12,
-                      tip_step: float = 5e-4, far: float = 15.0) -> UnstructuredMesh:
-    """Grid of hexahedra for viscous flow around a half wing, with prisms along the edges of the tip interior.
+                      tip_step: float = 5e-4, far: float = 15.0, nose_step: float = 2e-4,
+                      trailing_step: float = 2e-3, tip: str = "flat", wake_spread: float = 0.0) -> UnstructuredMesh:
+    """Grid of hexahedra for viscous flow around a half wing, with a few prisms at the tip.
 
     Parameters
     ----------
@@ -299,13 +316,20 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
     around, wake, layers : int, optional
         Cells of the sections, as in :func:`viscous_section_grid`.
     span, beyond : int, optional
-        Cells along the span on the wing and between the tip and the far field.
+        Cells along the span on the wing and between a flat tip and the far field.
     interior : int, optional
-        Cells across the thickness beyond the tip, refined towards both sides.
+        Cells across the thickness beyond a flat tip, refined towards both sides, or around a round tip from the lower to the upper side.
     tip_step : float, optional
         Span of the last cells on the wing, in root chords.
     far : float, optional
         Distance of the far field, in local chords in the planes of the sections and in root chords along the span.
+    nose_step, trailing_step : float, optional
+        Length of the cells along the wall at both edges in chords, as in :func:`viscous_section_grid`.
+    tip : {"flat", "round"}, optional
+        Shape of the tip. A round one is the last section turned about its chord line; it extends beyond the semispan by half the
+        thickness, and ``beyond`` is not used.
+    wake_spread : float, optional
+        Smallest thickness of the cells in the wake per distance behind the trailing edge, as in :func:`viscous_section_grid`.
 
     Returns
     -------
@@ -315,13 +339,20 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
     Raises
     ------
     ValueError
-        For grid sizes that are too small.
+        For grid sizes that are too small and unknown shapes of the tip.
     """
-    if span < 1 or beyond < 1 or interior < 1:
-        raise ValueError("the grid needs cells along the span, beyond the tip and across the tip")
+    if tip not in ("flat", "round"):
+        raise ValueError(f"the tip must be 'flat' or 'round', not {tip!r}")
+    if span < 1 or interior < 1:
+        raise ValueError("the grid needs cells along the span and across the tip")
+    if tip == "flat" and beyond < 1:
+        raise ValueError("a flat tip needs cells beyond it")
+    if tip == "round" and interior < 2:
+        raise ValueError("a round tip needs at least 2 cells around it")
     c0, half = planform.root_chord, around // 2
-    unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing)
-    on, off = _stations(planform.semispan, span, tip_step * c0, beyond, planform.semispan + far * c0, wall_spacing * c0)
+    unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing, nose_step, trailing_step,
+                                wake_spread)
+    on, off = _stations(planform.semispan, span, tip_step * c0, max(beyond, 1), planform.semispan + far * c0, wall_spacing * c0)
     # numbers: both sides of the wake and the trailing edge are the same nodes
     n = 2 * wake + around + 1
     number = np.arange((layers + 1) * n).reshape(layers + 1, n) - (wake + 1)
@@ -340,6 +371,8 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
         chord = c0 + (planform.tip_chord - c0) * eta
         return np.stack([planform.sweep * eta + chord * p[:, 0], np.full(len(p), y), chord * p[:, 1]], axis=-1)
 
+    if tip == "round":
+        return _round_tip([place(section, y) for y in on], number, wake, half, interior)
     points = [place(section, y) for y in on[:-1]] + [place(section_and_tip, y) for y in np.concatenate([on[-1:], off])]
     quads = np.stack([number[:-1, :-1], number[:-1, 1:], number[1:, 1:], number[1:, :-1]], axis=-1).reshape(-1, 4)
     line = lambda e: np.stack([e[:-1], e[1:]], axis=1)  # noqa: E731
@@ -394,14 +427,97 @@ def _stack(points: list, last: int, quads: np.ndarray, wall: np.ndarray, outer: 
                   "symmetry": [quads + start[0]],
                   "farfield": [side(outer, k) for k in range(n_st - 1)] + [quads + start[-2], cap + start[-2]]}
     tri_faces = {"wing": [caps + start[last]], "symmetry": [], "farfield": [caps + start[-2]]}
+    return _assemble(np.concatenate(points), {CellType.HEX: hexes, CellType.PRISM: prisms}, quad_faces, tri_faces)
+
+
+def _assemble(coords: np.ndarray, cells: dict, quad_faces: dict, tri_faces: dict) -> UnstructuredMesh:
+    """Mesh from lists of cells by type and lists of boundary faces by marker, with all orientations put right."""
     markers = [Marker(m) for m in quad_faces]
     faces, ids = {}, {}
     for ft, groups, nn in ((FaceType.QUAD, quad_faces, 4), (FaceType.TRI, tri_faces, 3)):
         parts = [np.concatenate(g) if g else np.zeros((0, nn), dtype=np.int64) for g in groups.values()]
         faces[ft] = np.concatenate(parts)
         ids[ft] = np.repeat(np.arange(len(parts)), [len(p) for p in parts])
-    coords = np.concatenate(points)
-    cells = {ct: _orient(coords, np.concatenate(c), ct) for ct, c in ((CellType.HEX, hexes), (CellType.PRISM, prisms))}
+    cells = {ct: _orient(coords, np.concatenate(c), ct) for ct, c in cells.items()}
     mesh, _ = orient_boundary_faces(UnstructuredMesh(coords, cells, faces, ids, markers))
     mesh.validate()
     return mesh
+
+
+def _round_tip(points: list, number: np.ndarray, wake: int, half: int, interior: int) -> UnstructuredMesh:
+    """Connect section grids along the span and turn the last one about its chord line around the tip.
+
+    Parameters
+    ----------
+    points : list of numpy.ndarray
+        Points of every station, the last one at the tip.
+    number : numpy.ndarray
+        Nodes of a section ``(layers + 1, 2 * wake + 2 * half + 1)``, as from :func:`viscous_section_grid`, both sides of the wake being
+        the same nodes.
+    wake, half : int
+        Cells along the wake and along one side of the section.
+    interior : int
+        Cells around the tip.
+
+    Notes
+    -----
+    The cell at the wall next to the trailing edge would become a hexahedron with one collapsed edge. It is therefore cut in two along
+    the whole span: the part at the edge becomes a pyramid at the tip, the other one a prism.
+    """
+    n_sec, n_st, centre, te = len(points[0]), len(points), wake + half, half
+    base = (n_st - 1) * n_sec
+    # rings (layer, column from the nose to the end of the wake) of nodes around the chord line, from the lower to the upper side
+    rings = [number[:, centre::-1] + base, number[:, centre:] + base]
+    axis = np.zeros(rings[1].shape, dtype=bool)
+    axis[:, 0] = axis[0, te:] = True
+    upper = points[-1][rings[1] - base]
+    middle, extra = [], []
+    for m in range(1, interior):
+        phi = np.pi * (m / interior - 0.5)
+        ring = rings[1].copy()
+        ring[~axis] = n_st * n_sec + sum(len(e) for e in extra) + np.arange(np.count_nonzero(~axis))
+        x, y, z = upper[~axis].T
+        extra.append(np.stack([x, y + z * np.cos(phi), z * np.sin(phi)], axis=1))
+        middle.append(ring)
+    rings = [rings[0], *middle, rings[1]]
+
+    corners = lambda r: np.stack([r[:-1, :-1], r[:-1, 1:], r[1:, 1:], r[1:, :-1]], axis=-1)  # noqa: E731
+    # the wing: every quadrilateral of a section but the two that are cut
+    quads = corners(number)
+    cut = np.zeros(quads.shape[:2], dtype=bool)
+    cut[0, [wake, wake + 2 * half - 1]] = True
+    (t0, a0, b0, c0), (a1, t1, c1, b1) = quads[0, wake], quads[0, wake + 2 * half - 1]
+    tris = np.array([[t0, a0, c0], [a0, b0, c0], [a1, t1, c1], [a1, c1, b1]])
+    quads = quads[~cut]
+    layer = lambda f, k: np.concatenate([f + k * n_sec, f + (k + 1) * n_sec], axis=1)  # noqa: E731
+    hexes, prisms = ([layer(f, k) for k in range(n_st - 1)] for f in (quads, tris))
+    pyramids = []
+    line = lambda e: np.stack([e[:-1], e[1:]], axis=1)  # noqa: E731
+    side = lambda e, f: np.stack([e[:, 0], e[:, 1], f[:, 1], f[:, 0]], axis=1)  # noqa: E731
+    wall = line(number[0, wake:wake + 2 * half + 1])
+    outer = np.concatenate([line(number[-1]), line(number[:, 0]), line(number[:, -1])])
+    quad_faces = {"wing": [side(wall + k * n_sec, wall + (k + 1) * n_sec) for k in range(n_st - 1)], "symmetry": [quads],
+                  "farfield": [side(outer + k * n_sec, outer + (k + 1) * n_sec) for k in range(n_st - 1)]}
+    tri_faces = {"wing": [], "symmetry": [tris], "farfield": []}
+    # the tip
+    regular = np.ones((axis.shape[0] - 1, axis.shape[1] - 1), dtype=bool)
+    regular[:, 0] = regular[0, te - 1:] = False
+    wedge = lambda e, f: np.concatenate([np.stack([e[:, k], e[:, k + 1], f[:, k + 1]], axis=1) for k in (0, 2)], axis=1)  # noqa: E731
+    for r, q in zip(rings[:-1], rings[1:], strict=True):
+        e, f = corners(r), corners(q)
+        hexes.append(np.concatenate([e[regular], f[regular]], axis=1))
+        nose_e, nose_f = (g[:, 0][:, [0, 1, 3, 2]] for g in (e, f))  # an edge of the chord line ahead of the nose, 0 to 3
+        prisms.append(wedge(nose_e, nose_f))
+        wake_e, wake_f = (g[0, te:][:, [0, 3, 1, 2]] for g in (e, f))  # and in the wake, 0 to 1
+        prisms.append(wedge(wake_e, wake_f))
+        (a, t, c, b), (a_, _, c_, b_) = e[0, te - 1], f[0, te - 1]
+        prisms.append(np.array([[a, c, b, a_, c_, b_]]))
+        pyramids.append(np.array([[a, c, c_, a_, t]]))
+        for name, edge_e, edge_f in (("wing", r[0, :te + 1], q[0, :te + 1]), ("farfield", r[-1], q[-1]), ("farfield", r[:, -1], q[:, -1])):
+            u, v = line(edge_e), line(edge_f)
+            first, second = u[:, 0] == v[:, 0], u[:, 1] == v[:, 1]  # nodes on the chord line
+            quad_faces[name].append(side(u, v)[~first & ~second])
+            tri_faces[name] += [np.stack([u[first, 0], u[first, 1], v[first, 1]], axis=1),
+                                np.stack([u[second, 0], u[second, 1], v[second, 0]], axis=1)]
+    cells = {CellType.HEX: hexes, CellType.PRISM: prisms, CellType.PYR: pyramids}
+    return _assemble(np.concatenate([*points, *extra]), cells, quad_faces, tri_faces)

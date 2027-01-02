@@ -50,7 +50,8 @@ Boundary fluxes :math:`\\hat F` (weak conditions, :class:`BCKind`):
 * ``FARFIELD``: :math:`\\tfrac12(F_n(U) + F_n(U_b)) - \\tfrac12|A_n(U_b)|(U_b - U)`,
   the characteristic flux linearized about the boundary state :math:`U_b`
   (exact for :math:`U = U_b`, upwind in every characteristic);
-* ``SLIP_WALL``: :math:`(0,\\ p\\,\\mathbf n,\\ 0,\\ 0)` (also symmetry planes);
+* ``SLIP_WALL``: :math:`(0,\\ p\\,\\mathbf n,\\ 0,\\ 0)` (also symmetry planes, and ``WALL_FUNCTION``, to which
+  :mod:`rans_warp.discretization.wall_function` adds the friction);
 * ``SUPERSONIC_INFLOW``: :math:`F_n(U_b)`;
 * ``SUPERSONIC_OUTFLOW``: :math:`F_n(U)` (extrapolation);
 * ``PRESSURE_OUTLET``: :math:`F_n(U_o)`, where :math:`U_o` has the density and
@@ -106,6 +107,7 @@ from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = [
     "BCKind",
+    "VISCOUS_WALLS",
     "CGNS_BC_KINDS",
     "CellCoefficients",
     "EulerDiscretization",
@@ -124,6 +126,11 @@ class BCKind(IntEnum):
     NO_SLIP_ISOTHERMAL = 5  #: viscous wall at a given temperature (Navier-Stokes only)
     DIRICHLET = 6  #: strong condition U = U_b on all equations (Navier-Stokes only; verification, inflow profiles)
     PRESSURE_OUTLET = 7  #: subsonic outflow at the static pressure of U_b (density and velocity extrapolated)
+    WALL_FUNCTION = 8  #: adiabatic viscous wall whose shear stress comes from the law of the wall (RANS only)
+
+
+VISCOUS_WALLS = (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL, BCKind.WALL_FUNCTION)
+"""Walls with friction: they define the wall distance and carry the viscous forces."""
 
 
 CGNS_BC_KINDS: dict[str, BCKind] = {
@@ -512,7 +519,7 @@ def _boundary_flux(kind: int, U: vec6d, Ub: vec6d, n: wp.vec3d) -> vec6d:
             Ub, n, Ub - U, wp.float64(0.0))
     if kind == 7:  # pressure outlet: interior density and velocity, boundary pressure
         return flux(_outlet_state(U, Ub), n)
-    if kind == 1 or kind == 4 or kind == 5:  # slip wall; no-slip walls (momentum rows are replaced)
+    if kind == 1 or kind == 4 or kind == 5 or kind == 8:  # slip wall; viscous walls (friction or strong rows come on top)
         m = wp.vec3d(U[1], U[2], U[3])
         p = GAMMA1 * (U[4] - wp.float64(0.5) * wp.dot(m, m) / U[0])
         return vec6d(wp.float64(0.0), p * n[0], p * n[1], p * n[2], wp.float64(0.0), wp.float64(0.0))
@@ -535,7 +542,7 @@ def _boundary_flux_jacobian(kind: int, U: vec6d, Ub: vec6d, n: wp.vec3d) -> mat6
         D[4, 3] = u[2]
         D[4, 4] = wp.float64(0.0)
         return flux_jacobian(Uo, n) * D
-    if kind == 1 or kind == 4 or kind == 5:
+    if kind == 1 or kind == 4 or kind == 5 or kind == 8:
         rho = U[0]
         u = wp.vec3d(U[1], U[2], U[3]) / rho
         dp = vec6d(wp.float64(0.5) * wp.dot(u, u), -u[0], -u[1], -u[2], wp.float64(1.0), wp.float64(0.0)) * GAMMA1
@@ -1200,6 +1207,10 @@ class EulerDiscretization:
                       if v in (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL, BCKind.DIRICHLET)]
             if strong:
                 raise ValueError(f"No-slip walls and Dirichlet markers {strong} need the Navier-Stokes discretization")
+        if not self.turbulent:
+            modeled = [k for k, v in out.items() if v == BCKind.WALL_FUNCTION]
+            if modeled:
+                raise ValueError(f"Wall functions {modeled} need the RANS discretization")
         return out
 
     def set_boundary_state(self, Ub: np.ndarray) -> None:

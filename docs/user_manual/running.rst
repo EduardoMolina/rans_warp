@@ -125,12 +125,12 @@ printed to PDF from the browser.
 A report has the conditions, settings and boundaries of the case; residuals, Krylov
 vectors and CFL number over the steps; CL, CD and CM over the steps and their last
 values with pressure and viscous parts; and :math:`C_p`, :math:`C_f` (magnitude) and
-:math:`y^+` of the first node on the no-slip walls, seen from above and below.
+:math:`y^+` of the first node on the viscous walls (no-slip and wall functions), seen from above and below.
 Symmetry planes, slip walls and the far field are left out. Pointing at a plot shows
 its values, dragging over it zooms, and "Data" below it gives the numbers as a table
 or a CSV file.
 
-``--y`` cuts the no-slip walls at span stations, in grid units, and plots
+``--y`` cuts these walls at span stations, in grid units, and plots
 :math:`C_p` against x as lines that follow the surface from the trailing edge around
 each element (:func:`~rans_warp.post.sections.element_sections`). Slat, main wing and
 flap get their own lines, told apart by the marker names (``SLAT_UPPER``,
@@ -181,8 +181,8 @@ Output files
 RANS runs add the volume fields ``nut`` (:math:`\tilde\nu` in units of
 :math:`\nu_\infty`), ``eddy_viscosity`` (:math:`\mu_t/\mu_\infty`),
 ``wall_distance`` and ``y_plus``, the wall distance of the first node above each
-no-slip wall node in wall units (zero away from the walls;
-:func:`rans_warp.post.wall.wall_y_plus`).
+node of a no-slip wall or wall function in wall units (zero away from the walls;
+:func:`rans_warp.post.wall.wall_y_plus`, with wall functions the :math:`y^+` of the law of the wall).
 
 Case file
 ---------
@@ -293,6 +293,49 @@ DPW-8 (``cases/Oat15a``; the grid is in millimetres):
    cfl_floor_above = 1e-8
    turbulence_scale = 1000.0           # nu_tilde = 1000 eta (as in FUN3D)
 
+.. _sec-using-wall-functions:
+
+Wall functions
+^^^^^^^^^^^^^^
+
+On a grid whose first cells are thicker than the viscous sublayer, give the walls the condition ``wall_function``
+instead of a no-slip condition:
+
+.. code-block:: toml
+
+   [boundaries]
+   wing = "wall_function"              # adiabatic; RANS, steady flow
+   fuselage = "wall_function"
+
+The friction then comes from the law of the wall of the SA model at the first nodes off the wall, for any :math:`y^+`
+from the sublayer to about 300 (:ref:`sec-wall-function`). Markers may be mixed; at shared nodes a no-slip wall wins.
+At the end of a run the log shows the range of :math:`y^+`,
+
+.. code-block:: text
+
+   wall function y+: min 12.3  median 87.4  max 164
+
+and the output files hold ``y_plus`` next to ``skin_friction`` on the walls. If the largest values exceed about 300,
+refine the grid near the wall. Restart files and all solver settings work as with no-slip walls, and so do ``rans-warp adjoint`` and
+``rans-warp design``. ``rans-warp lfd``, ``gaf`` and ``flutter`` do not accept wall functions.
+
+``scripts/onera_m6_rans.py`` is an example with its own grids: the ONERA M6 wing at the conditions of the NASA Turbulence
+Modeling Resource (``cases/onera_m6/wall_function.toml``). It generates hexahedral grids for any nominal :math:`y^+`, runs them
+with the wall function or, below :math:`y^+ = 5`, with a no-slip wall, and prints the forces next to those of other codes:
+
+.. code-block:: bash
+
+   python scripts/onera_m6_rans.py --size coarse --y-plus 50              # 0.09 million nodes
+   python scripts/onera_m6_rans.py --size medium --y-plus 1 50 100 --device cuda:0
+   python scripts/onera_m6_rans.py --size coarse --y-plus 50 --grid-only  # the grid of the case file
+
+The nominal :math:`y^+` assumes a friction coefficient of 0.003 at the root chord. The median found in the flow is about half
+of it (9 to 56, median 25, for a nominal 50 on the ``coarse`` grid), so ask for 100 to get about 50.
+
+Results on the ``coarse`` grids are in :ref:`sec-results-m6-wall-function`. The ``medium`` grids have 0.59 (:math:`y^+ = 50`) and 0.79 million nodes (:math:`y^+ = 1`). Finished runs are kept in
+``cases/onera_m6/output`` and not repeated. The tip is rounded (``tip="round"`` of :func:`~rans_warp.mesh.wing.viscous_wing_mesh`),
+as on the wing of the experiment; with a flat tip, the ``coarse`` cases at :math:`y^+ = 50` did not converge.
+
 Sections
 ^^^^^^^^
 
@@ -327,8 +370,8 @@ Sections
    defaults 1, 1 and the origin), in grid units. Lift is normal to the free
    stream in the :math:`x`-:math:`z` plane, drag along it, and ``CM`` is the
    pitching moment about :math:`y`. Forces are integrated over the
-   ``markers`` listed here; by default over the no-slip walls, or over the
-   slip walls when there is no no-slip wall (Euler runs). Symmetry planes
+   ``markers`` listed here; by default over the viscous walls (no-slip and wall functions), or over the
+   slip walls when there are none (Euler runs). Symmetry planes
    (slip walls of a viscous half model) are therefore left out, as their
    pressure would otherwise enter the side force ``CY``.
 ``[boundaries]``
@@ -337,7 +380,8 @@ Sections
    ``pressure_outlet`` (subsonic outflow at the free-stream static pressure,
    recommended where boundary layers or wakes leave the domain); in viscous runs
    also ``no_slip_adiabatic``, ``no_slip_isothermal`` and ``dirichlet`` (all
-   variables fixed to the boundary state, for verification). Markers not
+   variables fixed to the boundary state, for verification), and in steady RANS runs
+   ``wall_function`` (see :ref:`sec-using-wall-functions`). Markers not
    listed take their condition from the CGNS ``BCType_t``
    (:data:`~rans_warp.discretization.euler.CGNS_BC_KINDS`; in viscous runs
    :data:`~rans_warp.discretization.navier_stokes.NS_CGNS_BC_KINDS`, where the
@@ -345,7 +389,7 @@ Sections
    it from the FUN3D number in the ``.mapbc`` file. SU2 markers have no type, so
    they must all be listed. ``rans-warp mesh-info`` lists the markers of a grid.
 ``[walls.<marker>]``
-   Optional values of a no-slip marker (viscous runs): ``temperature``
+   Optional values of a viscous wall: ``temperature``
    (:math:`T_w/T_\infty`, used by isothermal walls, default 1) and
    ``velocity`` (three components in units of :math:`a_\infty`, default at
    rest).

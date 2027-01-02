@@ -1,8 +1,8 @@
 """HTML report of a finished run, or of an angle-of-attack sweep.
 
 One self-contained file per case, ``<name>_report.html`` in the output directory of the case: conditions and settings,
-residuals, force coefficients over the steps, and Cp, Cf and y+ on the no-slip walls seen from above and below.
-Symmetry planes, slip walls and the far field are left out. With span stations (``--y``, in grid units) also Cp against
+residuals, force coefficients over the steps, and Cp, Cf and y+ on the viscous walls (no-slip and wall functions) seen from above
+and below. Symmetry planes, slip walls and the far field are left out. With span stations (``--y``, in grid units) also Cp against
 x around every element of the wing; slat, main wing and flap are told apart
 (:func:`rans_warp.post.sections.element_sections`; ``--element`` corrects a marker). It opens in any browser, needs no
 network, and is made without a display or a GPU.
@@ -45,7 +45,8 @@ from rans_warp.post.wall import wall_y_plus
 TEMPLATE = Path(__file__).resolve().with_name("report_template.html")
 LEVELS = 4094    # steps between the smallest and the largest value of a picture
 LABEL = {"slat": "Slat", "main": "Main wing", "flap": "Flap"}
-CONDITION = {"no_slip_adiabatic": "no slip, adiabatic", "no_slip_isothermal": "no slip, isothermal", "slip_wall": "slip wall or symmetry",
+VISCOUS = ("no_slip_adiabatic", "no_slip_isothermal", "wall_function")
+CONDITION = {"no_slip_adiabatic": "no slip, adiabatic", "no_slip_isothermal": "no slip, isothermal", "wall_function": "wall function", "slip_wall": "slip wall or symmetry",
              "farfield": "far field", "pressure_outlet": "pressure outlet"}
 # one hue from light to dark (dark mode: from dark to light) for angles, which have an order
 ANGLES = {"light": ("#84b9f3", "#519ced", "#257de0", "#1b64be", "#0e3d7e"), "dark": ("#1757ac", "#2370cd", "#338ced", "#6aabf1", "#cce3fd")}
@@ -63,7 +64,7 @@ class Run:
     case: CaseConfig
     summary: dict
     history: dict[str, np.ndarray]
-    walls: pv.PolyData | None = None  # no-slip walls only
+    walls: pv.PolyData | None = None  # viscous walls only
     conditions: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
@@ -105,7 +106,7 @@ def load_run(path: Path) -> Run:
 
 
 def _read_walls(run: Run) -> None:
-    """The no-slip walls with cp, Cf and y+."""
+    """The viscous walls with cp, Cf and y+."""
     surf = pv.read(run.file("_walls.vtp"))
     names = [str(n) for n in surf.field_data["marker_names"]]
     present = [names[i] for i in np.unique(surf.cell_data["marker"])]
@@ -115,9 +116,9 @@ def _read_walls(run: Run) -> None:
             cf = surf.point_data["skin_friction"] if "skin_friction" in surf.point_data else np.zeros((surf.n_points, 3))
             on = np.isin(surf.point_data["node_id"], nodes)
             run.conditions[m] = "no_slip_adiabatic" if np.any(cf[on] != 0.0, axis=1).mean() > 0.9 else "slip_wall"
-    solid = [m for m in present if run.conditions[m].startswith("no_slip")]
+    solid = [m for m in present if run.conditions[m] in VISCOUS]
     if not solid:
-        run.notes.append("no no-slip walls: no surface plots")
+        run.notes.append("no viscous walls: no surface plots")
         return
     walls = select_markers(surf, solid)
     walls.field_data["marker_names"] = np.array(names)
@@ -205,7 +206,7 @@ def surface_maps(run: Run, stations: list[float], elements: dict[str, str], size
     ny, nx = views["upper"].triangle.shape
     out = {"nx": nx, "ny": ny, "extent": views["upper"].extent, "levels": LEVELS, "names": shown, "stations": stations, "fields": [],
            "mask": {s: pack(np.where(v.triangle >= 0, code[marker[v.triangle]], 0).astype(np.uint8)) for s, v in views.items()},
-           "note": "No-slip walls only, seen along z; both views have the same x and y axes, in grid units. "
+           "note": "Viscous walls only, seen along z; both views have the same x and y axes, in grid units. "
                    + ("Dashed lines: the span stations below. " if stations else "") + "Values beyond the ends of a color scale take the color of the end; "
                    "the ends can be changed in the boxes."}
     for key, label_, title, ramp, mid, note in (
@@ -223,7 +224,7 @@ def surface_maps(run: Run, stations: list[float], elements: dict[str, str], size
         out["fields"].append({"key": key, "label": label_, "title": title, "ramp": ramp, "mid": mid, "note": note, "lim": lim,
                               **{s: encode(a) for s, a in img.items()}})
     if not out["fields"]:
-        run.notes.append("no surface plots: the no-slip walls have no area seen along z")
+        run.notes.append("no surface plots: the viscous walls have no area seen along z")
         return None
     return out
 
@@ -317,7 +318,7 @@ def information(run: Run) -> dict:
                 ["First residual", _power(s["initial_residual"])], ["Last residual", _power(s["residual"])], ["Partitions", str(s["partitions"])],
                 ["Unknowns", s["variables"]], ["Shock capturing", c.discretization.sc_method if c.discretization.shock_capturing else "off"],
                 ["Preconditioner", sv.preconditioner], ["Largest CFL number", _power(sv.cfl_max)]]
-    rows = [[CONDITION.get(k, k.replace("_", " ")), ", ".join(m for m, q in run.conditions.items() if q == k), "yes" if k.startswith("no_slip") else "no"]
+    rows = [[CONDITION.get(k, k.replace("_", " ")), ", ".join(m for m, q in run.conditions.items() if q == k), "yes" if k in VISCOUS else "no"]
             for k in dict.fromkeys(run.conditions.values())]
     return {"tables": [{"title": "Flow", "rows": flow}, {"title": "Grid and reference values", "rows": grid}, {"title": "Run", "rows": numerics}],
             "boundaries": {"title": "Boundaries", "head": ["Condition", "Markers", "In the surface plots"], "right": [False] * 3, "rows": rows},

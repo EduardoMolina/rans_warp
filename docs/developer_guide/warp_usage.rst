@@ -425,6 +425,9 @@ message**. The rules for code that a tape records:
 * **Linear solves and inverses get an analytic adjoint** with
   ``@wp.func_grad``. ``warp.fem.linalg.inverse_qr`` overwrites components and
   is differentiated wrongly with the default options.
+* **Iterative scalar solves too**: the friction of the wall function solves a nonlinear equation by Newton's method in
+  a ``wp.func`` (:func:`~rans_warp.physics.wall_function.sa_wall_factor`), a loop that uses its own result. Its adjoint
+  is the implicit function theorem at the solution, the same expression as in the assembled Jacobian.
 * **Searches need an empty adjoint**: the reverse of the ``while`` loop in
   :func:`~rans_warp.mesh.connectivity.find_block` did not terminate.
 * **``wp.grad`` needs reverse code for nested functions.** In a kernel with

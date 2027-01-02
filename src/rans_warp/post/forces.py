@@ -4,7 +4,7 @@ The pressure force on a wall is :math:`\\int_\\Gamma (p_h - p_\\infty)\\,\\mathb
 with the outward normal of the fluid domain (the free-stream pressure is
 subtracted because the walls of a half model are not closed). It is
 assembled per node, :math:`\\mathbf P_i = \\int \\phi_i (p_h - p_\\infty)\\mathbf n\\,d\\Gamma`,
-so that moments use nodal forces. The viscous force of no-slip walls is the
+so that moments use nodal forces. The viscous force of no-slip walls and wall functions is the
 discrete reaction of
 :meth:`~rans_warp.discretization.navier_stokes.NavierStokesDiscretization.wall_forces`.
 
@@ -18,7 +18,7 @@ direction completing a right-handed set. The pitching moment is the
 
 Every coefficient is a weighted sum of the nodal forces,
 :math:`C = \\sum_i \\boldsymbol\\ell_i\\cdot(\\mathbf P_i - \\mathbf R_i)`, with
-:math:`\\mathbf R_i` the weak-form momentum residual at the no-slip nodes.
+:math:`\\mathbf R_i` the weak-form momentum residual at the nodes of viscous walls.
 :func:`force_derivatives` gives :math:`\\partial C/\\partial U`, the right-hand
 side of an adjoint: the pressure part is a surface integral, the viscous part
 one transposed product with the Jacobian of the weak-form residual.
@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 import warp as wp
 
-from rans_warp.discretization.euler import BCKind
+from rans_warp.discretization.euler import VISCOUS_WALLS, BCKind
 from rans_warp.discretization.linearization import ResidualTape
 from rans_warp.discretization.mesh_derivatives import residual_mesh_transpose
 from rans_warp.mesh.reference import reference_face
@@ -46,8 +46,6 @@ __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coeffi
 
 #: Names of the scalar coefficients.
 COEFFICIENTS = ("CL", "CD", "CY", "CM", "CL_pressure", "CL_viscous", "CD_pressure", "CD_viscous")
-
-_NO_SLIP = (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
 
 
 @dataclass(frozen=True)
@@ -184,8 +182,8 @@ def force_markers(disc, reference: ReferenceValues | None = None, markers: Seque
     if markers is None:
         markers = ref.markers
     if markers is None:
-        no_slip = [n for n, k in disc.bc_kinds.items() if k in _NO_SLIP and counts.get(n, 0)]
-        markers = no_slip or [n for n, k in disc.bc_kinds.items() if k == BCKind.SLIP_WALL and counts.get(n, 0)]
+        viscous = [n for n, k in disc.bc_kinds.items() if k in VISCOUS_WALLS and counts.get(n, 0)]
+        markers = viscous or [n for n, k in disc.bc_kinds.items() if k == BCKind.SLIP_WALL and counts.get(n, 0)]
     else:
         unknown = set(markers) - set(counts)
         if unknown:
@@ -212,7 +210,7 @@ def _pressure(Un: np.ndarray) -> np.ndarray:
 
 
 def _viscous_nodal_forces(disc, U, markers: Sequence[str]) -> np.ndarray:
-    """Viscous forces ``(n_nodes, 3)`` at the no-slip nodes of the markers."""
+    """Viscous forces ``(n_nodes, 3)`` at the nodes of viscous walls on the markers."""
     F = np.zeros((disc.mesh.n_nodes, 3))
     if getattr(disc, "viscous", False) and len(getattr(disc, "wall_nodes", [])):
         _, visc, _ = disc.wall_forces(U)
@@ -238,8 +236,8 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
         Reference area, length and moment center (default: unit values at the origin).
     markers : sequence of str, optional
         Wall markers to integrate over (default: ``reference.markers``, else
-        the no-slip walls with faces, or the slip walls when there is no
-        no-slip wall). In viscous runs slip walls are symmetry planes or
+        the viscous walls (no-slip or wall function) with faces, or the slip walls when
+        there is none). In viscous runs slip walls are symmetry planes or
         inviscid boundaries, whose pressure would otherwise enter the forces
         (the side force of a half model with a symmetry plane, for example).
         The viscous force is taken at the nodes of these markers.
@@ -350,7 +348,7 @@ def reaction_weights(disc, coefficient: str, reference: ReferenceValues | None =
     Returns
     -------
     nodes : numpy.ndarray
-        No-slip nodes of the markers, sorted (empty for inviscid walls and
+        Nodes of viscous walls on the markers, sorted (empty for inviscid walls and
         the pressure part of a coefficient).
     weights : numpy.ndarray
         :math:`\\boldsymbol\\ell_i`, ``(len(nodes), 3)``.

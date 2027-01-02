@@ -46,7 +46,7 @@ default to no-slip), and moving or isothermal walls take per-marker values::
     mach = 0.2
     reynolds = 1.0e4
 
-    [walls.plate]                        # optional, per no-slip marker
+    [walls.plate]                        # optional, per viscous wall
     temperature = 1.0                    # T_w / T_inf (isothermal walls)
     velocity = [0.0, 0.0, 0.0]           # wall velocity / a_inf
 
@@ -77,7 +77,13 @@ separators are ignored, so ``"SA-RC-QCR2000"``, ``"sa-rc-qcr"`` and
     area = 225.0
     length = 7.7778
     moment_center = [6.0726, 0.0, 0.0]
-    markers = ["wing", "fuselage"]       # optional; default: the no-slip walls
+    markers = ["wing", "fuselage"]       # optional; default: the viscous walls
+
+On RANS grids whose first cells are thicker than the viscous sublayer the walls take the condition
+``wall_function`` (adiabatic; :mod:`rans_warp.discretization.wall_function`)::
+
+    [boundaries]
+    wing = "wall_function"
 
 A run continues a previous one from its restart file (written to the output
 directory as ``<name>_restart.h5`` at the end of every run, and every
@@ -263,7 +269,7 @@ class FlowConfig:
 
 @dataclass(frozen=True)
 class WallConfig:
-    """Values of one no-slip marker.
+    """Values of one marker with a no-slip wall or a wall function.
 
     Attributes
     ----------
@@ -509,7 +515,7 @@ class CaseConfig:
         Boundary condition per marker (markers not listed are mapped from
         their CGNS ``bc_type``).
     walls : dict of str to WallConfig
-        Temperature and velocity of no-slip markers (default: at rest, :math:`T_\\infty`).
+        Temperature and velocity of viscous walls (default: at rest, :math:`T_\\infty`).
     discretization : EulerSettings
         Discretization settings.
     solver : PTCSettings
@@ -653,6 +659,9 @@ def parse_case(data: dict, base_dir: str | Path = ".") -> CaseConfig:
         except KeyError:
             raise CaseError(f"Unknown boundary condition {kind!r} for marker {name!r}; "
                             f"choose from {[k.name.lower() for k in BCKind]}") from None
+    modeled = sorted(m for m, k in boundaries.items() if k == BCKind.WALL_FUNCTION)
+    if modeled and flow.equations != "rans":
+        raise CaseError(f"[boundaries] wall_function ({', '.join(modeled)}) needs equations = 'rans'")
 
     if reference.markers is not None and boundaries:
         unknown = set(reference.markers) - set(boundaries)

@@ -21,7 +21,9 @@ _spec.loader.exec_module(base)
 
 # the scheme has no unsteady rotation correction
 DIFFUSIVE = base.CASES["rans-diffusive-wall"]
-base.CASES = {k: c for k, c in base.CASES.items() if (c[1] is None or not c[1].rc) and "wall_energy" not in c[2]}
+# without the options that unsteady flow refuses (their tests: below, and test_wall_function_bc.py)
+base.CASES = {k: c for k, c in base.CASES.items()
+              if (c[1] is None or not c[1].rc) and "wall_energy" not in c[2] and c[0] != "rans-wall-function"}
 base.CASES["rans-everything"] = ("rans", base.SAModel(qcr2000=True), dict(sc_method="pressure", variables="primitive"))
 W = np.array([0.35, -0.2, 0.15])
 

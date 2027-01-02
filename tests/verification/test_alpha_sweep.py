@@ -226,3 +226,27 @@ def test_report_errors_and_older_runs(runs, report, tmp_path, capsys):
     np.testing.assert_allclose(run.walls.point_data["y_plus"][order], expected[same][np.argsort(walls.point_data["node_id"][same])], rtol=1e-6)
     (old / "plate_a0.vtu").unlink()
     assert "y_plus" not in report.load_run(runs / "old.toml").walls.point_data
+
+
+def test_report_of_a_wall_function(tmp_path, report):
+    """Walls with wall functions are in the surface plots, with y+ of the law of the wall, next to no-slip walls."""
+    import pyvista as pv
+    from rans_warp.config.case import load_case
+    from rans_warp.solver.driver import run_case
+
+    mesh = flat_plate_mesh("hex", (3, 6, 8), first_spacing=2e-3)
+    mesh.coords[:] = mesh.coords[:, [0, 2, 1]] * [1.0, -1.0, 1.0]
+    write_mesh(tmp_path / "plate.su2", mesh)
+    (tmp_path / "case.toml").write_text(CASE.replace('plate = "no_slip_adiabatic"', 'plate = "wall_function"').replace(
+        'symmetry = "slip_wall"', 'symmetry = "no_slip_adiabatic"').replace("max_iterations = 6", "max_iterations = 2"))
+    res = run_case(load_case(tmp_path / "case.toml"), verbose=False)
+    disc, field = res.discretization, pv.read(res.files["volume"]).point_data["y_plus"]
+    law, wall = disc.wall_function_nodes, np.isin(np.arange(disc.mesh.n_nodes), disc.wall_nodes)
+    assert 0 < len(law) < np.count_nonzero(wall)
+    np.testing.assert_allclose(field[law], disc.wall_y_plus(res.solution.U), rtol=1e-6)
+    assert np.all(field[wall] > 0.0) and np.all(field[~wall] == 0.0)
+
+    assert report.main([str(tmp_path / "case.toml"), "--size", "60"]) == 0
+    d = _data(res.files["walls"].with_name("plate_a0_report.html"))
+    assert ["wall function", "plate", "yes"] in d["boundaries"]["rows"] and ["no slip, adiabatic", "symmetry", "yes"] in d["boundaries"]["rows"]
+    assert [f["key"] for f in d["maps"]["fields"]] == ["cp", "cf", "y_plus"] and d["maps"]["names"]

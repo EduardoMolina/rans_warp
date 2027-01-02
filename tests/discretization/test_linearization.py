@@ -31,9 +31,11 @@ from rans_warp.types import vec6d
 
 FS = FreeStream(mach=0.7, alpha=5.0, beta=3.0)
 GAS = ViscousGas(reynolds=5.0)
+GAS_WALL_FUNCTION = ViscousGas(reynolds=2.0e4)  # y+ of about 100 on the grids below
 EULER_BCS = ["farfield", "supersonic_outflow", "supersonic_inflow", "slip_wall", "slip_wall", "pressure_outlet"]
 WALL_BCS = ["farfield", "supersonic_outflow", "no_slip_isothermal", "no_slip_adiabatic", "slip_wall",
             "pressure_outlet"]
+WALL_FUNCTION_BCS = [k.replace("no_slip_adiabatic", "wall_function") for k in WALL_BCS]
 
 # name: (equations, SA model, settings); nut_offset 0.5 gives both signs of the SA variable
 CASES = {
@@ -54,6 +56,9 @@ CASES = {
     "ns-diffusive-wall": ("ns", None, dict(sc_method="pressure", viscous_strong_residual=False, wall_energy="diffusive")),
     "rans-diffusive-wall": ("rans", SAModel(), dict(sc_method="pressure", variables="primitive",
                                                     viscous_strong_residual=False, wall_energy="diffusive")),
+    "rans-wall-function": ("rans-wall-function", SAModel(), dict(shock_capturing=False)),
+    "rans-wall-function-primitive": ("rans-wall-function", SAModel(), dict(sc_method="pressure", variables="primitive",
+                                                                           viscous_strong_residual=False)),
     "rans-everything": ("rans", SAModel(rc=True, qcr2000=True), dict(sc_method="pressure", variables="primitive")),
 }
 
@@ -75,12 +80,14 @@ def _disc(name, device, mesh=None):
     kinds = EULER_BCS if eq == "euler" else WALL_BCS
     if eq == "ns-dirichlet":
         kinds = ["dirichlet", *WALL_BCS[1:]]
+    if eq == "rans-wall-function":
+        kinds = WALL_FUNCTION_BCS
     bcs = {mk.name: k for mk, k in zip(m.markers, kinds)}
     if eq == "euler":
         return EulerDiscretization(m, FS, bcs, settings, device)
     walls = dict(wall_temperature=1.2, wall_velocity={m.markers[3].name: (0.3, 0.0, -0.1)}, device=device)
-    if eq == "rans":
-        return RANSDiscretization(m, FS, GAS, model, bcs, settings, **walls)
+    if eq.startswith("rans"):
+        return RANSDiscretization(m, FS, GAS if eq == "rans" else GAS_WALL_FUNCTION, model, bcs, settings, **walls)
     return NavierStokesDiscretization(m, FS, GAS, bcs, settings, **walls)
 
 
@@ -139,7 +146,7 @@ LOCAL_CASES = [n for n, (eq, model, st) in CASES.items()
 
 def test_local_cases():
     assert set(CASES) - set(LOCAL_CASES) == {"ns", "ns-primitive-dirichlet", "rans-conservative", "rans-rc-qcr2000",
-                                             "rans-everything"}
+                                             "rans-wall-function", "rans-everything"}
 
 
 def _column_scaled_error(A, tape, seed=0):
@@ -171,18 +178,19 @@ def test_exact_jacobian(name, device):
     np.testing.assert_allclose(B.values.numpy(), A.values.numpy(), rtol=0, atol=1e-13 * np.abs(A.values.numpy()).max())
 
 
-@pytest.mark.parametrize("name", ["euler-pressure-primitive", "rans-pressure-primitive", "rans-diffusive-wall"])
+@pytest.mark.parametrize("name", ["euler-pressure-primitive", "rans-pressure-primitive", "rans-diffusive-wall",
+                                  "rans-wall-function-primitive"])
 def test_exact_jacobian_partitioned(name, cpu_device):
     """Partitioned products J v equal the serial ones, with one cell layer of overlap."""
     serial = _disc(name, cpu_device)
     m = serial.mesh
     eq, model, st = CASES[name]
-    bcs = {mk.name: k for mk, k in zip(m.markers, EULER_BCS if eq == "euler" else WALL_BCS)}
+    bcs = serial.bc_kinds
     if eq == "euler":
         def factory(part, dev):
             return EulerDiscretization(part.mesh, FS, bcs, EulerSettings(**st), dev)
     else:
-        factory = rans_factory(m, freestream=FS, gas=GAS, turbulence=model, bcs=bcs, settings=EulerSettings(**st),
+        factory = rans_factory(m, freestream=FS, gas=serial.gas, turbulence=model, bcs=bcs, settings=EulerSettings(**st),
                                wall_temperature=1.2, wall_velocity={m.markers[3].name: (0.3, 0.0, -0.1)})
     disc = DistributedDiscretization(partition_mesh(m, 3, overlap=1), factory, [cpu_device] * 3)
     U, v = _state(m.coords), np.random.default_rng(2).normal(size=(m.n_nodes, 6))

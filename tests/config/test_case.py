@@ -239,8 +239,8 @@ moment_center = [0.25, 0.0, 0.0]
 """
 
 
-def test_rans_case(tmp_path):
-    """A few RANS steps on a flat plate: discretization, outputs, forces in the history and summary."""
+def test_rans_case(tmp_path, capsys):
+    """A few RANS steps on a flat plate: discretization, outputs and log, forces in the history and summary."""
     import json
 
     from rans_warp.discretization.rans import RANSDiscretization
@@ -252,7 +252,9 @@ def test_rans_case(tmp_path):
     assert case.flow.equations == "rans" and case.turbulence.ft2 is False and case.turbulence.chi_inf == 3.0
     assert case.flow.gas().sutherland_temperature == 110.33
     assert case.reference.moment_center == (0.25, 0.0, 0.0) and case.discretization.viscous_strong_residual
-    result = run_case(case, verbose=False)
+    result = run_case(case)
+    log = capsys.readouterr().out
+    assert "NOT converged in 4 steps" in log and str(result.files["walls"]) in log and "wall function y+" not in log
     disc = result.discretization
     assert isinstance(disc, RANSDiscretization) and disc.viscous_strong_residual
     assert len(result.solution.history) == 4
@@ -268,6 +270,30 @@ def test_rans_case(tmp_path):
     assert summary["turbulence_model"] == "SA-neg-noft2"
     assert summary["forces"]["CD_viscous"] > 0.0  # skin friction drags the plate
     assert result.forces.CD == pytest.approx(summary["forces"]["CD"])
+
+
+def test_wall_function_case(tmp_path, capsys):
+    """The boundary condition from the case file: y+ in the files and the log, the drag, the slowed-down start."""
+    from rans_warp.mesh.generators import flat_plate_mesh
+
+    write_mesh(tmp_path / "plate.su2", flat_plate_mesh("hex", (3, 6, 8), first_spacing=2e-3))
+    path = tmp_path / "case.toml"
+    path.write_text(RANS_CASE.replace('"no_slip_adiabatic"', '"wall_function"').replace(
+        "[solver]", "[solver]\ninitial_layer = 0.02"))
+    case = load_case(path)
+    assert case.boundaries["plate"] is BCKind.WALL_FUNCTION
+    result = run_case(case)
+    disc = result.discretization
+    y = disc.wall_y_plus(result.solution.U)
+    assert f"wall function y+: min {y.min():.3g}  median {np.median(y):.3g}  max {y.max():.3g}" in capsys.readouterr().out
+    wall = pv.read(result.files["walls"]).point_data
+    assert wall["y_plus"].max() == pytest.approx(y.max()) and np.nanmax(wall["skin_friction"][:, 0]) > 0.0
+    assert result.forces.CD_viscous > 0.0
+    U0 = disc.conservative(initial_state(case, disc))
+    np.testing.assert_array_equal(U0[disc.wall_function_nodes, 1:4], 0.0)
+    path.write_text(NS_CASE.replace('"no_slip_isothermal"', '"wall_function"'))
+    with pytest.raises(CaseError, match="wall_function"):
+        load_case(path)
 
 
 @pytest.mark.parametrize("variables", ["conservative", "primitive"])

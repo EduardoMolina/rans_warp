@@ -14,7 +14,7 @@ import warp as wp
 
 from rans_warp.config.case import CaseConfig
 from rans_warp.discretization.distributed import DistributedDiscretization, global_wall_distance, required_overlap
-from rans_warp.discretization.euler import BCKind, EulerDiscretization
+from rans_warp.discretization.euler import VISCOUS_WALLS, BCKind, EulerDiscretization
 from rans_warp.discretization.navier_stokes import NavierStokesDiscretization
 from rans_warp.discretization.rans import RANSDiscretization
 from rans_warp.io.mesh_io import read_mesh
@@ -289,6 +289,7 @@ def initial_state(case: CaseConfig, disc):
     U = disc.conservative(X)
     d = np.asarray(disc.wall_distance)
     f = np.where(d > 0.0, np.tanh(d / case.initial_layer), 1.0)  # wall nodes keep their strong values
+    f[disc.wall_function_nodes] = 0.0  # their velocity is an unknown
     kinetic = 0.5 * np.sum(U[:, 1:4] ** 2, axis=1) / U[:, 0]
     U[:, 4] += (f**2 - 1.0) * kinetic
     U[:, 1:4] *= f[:, None]
@@ -312,7 +313,8 @@ def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
     -------
     dict of str to numpy.ndarray
         Flow fields (:func:`rans_warp.post.fields.flow_fields`); eddy viscosity and wall distance for RANS, the
-        skin friction of no-slip walls and, for RANS, ``y_plus`` of the first nodes above them.
+        skin friction of viscous walls and, for RANS, ``y_plus`` of the first nodes above them (the one of the
+        law of the wall where there are wall functions).
     """
     fs = disc.freestream
     Uc = disc.conservative(U)
@@ -330,6 +332,8 @@ def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
         if getattr(disc, "turbulent", False):
             fields["y_plus"] = wall_y_plus(disc.mesh.cells.values(), disc.wall_distance, fields["density"],
                                            fields["pressure"], cf, case.flow.gas(), fs.gamma)
+            if len(disc.wall_function_nodes):
+                fields["y_plus"][disc.wall_function_nodes] = disc.wall_y_plus(U)
     return fields
 
 
@@ -376,7 +380,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         from dataclasses import replace
 
         solver = replace(solver, verbose=True)
-    wall_kinds = (BCKind.SLIP_WALL, BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL)
+    wall_kinds = (BCKind.SLIP_WALL, *VISCOUS_WALLS)
     walls = [n for n, k in disc.bc_kinds.items() if k in wall_kinds and mesh.marker_face_counts().get(n, 0)]
     every = case.output.force_interval
 
@@ -437,6 +441,9 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         print(f"{state} in {len(result.history)} steps, residual {result.residual:.3e}, {seconds:.1f} s")
         if forces:
             print("  " + "  ".join(f"{k} {v:.6f}" for k, v in forces.as_dict().items()))
+        if "y_plus" in fields and len(disc.wall_function_nodes):
+            y = fields["y_plus"][disc.wall_function_nodes]
+            print(f"  wall function y+: min {y.min():.3g}  median {np.median(y):.3g}  max {y.max():.3g}")
         for k, v in files.items():
             print(f"  {k}: {v}")
     return RunResult(mesh, disc, result, files, seconds, forces)

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import warp as wp
 
-from rans_warp.discretization.euler import BCKind, EulerDiscretization
+from rans_warp.discretization.euler import VISCOUS_WALLS, EulerDiscretization
 from rans_warp.linalg.distributed import DistributedLayout, DistributedMatrix, DistributedVector, PerPart
 from rans_warp.mesh.partition import Partition, PartitionedMesh
 from rans_warp.types import vec6d
@@ -78,10 +78,10 @@ def rans_factory(mesh, device=None, **kwargs) -> Callable[[Partition, wp.context
 
 
 def global_wall_distance(mesh, bcs=None, device=None) -> np.ndarray:
-    """Distance of every node to the no-slip walls of the global mesh.
+    """Distance of every node to the viscous walls of the global mesh.
 
-    The walls are the markers that the viscous discretizations treat as
-    no-slip walls (explicit ``bcs`` first, then the CGNS ``bc_type``).
+    The walls are the markers that the RANS discretization treats as no-slip walls
+    or wall functions (explicit ``bcs`` first, then the CGNS ``bc_type``).
 
     Parameters
     ----------
@@ -100,11 +100,11 @@ def global_wall_distance(mesh, bcs=None, device=None) -> np.ndarray:
     from rans_warp.discretization.navier_stokes import NavierStokesDiscretization  # noqa: PLC0415
     from rans_warp.mesh.wall_distance import wall_distance  # noqa: PLC0415
 
-    probe = SimpleNamespace(mesh=mesh, cgns_bc_kinds=NavierStokesDiscretization.cgns_bc_kinds, viscous=True)
+    probe = SimpleNamespace(mesh=mesh, cgns_bc_kinds=NavierStokesDiscretization.cgns_bc_kinds, viscous=True,
+                            turbulent=True)
     kinds = NavierStokesDiscretization._resolve_bcs(probe, bcs or {})
     counts = mesh.marker_face_counts()
-    walls = [n for n, k in kinds.items()
-             if k in (BCKind.NO_SLIP_ADIABATIC, BCKind.NO_SLIP_ISOTHERMAL) and counts.get(n, 0)]
+    walls = [n for n, k in kinds.items() if k in VISCOUS_WALLS and counts.get(n, 0)]
     if not walls:
         return np.full(mesh.n_nodes, np.inf)
     return wall_distance(mesh, walls, wp.get_device(device))
@@ -203,17 +203,26 @@ class DistributedDiscretization:
 
     @property
     def wall_markers(self) -> list:
-        """list of str: No-slip markers."""
+        """list of str: Markers of viscous walls."""
         return list(getattr(self.parts[0], "wall_markers", []))
 
     @property
     def wall_nodes(self) -> np.ndarray:
-        """numpy.ndarray: Global no-slip wall nodes (sorted), as the serial discretization numbers them."""
+        """numpy.ndarray: Global nodes of viscous walls (sorted), as the serial discretization numbers them."""
         if self._wall_nodes is None:
-            nodes = [p.global_nodes[d.wall_nodes[d.wall_nodes < p.n_owned]]
-                     for p, d in zip(self.pmesh.parts, self.parts) if hasattr(d, "wall_nodes")]
-            self._wall_nodes = np.sort(np.concatenate(nodes)).astype(np.int32) if nodes else np.zeros(0, np.int32)
+            self._wall_nodes = self._global_nodes("wall_nodes")
         return self._wall_nodes
+
+    @property
+    def wall_function_nodes(self) -> np.ndarray:
+        """numpy.ndarray: Global nodes with a wall function (sorted)."""
+        return self._global_nodes("wall_function_nodes")
+
+    def _global_nodes(self, name: str) -> np.ndarray:
+        """Union of the owned nodes in an attribute of the partitions, in the global numbering."""
+        nodes = [p.global_nodes[getattr(d, name)[getattr(d, name) < p.n_owned]]
+                 for p, d in zip(self.pmesh.parts, self.parts) if hasattr(d, name)]
+        return np.sort(np.concatenate(nodes)).astype(np.int32) if nodes else np.zeros(0, np.int32)
 
     @property
     def wall_distance(self) -> np.ndarray:
@@ -251,6 +260,14 @@ class DistributedDiscretization:
             idx = np.array([pos[int(g)] for g in part.global_nodes[d.wall_nodes[own]]], dtype=np.int64)
             P[idx], V[idx], A[idx] = p_[own], v_[own], a_[own]
         return P, V, A
+
+    def wall_y_plus(self, X: DistributedVector) -> np.ndarray:
+        """:math:`y^+` of the first nodes off the wall per node of :attr:`wall_function_nodes` (see the serial method)."""
+        y = np.zeros(self.mesh.n_nodes)
+        for part, d, x in zip(self.pmesh.parts, self.parts, X.parts):
+            own = d.wall_function_nodes < part.n_owned
+            y[part.global_nodes[d.wall_function_nodes[own]]] = d.wall_y_plus(x)[own]
+        return y[self.wall_function_nodes]
 
     @property
     def patterns(self) -> list:

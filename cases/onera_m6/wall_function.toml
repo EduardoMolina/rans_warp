@@ -1,0 +1,66 @@
+# Turbulent ONERA M6 wing with wall functions: case 2308 of the NASA Turbulence Modeling Resource
+# (M 0.84, alpha 3.06 deg, Re 14.6e6 on the root chord, 540 R, SA-neg, Pr 0.72, Pr_t 0.9, nu_tilde_inf = 3 nu_inf;
+# https://turbmodels.larc.nasa.gov/onerawingnumerics_val.html). Lengths in root chords.
+# Grid: python scripts/onera_m6_rans.py --size coarse --y-plus 50 --grid-only
+# Run:  rans-warp run cases/onera_m6/wall_function.toml [--device cuda:0]
+# The same script runs other sizes and first spacings, with either wall condition, and compares them.
+
+[mesh]
+file = "m6_coarse_y50.su2"
+reorder = "rcm"
+
+[flow]
+equations = "rans"
+mach = 0.84
+alpha = 3.06
+reynolds = 14.6e6
+reference_temperature = 300.0
+sutherland_temperature = 110.4
+prandtl = 0.72
+
+[turbulence]
+model = "sa-neg"
+chi_inf = 3.0
+prandtl_turbulent = 0.9
+
+[boundaries]
+wing = "wall_function"                   # the script uses "no_slip_adiabatic" for y+ below 5
+symmetry = "slip_wall"
+farfield = "farfield"
+
+[reference]                              # as in the TMR
+area = 1.15315084119231
+length = 0.801672958512342
+moment_center = [0.0, 0.0, 0.0]
+markers = ["wing"]
+
+[discretization]
+variables = "primitive"
+shock_capturing = true
+sc_method = "pressure"
+sc_pressure_kappa = 0.5
+sc_pressure_ramp = [0.05, 0.2]
+viscous_strong_residual = false
+
+[solver]
+controller = "ahrabi"
+cfl_initial = 1.0
+cfl_beta = 1.5
+omega_min = 0.1
+max_change = 0.2
+linear_tol = 1e-3
+linear_restart = 100
+linear_maxiter = 100
+preconditioner = "iluk"
+ilu_fill = 1
+cfl_cap = 1000.0
+jfnk_below = 1.0
+jfnk_epsilon = 1.5e-6
+jfnk_norm = "scaled"
+max_iterations = 300
+rel_tol = 1e-8
+turbulence_scale = 1000.0
+
+[output]
+directory = "output"
+name = "m6_coarse_y50"
