@@ -76,7 +76,14 @@ def compact_clusters(coords: np.ndarray, size: int) -> tuple[np.ndarray, int]:
         Cluster of every point (``int32``).
     n_clusters : int
         Number of clusters.
+
+    Raises
+    ------
+    ValueError
+        For ``size < 1``.
     """
+    if size < 1:
+        raise ValueError(f"the cluster size must be at least 1, got {size}")
     cluster = np.zeros(len(coords), dtype=np.int32)
     count = 0
     todo = [(np.arange(len(coords), dtype=np.int32), np.asarray(coords, dtype=np.float64))] if len(coords) else []

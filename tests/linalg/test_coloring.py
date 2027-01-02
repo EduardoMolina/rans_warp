@@ -60,6 +60,8 @@ def test_compact_clusters():
     assert len(counts) == n and counts.max() <= 20 and counts.min() >= 10
     height = [np.ptp(x[c == k, 2]) for k in range(n)]
     assert min(height) > 0.5e-3
+    with pytest.raises(ValueError):
+        compact_clusters(x, 0)
 
 
 def test_levels_do_not_grow_with_the_grid():
