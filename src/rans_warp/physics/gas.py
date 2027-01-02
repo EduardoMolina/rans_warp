@@ -1,10 +1,19 @@
-"""Calorically perfect gas, nondimensionalization and the free-stream state.
+"""Calorically perfect gases, nondimensionalization and the free-stream state.
 
 All flow quantities are nondimensional (see the theory manual, *Governing
 equations*): density by :math:`\\rho_\\infty`, velocity by the free-stream
 speed of sound :math:`a_\\infty`, pressure by :math:`\\rho_\\infty a_\\infty^2`.
 The free stream is then :math:`\\rho = 1`, :math:`p = 1/\\gamma`,
 :math:`a = 1`, :math:`|\\mathbf u| = M_\\infty`.
+
+A gas enters through its ratio of specific heats :math:`\\gamma`, its Prandtl
+number and the constant of Sutherland's law. :data:`FLUIDS` holds air and the
+two heavy gases of the NASA Transonic Dynamics Tunnel.
+
+In the device kernels :math:`\\gamma` is a constant of the compiled code.
+:func:`use_gamma` selects it, and every discretization calls it with the value
+of its free stream before it launches kernels. Warp compiles the kernels once
+per value and keeps every version in its kernel cache.
 
 The conversions below work on NumPy arrays of shape ``(..., 6)`` (states) or
 ``(..., 3)`` (velocities); the device kernels use the ``@wp.func`` versions in
@@ -13,25 +22,143 @@ The conversions below work on NumPy arrays of shape ``(..., 6)`` (states) or
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 import numpy as np
+import warp as wp
 
 from rans_warp.types import NVAR
 
 __all__ = [
+    "FLUIDS",
     "GAMMA",
+    "Fluid",
     "FreeStream",
     "conservative_to_primitive",
     "entropy",
+    "find_fluid",
+    "kernel_constants",
+    "kernel_gamma",
     "mach_number",
     "pressure",
     "primitive_to_conservative",
     "sound_speed",
+    "use_gamma",
 ]
 
 #: Ratio of specific heats of air.
 GAMMA: float = 1.4
+
+
+@dataclass(frozen=True)
+class Fluid:
+    """Properties of a calorically perfect gas.
+
+    Attributes
+    ----------
+    gamma : float
+        Ratio of specific heats.
+    prandtl : float
+        Laminar Prandtl number.
+    sutherland_temperature : float
+        Constant of Sutherland's law in kelvin.
+    """
+
+    gamma: float
+    prandtl: float
+    sutherland_temperature: float
+
+
+#: Gases a case can name (``[flow] fluid``). R-134a (95 % pure, the rest air) and R-12 are the test gases of the NASA Transonic Dynamics
+#: Tunnel, since 1996 and before, at the conditions of the Benchmark Supercritical Wing tests: :cite:t:`heeg2015`, table 4. Their ratio
+#: of specific heats depends on temperature and pressure: that table has 1.113 and 1.116 for its two conditions in R-134a.
+FLUIDS: dict[str, Fluid] = {
+    "air": Fluid(GAMMA, 0.72, 110.4),
+    "r134a": Fluid(1.113, 0.683, 243.37),  # 438.07 R
+    "r12": Fluid(1.136, 0.755, 251.18),  # 452.13 R
+}
+
+
+def find_fluid(name: str) -> tuple[str, Fluid]:
+    """A gas of :data:`FLUIDS` by name.
+
+    Parameters
+    ----------
+    name : str
+        Its name; case and hyphens are ignored (``"R-134a"``).
+
+    Returns
+    -------
+    key : str
+        The name in :data:`FLUIDS`.
+    fluid : Fluid
+        Its properties.
+
+    Raises
+    ------
+    ValueError
+        For an unknown gas.
+    """
+    key = str(name).lower().replace("-", "")
+    if key not in FLUIDS:
+        raise ValueError(f"unknown fluid {name!r}; choose from {list(FLUIDS)}")
+    return key, FLUIDS[key]
+
+
+def _constants(gamma: float) -> dict:
+    return {"GAMMA": wp.constant(wp.float64(gamma)), "GAMMA1": wp.constant(wp.float64(gamma - 1.0))}
+
+
+_selected = {"gamma": GAMMA, "constants": _constants(GAMMA)}
+
+
+def kernel_gamma() -> float:
+    """The ratio of specific heats that kernels launched now use."""
+    return _selected["gamma"]
+
+
+def kernel_constants() -> tuple:
+    """:math:`\\gamma` and :math:`\\gamma-1` for the kernels, to be bound to the module globals ``GAMMA`` and ``GAMMA1``.
+
+    :func:`use_gamma` replaces these objects in every module that holds them under those names, also where they were imported from
+    another module. Under another name they would keep the old value.
+    """
+    return tuple(_selected["constants"].values())
+
+
+def use_gamma(gamma: float) -> None:
+    """Select the ratio of specific heats of the device kernels.
+
+    Nothing happens if it is selected already. Otherwise the kernels are loaded again at their next launch, from the kernel cache or
+    after compiling them (once per value). The selection holds for the whole process, for kernels of all devices.
+
+    Parameters
+    ----------
+    gamma : float
+        Ratio of specific heats, above 1.
+
+    Raises
+    ------
+    ValueError
+        If it is not above 1.
+    """
+    gamma = float(gamma)
+    if gamma == _selected["gamma"]:
+        return
+    if not 1.0 < gamma < float("inf"):
+        raise ValueError(f"gamma must be above 1, got {gamma:g}")
+    old, new = _selected["constants"], _constants(gamma)
+    stale = set()
+    for module in list(sys.modules.values()):
+        names = getattr(module, "__dict__", {})
+        for key, value in new.items():
+            if names.get(key) is old[key]:
+                names[key] = value
+        stale.update(v.module for v in list(names.values()) if isinstance(v, wp.Kernel))
+    for module in stale:  # Warp hashes the constants of a module again, and builds or loads the version that belongs to them
+        module.mark_modified()
+    _selected.update(gamma=gamma, constants=new)
 
 
 def primitive_to_conservative(rho, vel, p, nut=0.0, gamma: float = GAMMA) -> np.ndarray:
@@ -201,6 +328,8 @@ class FreeStream:
     def __post_init__(self):
         if not self.mach >= 0.0:
             raise ValueError("mach must be non-negative")
+        if not 1.0 < self.gamma < float("inf"):
+            raise ValueError("gamma must be above 1")
 
     @property
     def velocity(self) -> np.ndarray:

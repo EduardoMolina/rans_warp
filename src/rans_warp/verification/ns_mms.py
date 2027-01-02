@@ -88,7 +88,7 @@ class NavierStokesManufacturedSolution(EulerManufacturedSolution):
 
     def viscous_flux(self, x: np.ndarray) -> np.ndarray:
         """:math:`F^v_j(U(\\mathbf x), \\nabla U(\\mathbf x))`, shape ``(n, 3, 6)``."""
-        return viscous_flux_numpy(self.state(x), self.state_gradient(x), self.gas, self.mach)
+        return viscous_flux_numpy(self.state(x), self.state_gradient(x), self.gas, self.mach, gamma=self.gamma)
 
     def source(self, x: np.ndarray) -> np.ndarray:
         """Source :math:`\\partial_j (F_j - F^v_j)`, shape ``(n, 6)``."""
@@ -204,7 +204,7 @@ def ns_convergence_study(kind: str, ns=(4, 8), ms: NavierStokesManufacturedSolut
     result = ConvergenceResult(kind)
     for n in ns:
         m = box_mesh(kind, n, perturb=perturb, seed=n)
-        disc = NavierStokesDiscretization(m, FreeStream(mach=ms.mach), ms.gas,
+        disc = NavierStokesDiscretization(m, FreeStream(mach=ms.mach, gamma=ms.gamma), ms.gas,
                                           {mk.name: boundary for mk in m.markers},
                                           EulerSettings(shock_capturing=False, variables=variables), device=device)
         Ue = ms.state(m.coords)
@@ -292,7 +292,7 @@ def couette_convergence_study(kind: str, ns=(4, 8), flow: CouetteFlow | None = N
         div, lengths = [2, 2, 2], [0.25 * H, 0.25 * H, 0.25 * H]
         div[normal_axis], lengths[normal_axis] = n, H
         m = box_mesh(kind, tuple(div), lengths=tuple(lengths))
-        disc = NavierStokesDiscretization(m, FreeStream(mach=mach), gas, bcs,
+        disc = NavierStokesDiscretization(m, FreeStream(mach=mach, gamma=flow.gamma), gas, bcs,
                                           wall_temperature={lo: flow.t_lower, hi: flow.t_upper},
                                           wall_velocity={hi: (flow.wall_velocity, 0.0, 0.0)},
                                           settings=EulerSettings(variables=variables),

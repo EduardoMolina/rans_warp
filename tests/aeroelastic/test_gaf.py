@@ -42,6 +42,16 @@ def rans(tmp_path_factory):
     return runs._setup(tmp_path_factory.mktemp("rans"), runs.RANS + LFD, mesh)
 
 
+@pytest.fixture(scope="module")
+def euler_r134a(tmp_path_factory):
+    return runs._setup(tmp_path_factory.mktemp("euler_r134a"), runs.in_r134a(runs.EULER + LFD), bump_mesh("hex", (18, 6), bump_height=0.08))
+
+
+@pytest.fixture(scope="module")
+def laminar_r134a(tmp_path_factory):
+    return runs._setup(tmp_path_factory.mktemp("laminar_r134a"), runs.in_r134a(runs.LAMINAR + LFD), flat_plate_mesh("hex", (3, 6, 6)))
+
+
 def _wave(x):
     """A wall motion that is not rigid; small at the ends of the wall."""
     return np.stack([0.0 * x[:, 0], 0.0 * x[:, 0], np.sin(2.0 * x[:, 0]) * np.exp(-x[:, 0] ** 2)], axis=1)
@@ -78,7 +88,7 @@ def _nodal_forces(disc, X, nodes):
 MARKERS = {False: ("ymin",)}
 
 
-@pytest.mark.parametrize("flow", ["euler", "laminar", "rans"])
+@pytest.mark.parametrize("flow", ["euler", "laminar", "rans", "euler_r134a", "laminar_r134a"])
 def test_consistent_with_coefficients(flow, request):
     """Plunge and pitch rows are the lift, drag and moment of the same motions, at any frequency, whatever moves."""
     _, case, res = request.getfixturevalue(flow)
@@ -107,7 +117,7 @@ def test_consistent_with_coefficients(flow, request):
             assert r2.coefficients["pitch_viscous"] == pytest.approx(M * ref.length - arm, abs=2e-7 * scale)
 
 
-@pytest.mark.parametrize("flow", ["euler", "laminar"])
+@pytest.mark.parametrize("flow", ["euler", "laminar", "euler_r134a", "laminar_r134a"])
 def test_steady_derivatives(flow, request):
     """At zero frequency the matrix is the derivative of the generalized forces of converged flows on displaced meshes."""
     _, case, res = request.getfixturevalue(flow)
@@ -169,7 +179,7 @@ def test_commands(euler, tmp_path, capsys):
         assert cli(["gaf", str(toml.with_name(f"{name}.toml")), "--state", state]) == 0
         result[name] = load_gaf(case.output.directory / f"{name}_gaf.json")
     a, b = result["rigid"], result["points"]
-    assert a.modes == ("plunge", "pitch") and a.converged and a.length == 1000.0 * case.reference.length
+    assert a.modes == ("plunge", "pitch") and a.gamma == 1.4 and a.converged and a.length == 1000.0 * case.reference.length
     np.testing.assert_allclose(a.matrices, b.matrices, rtol=1e-7, atol=1e-7 * np.abs(a.matrices).max())
     assert np.all(a.matrices[0].imag == 0.0) and np.any(np.abs(a.matrices[1].imag) > 0.0)
     # units: forces in grid units times powers of the length ratio
@@ -208,6 +218,8 @@ def test_commands(euler, tmp_path, capsys):
     c = load_case(toml.with_name("rigid.toml"))
     with pytest.raises(CaseError, match="Mach"):
         run_flutter(replace(c, flow=replace(c.flow, mach=0.5)), verbose=False)
+    with pytest.raises(CaseError, match="gamma = 1.4, the case has 1.113"):
+        run_flutter(replace(c, flow=replace(c.flow, fluid="r134a", gamma=None)), verbose=False)
     with pytest.raises(CaseError, match=r"no \[flutter\]"):
         run_flutter(replace(c, flutter=None), verbose=False)
 
@@ -232,3 +244,30 @@ def test_config_errors(section, values, text, tmp_path):
         data[section] = {"structure": "s.json"} | values
     with pytest.raises(CaseError, match=text):
         parse_case(data, tmp_path)
+
+
+def test_commands_in_r134a(euler_r134a, capsys):
+    """The commands with another gas: it is printed and written to the files, and the forces of air are refused."""
+    toml, case, res = euler_r134a
+    assert res.discretization.freestream.gamma == 1.113 and case.flow.prandtl == 0.683
+    summary = json.loads(Path(res.files["summary"]).read_text())
+    assert summary["fluid"] == "r134a" and summary["gamma"] == 1.113
+    _write_structure(toml.with_name("rigid.json"), res.discretization, case)
+    path = toml.with_name("rigid.toml")
+    path.write_text(toml.read_text().replace('name = "run"', 'name = "rigid"') + AERO.format(file="rigid.json"))
+    assert cli(["gaf", str(path), "--state", str(case.output.restart_file)]) == 0
+    forces = case.output.directory / "rigid_gaf.json"
+    assert load_gaf(forces).gamma == 1.113
+    assert cli(["flutter", str(path)]) == 0
+    capsys.readouterr()
+    # a file without the gas is from a version that had only air
+    data = json.loads(forces.read_text())
+    del data["gamma"]
+    forces.write_text(json.dumps(data))
+    assert load_gaf(forces).gamma == 1.4
+    assert cli(["flutter", str(path)]) == 2
+    assert "gamma = 1.4, the case has 1.113" in capsys.readouterr().err
+    # so is the steady flow of another gas
+    path.write_text(path.read_text().replace('"r134a"', '"r12"'))
+    assert cli(["gaf", str(path), "--state", str(case.output.restart_file)]) == 2
+    assert "gamma = 1.113, the run uses 1.136" in capsys.readouterr().err

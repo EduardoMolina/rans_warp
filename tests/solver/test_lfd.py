@@ -60,7 +60,13 @@ def rans(tmp_path_factory):
     return runs._setup(tmp_path_factory.mktemp("rans"), runs.RANS + LFD, mesh)
 
 
-@pytest.mark.parametrize("flow", ["euler", "laminar", "rans"])
+@pytest.fixture(scope="module")
+def rans_r134a(tmp_path_factory):
+    mesh = flat_plate_mesh("hex", (4, 8, 15), length=2.0, upstream=0.33, height=1.0, beta_x=2.0, first_spacing=5e-6)
+    return runs._setup(tmp_path_factory.mktemp("rans_r134a"), runs.in_r134a(runs.RANS + LFD), mesh)
+
+
+@pytest.mark.parametrize("flow", ["euler", "laminar", "rans", "rans_r134a"])
 def test_gate(flow, request, capsys):
     toml, _, _ = request.getfixturevalue(flow)
     capsys.readouterr()
@@ -208,16 +214,16 @@ def test_run_and_command_line(laminar, tmp_path, capsys):
     assert cli(["lfd", str(toml), "--quiet", "--modes", "roll"]) == 2
 
 
-def test_pressure_of_the_unknowns(euler, laminar):
+def test_pressure_of_the_unknowns(euler, laminar, rans_r134a):
     """The complex pressure from both sets of unknowns against differences of the pressure."""
     from rans_warp.post.forces import _pressure
     from rans_warp.solver.lfd import pressure_perturbation
 
-    for _, _, res in (euler, laminar):
+    for _, _, res in (euler, laminar, rans_r134a):
         d, X = res.discretization, res.solution.U
         dX = np.random.default_rng(0).normal(size=X.numpy().shape) * np.abs(X.numpy()).mean(axis=0)
         h = 1e-5
-        p = [_pressure(d.conservative(X.numpy() + s * h * dX)) for s in (1, -1)]
+        p = [_pressure(d.conservative(X.numpy() + s * h * dX), d.freestream.gamma) for s in (1, -1)]
         np.testing.assert_allclose(pressure_perturbation(d, X, (1 + 2j) * dX),
                                    (1 + 2j) * (p[0] - p[1]) / (2 * h) / d.freestream.dynamic_pressure, rtol=1e-6, atol=1e-8)
 

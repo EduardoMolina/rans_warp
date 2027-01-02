@@ -53,7 +53,7 @@ from rans_warp.discretization.navier_stokes import NavierStokesDiscretization, _
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.wall_distance import wall_distance as compute_wall_distance
-from rans_warp.physics.gas import FreeStream
+from rans_warp.physics.gas import FreeStream, use_gamma
 from rans_warp.physics.inviscid import GAMMA1, flux_divergence, flux_tensor_tangent
 from rans_warp.physics.sa_neg import SAModel, sa_eddy_viscosity, sa_source, sa_source_partials
 from rans_warp.physics.variables import (
@@ -667,6 +667,7 @@ class RANSDiscretization(NavierStokesDiscretization):
         numpy.ndarray
             ``float64`` per node.
         """
+        use_gamma(self.freestream.gamma)
         out = wp.empty(self.mesh.n_nodes, dtype=wp.float64, device=self.device)
         wp.launch(_eddy_viscosity_kernel, dim=self.mesh.n_nodes, inputs=[U, self._vs, self.viscous_params], outputs=[out],
                   device=self.device)

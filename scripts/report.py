@@ -305,7 +305,8 @@ def information(run: Run) -> dict:
     flow = [["Equations", {"rans": "RANS", "navier_stokes": "Navier-Stokes, laminar", "euler": "Euler"}[f.equations]]]
     if s.get("turbulence_model"):
         flow += [["Turbulence model", s["turbulence_model"]], ["Free-stream ν̃/ν", _num(c.turbulence.chi_inf)]]
-    flow += [["Mach number", _num(f.mach)], ["Angle of attack", f"{_num(f.alpha)}°"], ["Sideslip", f"{_num(f.beta)}°"]]
+    flow += [["Gas", {"air": "air", "r134a": "R-134a", "r12": "R-12"}[f.fluid]], ["Ratio of specific heats", _num(f.gamma)],
+             ["Mach number", _num(f.mach)], ["Angle of attack", f"{_num(f.alpha)}°"], ["Sideslip", f"{_num(f.beta)}°"]]
     if f.viscous:
         flow += [["Reynolds number", f"{_power(f.reynolds, 3)} per grid unit"], ["", f"{_power(f.reynolds * ref.length, 3)} on the reference length"],
                  ["Free-stream temperature", f"{_num(f.reference_temperature)} K"], ["Prandtl number", _num(f.prandtl)]]

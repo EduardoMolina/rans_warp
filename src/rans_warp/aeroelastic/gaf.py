@@ -29,6 +29,7 @@ from rans_warp.aeroelastic.transfer import Transfer
 from rans_warp.config.case import CaseConfig, CaseError
 from rans_warp.io.pyvista_io import write_boundary
 from rans_warp.mesh.mesh import UnstructuredMesh
+from rans_warp.physics.gas import GAMMA
 from rans_warp.post.forces import ReferenceValues, force_markers, generalized_forces
 from rans_warp.solver.lfd import HarmonicFlow, Mode, angular_frequency, open_state, solver_settings
 from rans_warp.solver.shape import build_motion
@@ -63,6 +64,8 @@ class GeneralizedForces:
         Time of the computation.
     steady_residual : float
         Residual of the steady flow, relative to its initial one (see :data:`STEADY_TOLERANCE`).
+    gamma : float
+        Ratio of specific heats of the gas.
     """
 
     modes: tuple[str, ...]
@@ -74,12 +77,13 @@ class GeneralizedForces:
     converged: bool = True
     seconds: float = 0.0
     steady_residual: float = 0.0
+    gamma: float = GAMMA
 
     def save(self, path: str | Path) -> Path:
         """Write a JSON file that :func:`load_gaf` reads."""
         path = Path(path)
         path.write_text(json.dumps({
-            "modes": list(self.modes), "mach": self.mach, "length": self.length, "converged": bool(self.converged),
+            "modes": list(self.modes), "mach": self.mach, "gamma": self.gamma, "length": self.length, "converged": bool(self.converged),
             "seconds": self.seconds, "steady_residual": self.steady_residual, "steady": self.steady.tolist(), "reduced_frequencies": self.reduced_frequencies.tolist(),
             "real": self.matrices.real.tolist(), "imag": self.matrices.imag.tolist()}, indent=1))
         return path
@@ -107,7 +111,7 @@ def load_gaf(path: str | Path) -> GeneralizedForces:
         d = json.loads(Path(path).read_text())
         return GeneralizedForces(tuple(d["modes"]), d["mach"], d["length"], np.array(d["reduced_frequencies"]),
                                  np.array(d["real"]) + 1j * np.array(d["imag"]), np.array(d["steady"]), d["converged"], d["seconds"],
-                                 d.get("steady_residual", 0.0))
+                                 d.get("steady_residual", 0.0), d.get("gamma", GAMMA))
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"cannot read generalized forces from {path}: {exc}") from exc
 
@@ -220,7 +224,7 @@ def run_gaf(case: CaseConfig, state: str | Path | None = None, mesh: Unstructure
             say(f"k = {km:g}, {mode.name}: {'converged' if r.linear.converged else 'NOT converged'}, {r.linear.iterations} Krylov "
                 f"vectors, {r.seconds:.1f} s")
         result = GeneralizedForces(structure.names, case.flow.mach, case.reference.length * cfg.grid_unit, k[:m + 1], Q[:m + 1],
-                                   scale * np.array([steady[i] for i in structure.names]), converged, time.perf_counter() - t0, drop)
+                                   scale * np.array([steady[i] for i in structure.names]), converged, time.perf_counter() - t0, drop, case.flow.gamma)
         files["forces"] = result.save(out / f"{name}_gaf.json")
     for key, path in files.items():
         say(f"  {key}: {path}")
@@ -249,7 +253,7 @@ def run_flutter(case: CaseConfig, forces: str | Path | None = None, verbose: boo
     Raises
     ------
     CaseError
-        If a section is missing, or the forces belong to another structure or Mach number.
+        If a section is missing, or the forces belong to another structure, Mach number or gas.
     """
     say = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
     structure, cfg = _structure(case), case.flutter
@@ -263,6 +267,8 @@ def run_flutter(case: CaseConfig, forces: str | Path | None = None, verbose: boo
             raise ValueError(f"{path} has the modes {list(gaf.modes)}, the structure {list(structure.names)}")
         if abs(gaf.mach - case.flow.mach) > 1e-12 * case.flow.mach:
             raise ValueError(f"{path} is for Mach {gaf.mach:g}, the case for {case.flow.mach:g}")
+        if abs(gaf.gamma - case.flow.gamma) > 1e-12:
+            raise ValueError(f"{path} is for a gas with gamma = {gaf.gamma:g}, the case has {case.flow.gamma:g}: run gaf again for this gas")
         sweep = flutter_sweep(structure, gaf.reduced_frequencies, gaf.matrices, gaf.length,
                               np.linspace(*cfg.dynamic_pressures, cfg.points), cfg.density, cfg.velocity)
     except ValueError as exc:

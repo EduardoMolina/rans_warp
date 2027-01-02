@@ -20,14 +20,13 @@ from pathlib import Path
 import numpy as np
 
 from rans_warp.io.restart import RestartError, read_restart
-from rans_warp.physics.gas import GAMMA
 from rans_warp.physics.variables import from_conservative
 
 
-def primitives(state: np.ndarray, variables: str) -> dict[str, np.ndarray]:
+def primitives(state: np.ndarray, variables: str, gamma: float) -> dict[str, np.ndarray]:
     """Temperature, density, pressure (over their free-stream values), speed and turbulence variable of the nodes."""
-    X = state if variables == "primitive" else from_conservative(state, "primitive")
-    p, T = GAMMA * X[:, 0], X[:, 4]
+    X = state if variables == "primitive" else from_conservative(state, "primitive", gamma)
+    p, T = gamma * X[:, 0], X[:, 4]
     return {"T": T, "rho": p / T, "p": p, "speed": np.linalg.norm(X[:, 1:4], axis=1), "nu_tilde": X[:, 5]}
 
 
@@ -61,7 +60,7 @@ def main(argv=None) -> int:
     if len(inside) == 0:
         print("no nodes in the box", file=sys.stderr)
         return 2
-    q = primitives(data.state, data.variables)
+    q = primitives(data.state, data.variables, data.gamma)
     print(f"{args.restart}: step {data.iteration}, next CFL {data.cfl:.4g}, residual {data.residual:.4g}, first residual "
           f"{data.initial_residual:.4g}")
     table("Whole flow", x, q, np.arange(len(x)), args.count)

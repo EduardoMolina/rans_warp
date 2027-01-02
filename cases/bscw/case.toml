@@ -1,8 +1,9 @@
 # Benchmark Supercritical Wing, case 2 of the second Aeroelastic Prediction Workshop: flutter at M 0.74, alpha 0 deg.
 # Data: J. Heeg et al., overview of the workshop (AIAA SciTech 2015), tables 4 and 5, test point 480:
 # R-12, V 375.7 ft/s, density 0.002392 slug/ft3, q 168.8 lbf/ft2 (1.172 psi), Re 4.45e6 on the chord; flutter at 4.30 Hz, k 0.048.
-# Differences: this code has air, gamma 1.4 and Sutherland's law of air, against gamma 1.136 of R-12. The Mach number, the
+# Differences: this case has air, gamma 1.4 and Sutherland's law of air, against gamma 1.136 of R-12. The Mach number, the
 # Reynolds number, the velocity and the density are those of the test. The flutter solution is about the undeformed wing.
+# The same in the gas of the test: case_r12.toml; in R-134a: case_r134a.toml.
 # Grid: python scripts/download_bscw.py (coarse mixed-element grid of the workshop, inches; 3.0 million nodes: for GPUs)
 # Run:  rans-warp --device cuda:0 run cases/bscw/case.toml, then the same with gaf and flutter instead of run.
 # Status (2026-12-27, user, GPUs): without jfnk_norm = "scaled" and cfl_max the residual stayed at 3.4e-6 to 3.6e-6 (1.8e-6 of the first; steps

@@ -178,7 +178,7 @@ def euler_convergence_study(
     result = ConvergenceResult(kind)
     for n in ns:
         m = box_mesh(kind, n, perturb=perturb, seed=n)
-        disc = EulerDiscretization(m, FreeStream(mach=ms.mach), {mk.name: "farfield" for mk in m.markers},
+        disc = EulerDiscretization(m, FreeStream(mach=ms.mach, gamma=ms.gamma), {mk.name: "farfield" for mk in m.markers},
                                    EulerSettings(shock_capturing=shock_capturing, variables=variables), device=device)
         Ue = ms.state(m.coords)
         disc.set_boundary_state(Ue)

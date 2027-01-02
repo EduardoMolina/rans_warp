@@ -55,6 +55,7 @@ from rans_warp.discretization.euler import (
 from rans_warp.discretization.navier_stokes import _strong_bc_jacobian_kernel
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.mesh.geometry import cell_jacobian, device_reference
+from rans_warp.physics.gas import use_gamma
 from rans_warp.physics.inviscid import abs_jacobian_apply, flux_jacobian
 from rans_warp.physics.sa_neg import sa_source
 from rans_warp.physics.variables import state_conservative, state_jacobian, state_jacobian_dir
@@ -135,6 +136,7 @@ class ResidualTape:
         warp.array
             ``vec6d`` per node.
         """
+        use_gamma(self.disc.freestream.gamma)  # the tape launches the kernels again
         self._tape.zero()
         wp.copy(self.residual.grad, w)
         self._tape.backward()

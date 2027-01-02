@@ -48,7 +48,7 @@ Inviscid fluxes
    \qquad
    p = (\gamma - 1)\left(\rho E - \tfrac12 \rho u_k u_k\right),
 
-for a calorically perfect gas with :math:`\gamma = 1.4`. The flux Jacobians
+for a calorically perfect gas, :math:`\gamma = 1.4` for air (:ref:`other gases <sec-heavy-gas>`). The flux Jacobians
 :math:`A_j = \partial F_j / \partial U` are needed both by the SUPG
 stabilization and by the Newton linearization.
 
@@ -81,11 +81,51 @@ optionally augmented by the quadratic constitutive relation (QCR2000, see
 .. math::
 
    q_j = -c_p\left(\frac{\mu}{Pr} + \frac{\mu_t}{Pr_t}\right)\frac{\partial T}{\partial x_j},
-   \qquad Pr = 0.72,\; Pr_t = 0.9,
+   \qquad Pr = 0.72 \text{ (air)},\; Pr_t = 0.9,
 
 and the molecular viscosity follows Sutherland's law,
 :math:`\mu/\mu_{ref} = (T/T_{ref})^{3/2}\,(T_{ref} + S_c)/(T + S_c)` with
-:math:`S_c = 110.4\,\mathrm{K}`.
+:math:`S_c = 110.4\,\mathrm{K}` for air.
+
+.. _sec-heavy-gas:
+
+Heavy gases
+-----------
+
+Some wind tunnels use a gas with a low speed of sound. The NASA Transonic Dynamics Tunnel had R-12 until 1996 and has R-134a since. In this code a gas is given by
+three numbers (:data:`~rans_warp.physics.gas.FLUIDS`, from the conditions of the tests in :cite:t:`heeg2015`, table 4):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Gas
+     - :math:`\gamma`
+     - :math:`Pr`
+     - :math:`S_c`
+   * - Air
+     - 1.4
+     - 0.72
+     - 110.4 K
+   * - R-134a (95 % pure)
+     - 1.113
+     - 0.683
+     - 243.37 K
+   * - R-12
+     - 1.136
+     - 0.755
+     - 251.18 K
+
+The equation of state is still :math:`p=\rho R T` with constant specific heats. :math:`\gamma` and :math:`Pr` of the real gases change with temperature and pressure: the
+same table has 1.116 and 0.674 for another test in R-134a, 1.2 K warmer and at a lower pressure. The turbulence model and :math:`Pr_t` are the same for all gases.
+
+What changes with the gas at fixed Mach and Reynolds number:
+
+* The compression of the flow. In linear subsonic flow :math:`\gamma` drops out at a given Mach number: pressure coefficients and generalized forces per dynamic pressure
+  are the same. It matters where the local Mach number varies much; in the transonic small-disturbance equation it appears as
+  :math:`(\gamma+1)M_\infty^2`, which is 12 % smaller in R-134a than in air, so shocks differ in place and strength.
+* The temperature. :math:`T` rises by only :math:`\tfrac{\gamma-1}{2}M^2`, less than a third of the rise in air, so a boundary layer is nearly isothermal.
+* In flutter, the density at a given dynamic pressure, :math:`\rho=2q/(M a)^2`. The speed of sound of R-134a is about half that of air, so its density is about four times
+  as high: the ratio of structural to fluid mass and the reduced frequency change. This enters through ``[flutter]`` and not through the flow solution (:doc:`aeroelasticity`).
 
 Nondimensionalization
 ---------------------
@@ -123,7 +163,7 @@ stream), :math:`c_p = 1/(\gamma - 1)`, and the laminar fluxes read
    \qquad
    c_\mu = \frac{M_\infty}{Re},\quad c_q = \frac{c_\mu}{(\gamma - 1)Pr},
 
-with :math:`\mu = T^{3/2}(1 + S)/(T + S)`, :math:`S = 110.4\,\mathrm K/T_\infty`
+with :math:`\mu = T^{3/2}(1 + S)/(T + S)`, :math:`S = S_c/T_\infty`
 (Sutherland's law; :math:`T_\infty = 288.15` K by default), or :math:`\mu = 1`
 (:class:`~rans_warp.physics.viscous.ViscousGas`).
 

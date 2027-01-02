@@ -78,3 +78,11 @@ def test_rans_corrections_second_order(kind, model, cpu_device):
     ms = RANSManufacturedSolution(gas=ViscousGas(reynolds=100.0), turbulence=model)
     r = rans_convergence_study(kind, (4, 8), ms, device=cpu_device)
     assert r.orders[0] > 1.9, (r.errors, r.orders)
+
+
+@pytest.mark.parametrize("ns, kind", [((4, 8), "tet"), ((4, 8), "hex"), pytest.param((4, 8, 16), "mixed", marks=pytest.mark.slow)])
+def test_rans_second_order_in_r134a(ns, kind, cpu_device):
+    gas = ViscousGas(reynolds=100.0, prandtl=0.683, sutherland_temperature=243.37)
+    ms = RANSManufacturedSolution(gas=gas, nut_mean=0.5, nut_amplitude=2.0, nut_frequency=2.0, gamma=1.113)
+    r = rans_convergence_study(kind, ns, ms, device=cpu_device, variables="primitive")
+    assert r.orders[-1] > (1.9 if len(ns) == 2 else 1.85), (r.errors, r.orders)

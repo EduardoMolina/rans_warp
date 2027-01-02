@@ -174,7 +174,7 @@ Output files
    Final state: convergence flag, steps of this run, total steps
    (``iteration``), the restart file it started from (``restarted_from``),
    initial and final residual norms,
-   wall time, node and cell counts, Mach number, angles and Reynolds number, equations, whether the reconstructed viscous flux
+   wall time, node and cell counts, Mach number, angles and Reynolds number, gas and ratio of specific heats, equations, whether the reconstructed viscous flux
    was used, and the force coefficients (total, pressure and viscous parts;
    :class:`~rans_warp.post.forces.ForceCoefficients`).
 
@@ -302,10 +302,15 @@ Sections
    :math:`p_\infty = 1/\gamma`, see
    :doc:`../theory_manual/governing_equations`). Laminar Navier-Stokes runs
    also need ``reynolds``, the Reynolds number *per grid unit* based on the
-   free-stream speed, and accept ``prandtl`` (0.72), ``viscosity_law``
-   (``"sutherland"``, the default, or ``"constant"``),
-   ``reference_temperature`` (:math:`T_\infty`, 288.15 K) and
-   ``sutherland_temperature`` (110.4 K). RANS runs need the same keys.
+   free-stream speed, and accept ``viscosity_law``
+   (``"sutherland"``, the default, or ``"constant"``) and
+   ``reference_temperature`` (:math:`T_\infty`, 288.15 K). RANS runs need the same keys.
+
+   ``fluid`` names the gas: ``"air"`` (the default), ``"r134a"`` or ``"r12"``, the heavy gases of the NASA
+   Transonic Dynamics Tunnel (:ref:`their properties <sec-heavy-gas>`). It sets ``gamma`` (ratio of specific
+   heats; 1.4 for air), ``prandtl`` (0.72) and ``sutherland_temperature`` (110.4 K); each of these keys replaces
+   the value of the fluid. Any kind of run and command takes any gas. The first run with a new ``gamma`` compiles the kernels
+   again. Later runs take them from Warp's cache.
 ``[mesh] reorder``
    ``"rcm"`` renumbers the nodes by reverse Cuthill-McKee before the run.
    ILU(0) depends on the node order, and grid files are often numbered plane
@@ -532,7 +537,8 @@ Restarting a run
 ----------------
 
 Every run writes ``<name>_restart.h5`` (:mod:`rans_warp.io.restart`). A later
-run continues from it when the case names it, or with ``--restart``:
+run continues from it when the case names it, or with ``--restart``. The grid, the equations and
+the ratio of specific heats must be the same (files written before 2027 are from air):
 
 .. code-block:: toml
 
@@ -678,6 +684,10 @@ format is in :mod:`rans_warp.aeroelastic.structure`, and ``cases/agard445/struct
    dynamic_pressures = [0.02, 1.5]          # range of the sweep
    points = 75                              # values in the output
 
+For a test in heavy gas set ``[flow] fluid`` and use the density or the velocity of that gas in ``[flutter]``. In a wind tunnel at a fixed Mach number and
+temperature the velocity is fixed, :math:`V=Ma`, and the density grows with the dynamic pressure. ``cases/bscw`` has the same wing in the two gases of the tunnel
+(``case_r12.toml``, ``case_r134a.toml``) and in air (``case.toml``).
+
 The axes of the structure and the grid are parallel, and the walls that move are the markers of ``[reference]``. The structure must belong to these
 walls: half of an airplane with a symmetry plane, or a section of the width of a quasi-2-D mesh. The linear solver takes its options from ``[lfd]``.
 
@@ -686,7 +696,8 @@ Above the largest one its forces are used. With the density held fixed, the redu
 a mode with negative damping at the largest computed frequency appears unstable from zero dynamic pressure; add higher frequencies before believing it.
 The steady flow must be converged: ``gaf`` and ``flutter`` warn if its residual is above 1e-3 of the initial one.
 ``gaf`` takes one linear solve per motion and frequency. ``flutter`` can be repeated with other
-masses, frequencies, densities or a subset of the frequencies without a new flow solution. The exit status of ``gaf`` is 0 if all linear solves
+masses, frequencies, densities or a subset of the frequencies without a new flow solution, but not with another gas or Mach number: ``flutter`` refuses
+forces that were computed with another ``gamma``. The exit status of ``gaf`` is 0 if all linear solves
 converged and 1 if not; both commands return 2 for an invalid input. Output:
 
 ``<name>_modes.vtp``

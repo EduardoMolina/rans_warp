@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from rans_warp.physics.gas import conservative_to_primitive
-from rans_warp.verification.euler_mms import euler_convergence_study, euler_flux_numpy, euler_mms
+from rans_warp.verification.euler_mms import EulerManufacturedSolution, euler_convergence_study, euler_flux_numpy, euler_mms
 
 KINDS = ["tet", "hex", "prism", "pyramid", "mixed"]
 
@@ -51,4 +51,11 @@ def test_euler_study_reports_divergence(cpu_device):
 @pytest.mark.parametrize("kind", ["tet", "hex", "mixed"])
 def test_euler_second_order_primitive(kind, cpu_device):
     r = euler_convergence_study(kind, (4, 8), device=cpu_device, variables="primitive")
+    assert r.orders[0] > 1.9, (r.errors, r.orders)
+
+
+@pytest.mark.parametrize("variables", ["conservative", "primitive"])
+def test_euler_second_order_in_r134a(variables, cpu_device):
+    """Kernels, far field and source with the ratio of specific heats of this gas."""
+    r = euler_convergence_study("mixed", (4, 8), device=cpu_device, variables=variables, ms=EulerManufacturedSolution(gamma=1.113))
     assert r.orders[0] > 1.9, (r.errors, r.orders)

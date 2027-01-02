@@ -45,14 +45,14 @@ small eigenvalues are bounded away from zero with Harten's entropy fix.
 :math:`|A_n|` over many directions, as in :math:`\\tau_e^{-1}`, with few
 operations per direction, and :func:`abs_jacobian_inverse` its inverse.
 
-The ratio of specific heats is fixed at :data:`rans_warp.physics.gas.GAMMA`.
+The ratio of specific heats is the one selected with :func:`rans_warp.physics.gas.use_gamma`.
 """
 
 from __future__ import annotations
 
 import warp as wp
 
-from rans_warp.physics.gas import GAMMA as _GAMMA
+from rans_warp.physics.gas import kernel_constants
 from rans_warp.types import mat36d, mat66d, vec6d
 
 __all__ = [
@@ -76,8 +76,7 @@ __all__ = [
     "velocity",
 ]
 
-GAMMA = wp.constant(wp.float64(_GAMMA))
-GAMMA1 = wp.constant(wp.float64(_GAMMA - 1.0))
+GAMMA, GAMMA1 = kernel_constants()
 vec11d = wp.types.vector(length=11, dtype=wp.float64)
 
 

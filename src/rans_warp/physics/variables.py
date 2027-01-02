@@ -126,17 +126,17 @@ def primitive_from_conservative(U: np.ndarray, gamma: float = GAMMA) -> np.ndarr
     return Q
 
 
-def to_conservative(X: np.ndarray, variables: str) -> np.ndarray:
+def to_conservative(X: np.ndarray, variables: str, gamma: float = GAMMA) -> np.ndarray:
     """Conservative state from nodal unknowns of a variable set (a copy)."""
     if variable_set_id(variables) == PRIMITIVE:
-        return conservative_from_primitive(X)
+        return conservative_from_primitive(X, gamma)
     return np.array(X, dtype=np.float64)
 
 
-def from_conservative(U: np.ndarray, variables: str) -> np.ndarray:
+def from_conservative(U: np.ndarray, variables: str, gamma: float = GAMMA) -> np.ndarray:
     """Nodal unknowns of a variable set from a conservative state (a copy)."""
     if variable_set_id(variables) == PRIMITIVE:
-        return primitive_from_conservative(U)
+        return primitive_from_conservative(U, gamma)
     return np.array(U, dtype=np.float64)
 
 

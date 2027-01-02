@@ -45,7 +45,6 @@ from rans_warp.io.pyvista_io import write_boundary
 from rans_warp.linalg.krylov import KrylovResult
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.ordering import rcm_order, renumber_nodes
-from rans_warp.physics.gas import GAMMA
 from rans_warp.post.forces import (
     ReferenceValues, force_coefficients, force_derivatives, force_markers, force_mesh_derivatives, reaction_weights,
 )
@@ -341,7 +340,7 @@ def pressure_perturbation(disc, U, field: np.ndarray) -> np.ndarray:
     else:
         X = U.numpy()
         u = X[:, 1:4] / X[:, :1]
-        p = (GAMMA - 1.0) * (field[:, 4] - np.sum(u * field[:, 1:4], axis=1) + 0.5 * np.sum(u * u, axis=1) * field[:, 0])
+        p = (disc.freestream.gamma - 1.0) * (field[:, 4] - np.sum(u * field[:, 1:4], axis=1) + 0.5 * np.sum(u * u, axis=1) * field[:, 0])
     return p / disc.freestream.dynamic_pressure
 
 

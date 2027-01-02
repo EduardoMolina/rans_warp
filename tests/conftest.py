@@ -7,6 +7,8 @@
 * ``RANS_WARP_TEST_DEVICE`` (e.g. ``cuda:0``) redirects the ``cpu_device``
   fixture, used by most discretization and solver tests, to that device, so
   the whole suite can be run on a GPU.
+* Every test starts with the kernels of air: a discretization selects the ratio of
+  specific heats of its gas for the whole process.
 * ``multigpu`` tests run with Warp's strict array access check: by default a
   launch on one GPU silently accepts arrays of another one, and the resulting
   illegal access is reported much later, by an unrelated call.
@@ -17,6 +19,7 @@ import os
 import pytest
 import warp as wp
 
+from rans_warp.physics.gas import GAMMA, use_gamma
 from rans_warp.runtime import initialize
 
 # Initialize before any device query below (fixture params are evaluated at import).
@@ -32,6 +35,12 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_gpu)
         if item.get_closest_marker("multigpu") and n_cuda < 2:
             item.add_marker(skip_mgpu)
+
+
+@pytest.fixture(autouse=True)
+def _air():
+    """Tests that launch kernels without a discretization expect the gas of the last test to be gone."""
+    use_gamma(GAMMA)
 
 
 @pytest.fixture(autouse=True)

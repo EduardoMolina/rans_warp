@@ -179,7 +179,7 @@ def run_design(case: CaseConfig, state: str | Path | None = None, start: str | P
     files["restart"] = write_restart(out / f"{name}_restart.h5", RestartData(
         state=final.U, variables=disc.variables, coords=np.asarray(final.mesh.coords), iteration=0,
         cfl=cfg.restart_cfl, initial_residual=problem.initial_residual,
-        residual=final.residual * problem.initial_residual, equations=case.flow.equations, history=""))
+        residual=final.residual * problem.initial_residual, equations=case.flow.equations, history="", gamma=disc.freestream.gamma))
     files["volume"] = write_volume(out / f"{name}.vtu", final.mesh, point_data=fields)
     files["walls"] = write_boundary(out / f"{name}_walls.vtp", final.mesh, point_data=fields,
                                     markers=force_markers(disc, case.reference))

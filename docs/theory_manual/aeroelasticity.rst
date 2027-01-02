@@ -86,7 +86,8 @@ with a secant method. A root that crosses :math:`\operatorname{Re}p=0` is a flut
 
 **Validity.** The flow is linearized about the steady flow over the *undeformed* shape. For a wing under load the static deformation can change the
 flutter point; a symmetric wing at zero incidence has none. The amplitude is small, so that limit cycles are outside the method, and so are flows with
-large separation (:doc:`lfd`). The gas is air with :math:`\gamma=1.4`, whereas some wind-tunnel tests use heavy gases.
+large separation (:doc:`lfd`). Tests in heavy gas need the steady flow and the forces in that gas (``[flow] fluid``, :ref:`sec-heavy-gas`) and its density or
+velocity in ``[flutter]``.
 
 Wing grids
 ----------

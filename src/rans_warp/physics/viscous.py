@@ -61,7 +61,7 @@ from dataclasses import dataclass
 import numpy as np
 import warp as wp
 
-from rans_warp.physics.gas import GAMMA as _GAMMA
+from rans_warp.physics.gas import GAMMA as _AIR, kernel_constants
 from rans_warp.physics.sa_neg import (
     CCR1, SA_CONSTANTS, SIGMA, sa_eddy_viscosity, sa_eddy_viscosity_tangent, sa_fn, sa_fn_dchi,
 )
@@ -82,8 +82,7 @@ __all__ = [
     "viscous_point",
 ]
 
-GAMMA = wp.constant(wp.float64(_GAMMA))
-GAMMA1 = wp.constant(wp.float64(_GAMMA - 1.0))
+GAMMA, GAMMA1 = kernel_constants()
 
 _LAWS = {"constant": 0, "sutherland": 1}
 
@@ -167,13 +166,15 @@ class ViscousGas:
         """float: Nondimensional Sutherland constant :math:`S = T_S / T_\\infty`."""
         return self.sutherland_temperature / self.reference_temperature
 
-    def coefficients(self, mach: float) -> tuple[float, float]:
+    def coefficients(self, mach: float, gamma: float = _AIR) -> tuple[float, float]:
         """Scaling factors of the stress and heat flux.
 
         Parameters
         ----------
         mach : float
             Free-stream Mach number (positive).
+        gamma : float, optional
+            Ratio of specific heats.
 
         Returns
         -------
@@ -188,7 +189,7 @@ class ViscousGas:
         if not mach > 0.0:
             raise ValueError("A viscous flow needs a positive free-stream Mach number (Re is based on it).")
         c_mu = mach / self.reynolds
-        return c_mu, c_mu / ((_GAMMA - 1.0) * self.prandtl)
+        return c_mu, c_mu / ((gamma - 1.0) * self.prandtl)
 
     def viscosity(self, T):
         """Nondimensional viscosity :math:`\\mu(T)` (NumPy, works with complex arrays).
@@ -210,7 +211,7 @@ class ViscousGas:
         return T**1.5 * (1.0 + S) / (T + S)
 
 
-def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -> ViscousParams:
+def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None, gamma: float = _AIR) -> ViscousParams:
     """Build the kernel struct of the viscous coefficients.
 
     Parameters
@@ -221,6 +222,8 @@ def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -
         Free-stream Mach number.
     turbulence : rans_warp.physics.sa_neg.SAModel, optional
         Spalart-Allmaras options for RANS; ``None`` for laminar flow.
+    gamma : float, optional
+        Ratio of specific heats.
 
     Returns
     -------
@@ -232,7 +235,7 @@ def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -
     p.law = p.turb = p.ft2 = p.rc = p.qcr = 0
     if gas is None:
         return p
-    c_mu, c_q = gas.coefficients(mach)
+    c_mu, c_q = gas.coefficients(mach, gamma)
     p.c_mu, p.c_q = wp.float64(c_mu), wp.float64(c_q)
     p.law, p.S = gas.law_id, wp.float64(gas.sutherland_constant)
     if turbulence is not None:
@@ -240,11 +243,11 @@ def viscous_params(gas: ViscousGas | None, mach: float = 0.0, turbulence=None) -
         p.ft2 = int(turbulence.ft2)
         p.rc = int(turbulence.rc)
         p.qcr = int(turbulence.qcr2000)
-        p.c_qt = wp.float64(c_mu / ((_GAMMA - 1.0) * turbulence.prandtl_turbulent))
+        p.c_qt = wp.float64(c_mu / ((gamma - 1.0) * turbulence.prandtl_turbulent))
     return p
 
 
-def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: float, turbulence=None) -> np.ndarray:
+def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: float, turbulence=None, gamma: float = _AIR) -> np.ndarray:
     """Viscous flux tensor (NumPy reference; works with complex arrays).
 
     Parameters
@@ -259,14 +262,16 @@ def viscous_flux_numpy(U: np.ndarray, G: np.ndarray, gas: ViscousGas, mach: floa
         Free-stream Mach number.
     turbulence : rans_warp.physics.sa_neg.SAModel, optional
         Add the Spalart-Allmaras eddy viscosity and diffusion flux.
+    gamma : float, optional
+        Ratio of specific heats.
 
     Returns
     -------
     numpy.ndarray
         :math:`F^v_j`, shape ``(..., 3, 6)``.
     """
-    g = _GAMMA
-    c_mu, c_q = gas.coefficients(mach)
+    g = gamma
+    c_mu, c_q = gas.coefficients(mach, gamma)
     rho = U[..., 0]
     u = U[..., 1:4] / rho[..., None]
     p = (g - 1.0) * (U[..., 4] - 0.5 * rho * np.sum(u * u, axis=-1))

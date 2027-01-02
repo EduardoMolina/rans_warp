@@ -70,7 +70,7 @@ from rans_warp.mesh.geometry import cell_jacobian, device_face_reference, device
 from rans_warp.mesh.mesh import UnstructuredMesh
 from rans_warp.mesh.reference import REFERENCE_NODES, reference_face, shape_functions, shape_gradients
 from rans_warp.mesh.topology import _match, exterior_faces
-from rans_warp.physics.gas import GAMMA, FreeStream
+from rans_warp.physics.gas import FreeStream
 from rans_warp.physics.inviscid import flux_divergence, flux_tensor_tangent
 from rans_warp.physics.variables import (
     cons_from_prim, prim_from_cons, prim_second, prim_tangent, primitive_from_conservative, state_conservative,
@@ -692,8 +692,8 @@ class NavierStokesDiscretization(EulerDiscretization):
         device=None,
     ):
         self.gas = gas
-        self.c_mu, self.c_q = gas.coefficients(freestream.mach)
-        self.viscous_params = viscous_params(gas, freestream.mach, getattr(self, "turbulence", None))
+        self.c_mu, self.c_q = gas.coefficients(freestream.mach, freestream.gamma)
+        self.viscous_params = viscous_params(gas, freestream.mach, getattr(self, "turbulence", None), freestream.gamma)
         super().__init__(mesh, freestream, bcs, settings, device)
         self.viscous_strong_residual = (self.settings.viscous_strong_residual if viscous_strong_residual is None
                                         else bool(viscous_strong_residual))
@@ -835,7 +835,8 @@ class NavierStokesDiscretization(EulerDiscretization):
                 rows[nodes, 4] = 1.0
                 target[nodes, 4] = T
                 # specific total energy at the wall
-                coef[nodes, 4] = T / (GAMMA * (GAMMA - 1.0)) + 0.5 * np.sum(u_w[nodes] ** 2, axis=1)
+                g = self.freestream.gamma
+                coef[nodes, 4] = T / (g * (g - 1.0)) + 0.5 * np.sum(u_w[nodes] ** 2, axis=1)
         strong_nodes = np.nonzero(rows.any(axis=1))[0].astype(np.int32)
         self.strong_nodes = strong_nodes
         self.wall_nodes = strong_nodes[dirichlet[strong_nodes] == 0]
@@ -886,14 +887,15 @@ class NavierStokesDiscretization(EulerDiscretization):
             return U
         rows = self._strong_rows[s] != 0.0
         d = self._strong_dirichlet[s]
-        p = (GAMMA - 1.0) * (U[s, 4] - 0.5 * np.sum(U[s, 1:4] ** 2, axis=1) / U[s, 0])
+        g1 = self.freestream.gamma - 1.0
+        p = g1 * (U[s, 4] - 0.5 * np.sum(U[s, 1:4] ** 2, axis=1) / U[s, 0])
         target = self._strong_coef[s] * U[s, :1]
         target[d] = self.Ub.numpy()[s[d]]
         U[s] = np.where(rows, target, U[s])
         if keep_pressure:
             adiabatic = ~d & ~rows[:, 4]
             Us = U[s]
-            Us[adiabatic, 4] = p[adiabatic] / (GAMMA - 1.0) + 0.5 * np.sum(Us[adiabatic, 1:4] ** 2, axis=1) / Us[
+            Us[adiabatic, 4] = p[adiabatic] / g1 + 0.5 * np.sum(Us[adiabatic, 1:4] ** 2, axis=1) / Us[
                 adiabatic, 0]
             U[s] = Us
         return U
@@ -913,7 +915,7 @@ class NavierStokesDiscretization(EulerDiscretization):
         U = self.apply_strong_conditions(np.tile(self.U_inf, (self.mesh.n_nodes, 1)), keep_pressure=True)
         if self._vs == 0:
             return self.solver_state(U)
-        X = primitive_from_conservative(U)
+        X = primitive_from_conservative(U, self.freestream.gamma)
         iso = np.nonzero(self.wall_isothermal)[0]
         X[iso, 0] = self.freestream.pressure
         return wp.array(X, dtype=vec6d, device=self.device)
@@ -1018,7 +1020,7 @@ class NavierStokesDiscretization(EulerDiscretization):
         """
         R = self.residual(U, strong=False).numpy()[:, 1:4]
         Un = self.conservative(U)
-        p = (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
+        p = (self.freestream.gamma - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
         P = np.zeros((self.mesh.n_nodes, 3))
         area = np.zeros(self.mesh.n_nodes)
         ids = [self.mesh.marker_index(m) for m in self.wall_markers]

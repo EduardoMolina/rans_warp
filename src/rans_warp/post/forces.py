@@ -37,7 +37,6 @@ from rans_warp.discretization.euler import BCKind
 from rans_warp.discretization.linearization import ResidualTape
 from rans_warp.discretization.mesh_derivatives import residual_mesh_transpose
 from rans_warp.mesh.reference import reference_face
-from rans_warp.physics.gas import GAMMA
 from rans_warp.types import vec6d
 
 __all__ = ["COEFFICIENTS", "ForceCoefficients", "ReferenceValues", "force_coefficients", "force_derivatives",
@@ -206,9 +205,9 @@ def _force_scale(fs, ref: ReferenceValues) -> float:
     return (fs.dynamic_pressure if fs.dynamic_pressure > 0 else 1.0) * ref.area
 
 
-def _pressure(Un: np.ndarray) -> np.ndarray:
+def _pressure(Un: np.ndarray, gamma: float) -> np.ndarray:
     """Nodal pressure of a conservative state."""
-    return (GAMMA - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
+    return (gamma - 1.0) * (Un[:, 4] - 0.5 * np.sum(Un[:, 1:4] ** 2, axis=1) / Un[:, 0])
 
 
 def _viscous_nodal_forces(disc, U, markers: Sequence[str]) -> np.ndarray:
@@ -252,7 +251,8 @@ def force_coefficients(disc, U, reference: ReferenceValues | None = None,
     ref = reference or ReferenceValues()
     markers = force_markers(disc, ref, markers)
     Un = disc.conservative(U) if hasattr(disc, "conservative") else U.numpy()
-    Fp = pressure_nodal_forces(disc.mesh, _pressure(Un), disc.freestream.pressure, markers, disc.settings.degree)
+    Fp = pressure_nodal_forces(disc.mesh, _pressure(Un, disc.freestream.gamma), disc.freestream.pressure, markers,
+                               disc.settings.degree)
     return _from_nodal_forces(disc.freestream, ref, disc.mesh.coords, Fp, _viscous_nodal_forces(disc, U, markers))
 
 
@@ -299,7 +299,8 @@ def moving_force_coefficients(disc, U, reaction: np.ndarray, coords: np.ndarray,
     ref = reference or ReferenceValues()
     markers = force_markers(disc, ref, markers)
     mesh = replace(disc.mesh, coords=np.asarray(coords, dtype=np.float64))
-    Fp = pressure_nodal_forces(mesh, _pressure(disc.conservative(U)), disc.freestream.pressure, markers, disc.settings.degree)
+    Fp = pressure_nodal_forces(mesh, _pressure(disc.conservative(U), disc.freestream.gamma), disc.freestream.pressure, markers,
+                               disc.settings.degree)
     Fv = np.zeros_like(Fp)
     if disc.viscous and len(disc.wall_nodes):
         nodes = np.intersect1d(disc.wall_nodes, mesh.boundary_nodes(markers))
@@ -381,7 +382,8 @@ def generalized_forces(disc, U, weights: Mapping[str, np.ndarray], reference: Re
     """
     ref = reference or ReferenceValues()
     markers = force_markers(disc, ref, markers)
-    F = pressure_nodal_forces(disc.mesh, _pressure(disc.conservative(U)), disc.freestream.pressure, markers, disc.settings.degree)
+    F = pressure_nodal_forces(disc.mesh, _pressure(disc.conservative(U), disc.freestream.gamma), disc.freestream.pressure, markers,
+                              disc.settings.degree)
     F = F + _viscous_nodal_forces(disc, U, markers)
     return {k: float(np.sum(w * F)) for k, w in _nodal_weights(disc, ref, weights).items()}
 
@@ -443,7 +445,7 @@ def force_derivatives(disc, U, reference: ReferenceValues | None = None, markers
         dp[:, 0] = 0.5 * np.sum(u * u, axis=1)
         dp[:, 1:4] = -u
         dp[:, 4] = 1.0
-        dp *= GAMMA - 1.0
+        dp *= disc.freestream.gamma - 1.0
     out = {k: np.zeros((n, 6)) for k in coefficients}
     pressure = [k for k in coefficients if _has_part(coefficients, k, "pressure")]
     for f, N, nvec in _marker_quadrature(mesh, markers, disc.settings.degree) if pressure else ():
@@ -494,7 +496,7 @@ def integral_mesh_derivatives(disc, U, reference: ReferenceValues | None = None,
     mesh, n = disc.mesh, disc.mesh.n_nodes
     markers = force_markers(disc, ref, markers)
     weights = _nodal_weights(disc, ref, coefficients)
-    p = _pressure(disc.conservative(U)) - disc.freestream.pressure
+    p = _pressure(disc.conservative(U), disc.freestream.gamma) - disc.freestream.pressure
     ids = [mesh.marker_index(m) for m in markers]
     out = {k: np.zeros((n, 3)) for k in coefficients}
     for k in coefficients:

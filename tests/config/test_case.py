@@ -94,6 +94,9 @@ def test_parse_case(tmp_path):
     ({"mesh": {"file": "m.su2"}, "flow": {"reynolds": 1e6}}, "only used with"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1e6, "viscosity_law": "x"}},
      r"Invalid \[flow\]"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"fluid": "helium"}}, r"Invalid \[flow\].*unknown fluid 'helium'"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"gamma": 1.0}}, r"Invalid \[flow\].*gamma must be"),
+    ({"mesh": {"file": "m.su2"}, "flow": {"gamma": "r134a"}}, r"Invalid \[flow\].*gamma must be"),
     ({"mesh": {"file": "m.su2"}, "walls": {"w": {"temperature": 1.0}}}, "needs viscous equations"),
     ({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1.0},
       "walls": {"w": {"speed": 1.0}}}, r"Unknown key\(s\) in \[walls.w\]"),
@@ -114,6 +117,41 @@ def test_case_errors(data, match):
         return
     with pytest.raises(CaseError, match=match):
         parse_case(data)
+
+
+def test_fluid():
+    """The properties follow from the name, one by one replaced by values of the case; the default is air."""
+    def flow(**kw):
+        return parse_case({"mesh": {"file": "m.su2"}, "flow": {"equations": "navier_stokes", "reynolds": 1e6, "mach": 0.7, **kw}}).flow
+
+    a = flow()
+    assert (a.fluid, a.gamma, a.prandtl, a.sutherland_temperature) == ("air", 1.4, 0.72, 110.4)
+    h = flow(fluid="R-134a", reference_temperature=302.98)
+    assert (h.fluid, h.gamma, h.prandtl, h.sutherland_temperature) == ("r134a", 1.113, 0.683, 243.37)
+    assert h.freestream().gamma == 1.113 and h.freestream().pressure == 1 / 1.113
+    assert h.gas().prandtl == 0.683 and h.gas().sutherland_constant == pytest.approx(243.37 / 302.98)
+    assert h.description == "r134a: gamma 1.113, Pr 0.683, Sutherland's constant 243.37 K"
+    o = flow(fluid="r12", gamma=1.14, prandtl=0.8)
+    assert (o.gamma, o.prandtl, o.sutherland_temperature) == (1.14, 0.8, 251.18)
+    assert parse_case({"mesh": {"file": "m.su2"}, "flow": {"fluid": "r12"}}).flow.description == "r12: gamma 1.136"
+    assert replace(h, mach=0.8).gamma == 1.113
+
+
+@pytest.mark.parametrize("fluid, gamma", [("r12", 1.136), ("r134a", 1.113)])
+def test_bscw_cases(fluid, gamma):
+    """The flutter cases of the Benchmark Supercritical Wing in heavy gas differ from the one in air by the gas only."""
+    folder = Path(__file__).resolve().parents[2] / "cases/bscw"
+    air, case = load_case(folder / "case.toml"), load_case(folder / f"case_{fluid}.toml")
+    assert (air.flow.fluid, air.flow.gamma) == ("air", 1.4) and (case.flow.fluid, case.flow.gamma) == (fluid, gamma)
+    for part in ("mesh", "boundaries", "reference", "discretization", "turbulence", "solver", "lfd", "aeroelastic"):
+        assert getattr(case, part) == getattr(air, part), part
+    for key in ("equations", "mach", "alpha", "reynolds"):
+        assert getattr(case.flow, key) == getattr(air.flow, key), key
+    assert case.output.name == f"bscw_{fluid}"  # the files of one do not replace those of another
+    # the speed of the sweep is the Mach number times the speed of sound of the gas
+    molar = {"r12": 120.91, "r134a": 0.95 * 102.03 + 0.05 * 28.96}[fluid]  # kg/kmol; R-134a with 5 % air
+    speed = np.sqrt(gamma * 8314.46 / molar * case.flow.reference_temperature) / 0.0254  # in/s
+    assert case.flutter.velocity == pytest.approx(case.flow.mach * speed, rel=4e-3)
 
 
 def test_bad_toml(tmp_path):

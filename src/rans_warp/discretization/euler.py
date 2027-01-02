@@ -90,7 +90,7 @@ from rans_warp.mesh.geometry import (
     quadrature_points,
 )
 from rans_warp.mesh.mesh import UnstructuredMesh
-from rans_warp.physics.gas import FreeStream
+from rans_warp.physics.gas import FreeStream, use_gamma
 from rans_warp.physics.inviscid import (
     GAMMA1, abs_jacobian, abs_jacobian_apply, abs_jacobian_inverse, abs_jacobian_terms, flux, flux_divergence,
     flux_divergence_dprim, flux_divergence_tangent, flux_jacobian, flux_tensor, flux_tensor_second, flux_tensor_tangent,
@@ -1038,6 +1038,7 @@ class EulerDiscretization:
         settings: EulerSettings | None = None,
         device=None,
     ):
+        use_gamma(freestream.gamma)
         self.mesh = mesh
         self.freestream = freestream
         self.settings = settings or EulerSettings()
@@ -1263,7 +1264,7 @@ class EulerDiscretization:
         numpy.ndarray
             Conservative state ``(n_nodes, 6)`` (a copy).
         """
-        return to_conservative(X.numpy() if isinstance(X, wp.array) else X, self.variables)
+        return to_conservative(X.numpy() if isinstance(X, wp.array) else X, self.variables, self.freestream.gamma)
 
     def solver_state(self, U: np.ndarray) -> wp.array:
         """Nodal unknowns on the device from a conservative state.
@@ -1278,7 +1279,7 @@ class EulerDiscretization:
         warp.array
             ``vec6d`` array in :attr:`variables`.
         """
-        return wp.array(from_conservative(U, self.variables), dtype=vec6d, device=self.device)
+        return wp.array(from_conservative(U, self.variables, self.freestream.gamma), dtype=vec6d, device=self.device)
 
     def time_matrix(self, X: wp.array) -> wp.array | None:
         """Nodal :math:`\\partial U/\\partial X` of the pseudo-time term (``None``: the identity).
@@ -1295,6 +1296,7 @@ class EulerDiscretization:
         """
         if self._vs == 0:
             return None
+        use_gamma(self.freestream.gamma)
         out = wp.empty(X.shape[0], dtype=mat66d, device=self.device)
         wp.launch(_state_jacobian_kernel, dim=X.shape[0], inputs=[X, self._vs], outputs=[out], device=self.device)
         return out
@@ -1313,6 +1315,7 @@ class EulerDiscretization:
         CellCoefficients
             The frozen per-cell coefficients.
         """
+        use_gamma(self.freestream.gamma)
         st = self.settings
         rg = self._record_gradients
         tau, nu, dt = {}, {}, {}
@@ -1372,6 +1375,7 @@ class EulerDiscretization:
         warp.array
             ``vec6d`` residual per node.
         """
+        use_gamma(self.freestream.gamma)
         coeffs = coeffs or self._coefficients_for_residual(U)
         R = out if out is not None else wp.empty(self.mesh.n_nodes, dtype=vec6d, device=self.device,
                                                  requires_grad=self._record_gradients)
@@ -1412,6 +1416,7 @@ class EulerDiscretization:
         warp.sparse.BsrMatrix
             ``mat66d`` block matrix.
         """
+        use_gamma(self.freestream.gamma)
         coeffs = coeffs or self.coefficients(U)
         A = out if out is not None else self.pattern.make_matrix(mat66d)
         A.values.zero_()

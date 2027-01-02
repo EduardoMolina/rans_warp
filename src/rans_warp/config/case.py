@@ -50,6 +50,12 @@ default to no-slip), and moving or isothermal walls take per-marker values::
     temperature = 1.0                    # T_w / T_inf (isothermal walls)
     velocity = [0.0, 0.0, 0.0]           # wall velocity / a_inf
 
+The gas is air unless ``[flow]`` names another one, in any kind of run::
+
+    [flow]
+    fluid = "r134a"                      # or "r12", "air": gamma, prandtl and sutherland_temperature
+    gamma = 1.116                        # optional: replaces the value of the fluid, as the other two do
+
 RANS runs set ``equations = "rans"`` (Spalart-Allmaras SA-neg) and may tune
 the model in ``[turbulence]``; ``[reference]`` sets the reference values of the
 force coefficients (grid units)::
@@ -143,7 +149,7 @@ from pathlib import Path
 from rans_warp.config.aeroelastic import AeroelasticConfig, FlutterConfig
 from rans_warp.config.design import DesignConfig
 from rans_warp.discretization.euler import BCKind, EulerSettings
-from rans_warp.physics.gas import FreeStream
+from rans_warp.physics.gas import FreeStream, find_fluid
 from rans_warp.physics.sa_neg import SAModel, parse_model_name
 from rans_warp.linalg.precond import KINDS, check_ilu_precision
 from rans_warp.post.forces import COEFFICIENTS, ReferenceValues
@@ -219,6 +225,15 @@ class FlowConfig:
         Free-stream temperature in kelvin (Sutherland's law).
     sutherland_temperature : float
         Sutherland's temperature in kelvin.
+    fluid : str
+        Gas of :data:`rans_warp.physics.gas.FLUIDS` (``"air"``, ``"r134a"``, ``"r12"``).
+    gamma : float
+        Ratio of specific heats.
+
+    Notes
+    -----
+    ``gamma``, ``prandtl`` and ``sutherland_temperature`` are those of the fluid unless given. They are resolved when the object is
+    made: ``dataclasses.replace`` with another ``fluid`` has to set them to ``None`` too.
     """
 
     equations: str = "euler"
@@ -226,10 +241,31 @@ class FlowConfig:
     alpha: float = 0.0
     beta: float = 0.0
     reynolds: float | None = None
-    prandtl: float = 0.72
+    prandtl: float | None = None
     viscosity_law: str = "sutherland"
     reference_temperature: float = 288.15
-    sutherland_temperature: float = 110.4
+    sutherland_temperature: float | None = None
+    fluid: str = "air"
+    gamma: float | None = None
+
+    def __post_init__(self):
+        key, fluid = find_fluid(self.fluid)
+        object.__setattr__(self, "fluid", key)
+        for name in ("gamma", "prandtl", "sutherland_temperature"):
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, getattr(fluid, name))
+        if isinstance(self.gamma, (bool, str)) or not 1.0 < self.gamma < float("inf"):
+            raise ValueError(f"gamma must be a number above 1, got {self.gamma!r}")
+
+    @property
+    def description(self) -> str:
+        """str: The gas and its properties in one line."""
+        text = f"{self.fluid}: gamma {self.gamma:g}"
+        if self.viscous:
+            text += f", Pr {self.prandtl:g}"
+            if self.viscosity_law == "sutherland":
+                text += f", Sutherland's constant {self.sutherland_temperature:g} K"
+        return text
 
     @property
     def viscous(self) -> bool:
@@ -258,7 +294,7 @@ class FlowConfig:
         FreeStream
             The nondimensional free stream.
         """
-        return FreeStream(mach=self.mach, alpha=self.alpha, beta=self.beta)
+        return FreeStream(mach=self.mach, alpha=self.alpha, beta=self.beta, gamma=self.gamma)
 
 
 @dataclass(frozen=True)

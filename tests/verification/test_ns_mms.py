@@ -167,3 +167,19 @@ def test_adiabatic_wall_second_order(kind, wall_energy, cpu_device):
     print(f"{kind} {wall_energy}: errors (field, wall temperature) {errors}, orders {orders.tolist()}")
     # 2.4 to 2.9; without the body source in the reduced rows 1.9 here and 1.3 on the next mesh
     assert np.all(orders[-1] > 2.0), (errors, orders)
+
+
+@pytest.mark.parametrize("kind", ["tet", "hex", "mixed"])
+def test_ns_second_order_in_r134a(kind, cpu_device):
+    gas = ViscousGas(reynolds=100.0, prandtl=0.683, sutherland_temperature=243.37)
+    r = ns_convergence_study(kind, (4, 8), NavierStokesManufacturedSolution(gas=gas, gamma=1.113), device=cpu_device, variables="primitive")
+    assert r.orders[0] > 1.85, r.errors
+
+
+def test_couette_in_r134a(cpu_device):
+    """Exact solution with the recovery temperature of this gas, which an error in the heat conduction would change."""
+    flow = CouetteFlow(wall_velocity=0.5, gamma=1.113, prandtl=0.683, pressure=1.0 / 1.113)
+    r = couette_convergence_study("hex", (4, 8, 16), flow=flow, device=cpu_device, variables="primitive")
+    assert np.all(r.orders > 1.55), (r.errors, r.orders)
+    # the largest error is that of rho E, which is p / (gamma - 1) at rest: 4.4 times that of air
+    assert r.errors[-1] < 1e-5 * flow.pressure / (flow.gamma - 1.0)

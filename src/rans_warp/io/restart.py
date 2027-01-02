@@ -9,7 +9,7 @@ A restart file is an HDF5 file (written with h5py) holding:
   (after ``[mesh] reorder``); a restart checks them against its own mesh;
 * attributes ``iteration`` (steps taken), ``cfl`` (CFL number of the next step),
   ``initial_residual`` (the reference of ``rel_tol``), ``residual`` (of the saved
-  state) and ``equations``;
+  state), ``equations`` and ``gamma`` (ratio of specific heats; files without it are from air, 1.4);
 * ``history``: the convergence history so far as CSV text (the history file of a
   restarted run continues it).
 
@@ -25,6 +25,8 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+
+from rans_warp.physics.gas import GAMMA
 
 __all__ = ["FORMAT", "VERSION", "RestartData", "RestartError", "read_restart", "write_restart"]
 
@@ -62,6 +64,8 @@ class RestartData:
         Governing equations of the run that wrote the file.
     history : str
         Convergence history as CSV text (empty if none).
+    gamma : float
+        Ratio of specific heats of the gas.
     """
 
     state: np.ndarray
@@ -73,9 +77,10 @@ class RestartData:
     residual: float
     equations: str
     history: str = ""
+    gamma: float = GAMMA
 
-    def check_mesh(self, coords: np.ndarray, equations: str | None = None) -> None:
-        """Check that the file belongs to a mesh (and equations).
+    def check_mesh(self, coords: np.ndarray, equations: str | None = None, gamma: float | None = None) -> None:
+        """Check that the file belongs to a mesh (and equations and gas).
 
         Parameters
         ----------
@@ -83,11 +88,13 @@ class RestartData:
             Node coordinates of the run ``(n_nodes, 3)``.
         equations : str, optional
             Governing equations of the run.
+        gamma : float, optional
+            Ratio of specific heats of the run.
 
         Raises
         ------
         RestartError
-            If the node count, the node coordinates (numbering) or the equations differ.
+            If the node count, the node coordinates (numbering), the equations or the gas differ.
         """
         coords = np.asarray(coords, dtype=float)
         if coords.shape != self.coords.shape:
@@ -99,6 +106,8 @@ class RestartData:
                                "another grid, or another node ordering ([mesh] reorder)")
         if equations is not None and equations != self.equations:
             raise RestartError(f"restart file is for equations = {self.equations!r}, the run uses {equations!r}")
+        if gamma is not None and abs(gamma - self.gamma) > 1e-12:
+            raise RestartError(f"restart file is for a gas with gamma = {self.gamma:g}, the run uses {gamma:g}: run this gas from the free stream")
 
 
 def write_restart(path: str | Path, data: RestartData) -> Path:
@@ -123,6 +132,7 @@ def write_restart(path: str | Path, data: RestartData) -> Path:
         f.attrs["version"] = VERSION
         f.attrs["variables"] = data.variables
         f.attrs["equations"] = data.equations
+        f.attrs["gamma"] = float(data.gamma)
         f.attrs["iteration"] = int(data.iteration)
         f.attrs["cfl"] = float(data.cfl)
         f.attrs["initial_residual"] = float(data.initial_residual)
@@ -167,6 +177,6 @@ def read_restart(path: str | Path) -> RestartData:
                 state=f["state"][()], variables=str(a["variables"]), coords=f["coords"][()],
                 iteration=int(a["iteration"]), cfl=float(a["cfl"]), initial_residual=float(a["initial_residual"]),
                 residual=float(a["residual"]), equations=str(a["equations"]),
-                history=history.decode() if isinstance(history, bytes) else str(history))
+                history=history.decode() if isinstance(history, bytes) else str(history), gamma=float(a.get("gamma", GAMMA)))
     except OSError as exc:
         raise RestartError(f"{path}: {exc}") from exc

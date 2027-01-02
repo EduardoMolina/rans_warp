@@ -31,7 +31,7 @@ yet; the milestone that adds them is given in brackets.
      mesh/lines.py         geometric lines for the line-implicit preconditioners
      mesh/wall_distance.py nodal distance to no-slip walls (wp.Mesh BVH)
      mesh/partition.py     RCB / METIS partitioning, overlapping local meshes, halo lists
-     physics/gas.py        ideal gas relations, FreeStream (nondimensional)
+     physics/gas.py        ideal gas relations, gases, ratio of specific heats of the kernels, FreeStream
      physics/inviscid.py   Euler flux, Jacobians, |A_n| (wp.func)
      physics/viscous.py    ViscousGas, viscous flux and its tangent (wp.func), NumPy reference
      physics/              SA-neg                                       (planned, M6)

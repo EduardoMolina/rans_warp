@@ -106,6 +106,11 @@ linear_tol = 1e-10
 """
 
 
+def in_r134a(text):
+    """The case with R-134a instead of air."""
+    return text.replace("[flow]", '[flow]\nfluid = "r134a"')
+
+
 def _to_z(mesh):
     return map_mesh(mesh, lambda x: np.stack([x[:, 0], -x[:, 2], x[:, 1]], axis=1))
 

@@ -30,7 +30,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from rans_warp.physics.gas import GAMMA
 from rans_warp.physics.sa_neg import SAModel, sa_source_numpy
 from rans_warp.physics.viscous import viscous_flux_numpy
 from rans_warp.verification.ns_mms import NavierStokesManufacturedSolution, _l2
@@ -76,12 +75,12 @@ class RANSManufacturedSolution(NavierStokesManufacturedSolution):
 
     def viscous_flux(self, x: np.ndarray) -> np.ndarray:
         """Turbulent viscous flux :math:`F^v_j`, shape ``(n, 3, 6)``."""
-        return viscous_flux_numpy(self.state(x), self.state_gradient(x), self.gas, self.mach, self.turbulence)
+        return viscous_flux_numpy(self.state(x), self.state_gradient(x), self.gas, self.mach, self.turbulence, self.gamma)
 
     def sa_source(self, x: np.ndarray) -> np.ndarray:
         """SA-neg source :math:`S_{SA}` of the exact solution, shape ``(n,)``."""
         U = self.state(x)
-        T = GAMMA * (GAMMA - 1.0) * (U[:, 4] - 0.5 * np.sum(U[:, 1:4] ** 2, 1) / U[:, 0]) / U[:, 0]
+        T = self.gamma * (self.gamma - 1.0) * (U[:, 4] - 0.5 * np.sum(U[:, 1:4] ** 2, 1) / U[:, 0]) / U[:, 0]
         c_mu, _ = self.gas.coefficients(self.mach)
         return sa_source_numpy(U, self.state_gradient(x), self.wall_distance(x), self.gas.viscosity(T), c_mu,
                                self.turbulence.ft2, self.strain_gradient(x) if self.turbulence.rc else None)
@@ -156,7 +155,7 @@ def rans_convergence_study(kind: str, ns=(4, 8), ms: RANSManufacturedSolution | 
     scale = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0 / max(abs(ms.nut_mean), 1.0)])
     for n in ns:
         m = box_mesh(kind, n, perturb=perturb, seed=n)
-        disc = RANSDiscretization(m, FreeStream(mach=ms.mach), ms.gas, ms.turbulence,
+        disc = RANSDiscretization(m, FreeStream(mach=ms.mach, gamma=ms.gamma), ms.gas, ms.turbulence,
                                   {mk.name: "dirichlet" for mk in m.markers},
                                   EulerSettings(shock_capturing=False, variables=variables),
                                   viscous_strong_residual=viscous_strong_residual,

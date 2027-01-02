@@ -161,17 +161,17 @@ def load_restart(path: str | Path, disc: EulerDiscretization, equations: str | N
     Raises
     ------
     rans_warp.io.restart.RestartError
-        If the file does not match the mesh or the equations.
+        If the file does not match the mesh, the equations or the gas.
     """
     data = read_restart(path)
-    data.check_mesh(disc.mesh.coords, equations)
+    data.check_mesh(disc.mesh.coords, equations, disc.freestream.gamma)
     if data.variables == disc.variables:
         if isinstance(disc, DistributedDiscretization):
             U0 = disc.from_global(data.state)
         else:
             U0 = wp.array(data.state, dtype=vec6d, device=disc.device)
     else:
-        U0 = disc.solver_state(to_conservative(data.state, data.variables))
+        U0 = disc.solver_state(to_conservative(data.state, data.variables, data.gamma))
     return U0, PTCRestart(data.iteration, data.cfl if cfl is None else cfl, data.initial_residual), data.history
 
 
@@ -367,6 +367,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         disc = build_discretization(case, mesh)
     fs = disc.freestream
     if verbose:
+        print(f"  fluid                    {case.flow.description}")
         if case.turbulence is not None:
             print(f"  turbulence model         {case.turbulence.name}")
         for name, kind in disc.bc_kinds.items():
@@ -400,7 +401,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         return write_restart(restart_file, RestartData(
             state=res.U.numpy(), variables=disc.variables, coords=np.asarray(mesh.coords), iteration=res.iteration,
             cfl=res.cfl, initial_residual=res.initial_residual, residual=res.residual,
-            equations=case.flow.equations, history=history_csv(res, previous)))
+            equations=case.flow.equations, history=history_csv(res, previous), gamma=fs.gamma))
 
     interval = case.output.restart_interval
 
@@ -424,6 +425,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         "initial_residual": result.initial_residual, "residual": result.residual, "seconds": seconds,
         "nodes": mesh.n_nodes, "cells": mesh.n_cells, "equations": case.flow.equations,
         "mach": case.flow.mach, "alpha": case.flow.alpha, "beta": case.flow.beta, "reynolds": case.flow.reynolds,
+        "fluid": case.flow.fluid, "gamma": case.flow.gamma,
         "turbulence_model": case.turbulence.name if case.turbulence is not None else None,
         "viscous_strong_residual": bool(getattr(disc, "viscous_strong_residual", False)),
         "variables": disc.variables,

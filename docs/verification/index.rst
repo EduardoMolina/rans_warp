@@ -2866,4 +2866,73 @@ both is to be done.
 
 With strip theory in place of the flow solver, the structure and the
 settings of the case give flutter at 154 lbf/ft² (incompressible) and 206 lbf/ft² (aspect ratio 4, Prandtl-Glauert), both at 4.17 Hz; the test
-gave 168.8 lbf/ft² and 4.30 Hz. The test gas was R-12 with :math:`\gamma = 1.136`; the code has :math:`\gamma = 1.4`.
+gave 168.8 lbf/ft² and 4.30 Hz.
+
+The run above is in air. The flutter test was in R-12 (``case_r12.toml``: gas, velocity and Reynolds number of the test). ``case_r134a.toml`` is the same wing in
+R-134a, which the tunnel has used since 1996; the published tests of this wing in R-134a are forced pitch oscillations, and no measured flutter point in this gas was
+found. At the dynamic pressure of the flutter point the density in R-134a is 16 % lower than in R-12, because the velocity at :math:`M = 0.74` is
+9 % higher. Neither case has been run on this grid yet.
+
+.. _sec-results-heavy-gas:
+
+Heavy gases
+-----------
+
+Checks of the flow solver with the ratio of specific heats, the Prandtl number and the viscosity law of R-134a (:ref:`sec-heavy-gas`), all in the test suite:
+
+* Order of accuracy with manufactured solutions on mixed meshes of 4, 8 and 16 cells per side, pressure-primitive unknowns:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Equations
+       - Orders in air
+       - Orders in R-134a
+       - Error on the finest mesh, air
+       - R-134a
+     * - Euler
+       - 2.28, 2.14
+       - 2.27, 2.13
+       - 1.01e-4
+       - 1.81e-4
+     * - Navier-Stokes, :math:`Re=100`
+       - 1.97, 2.05
+       - 1.87, 1.97
+       - 5.62e-5
+       - 9.82e-5
+     * - RANS, :math:`\tilde\nu` of both signs
+       - 2.22, 2.18
+       - 2.23, 2.18
+       - 8.08e-3
+       - 8.07e-3
+
+  The errors include that of :math:`\rho E`, whose size grows with :math:`1/(\gamma-1)`.
+* A 10° ramp at Mach 2.5: pressure ratio 1.6586 against 1.6582 from the oblique-shock relations (air: 1.8642 against 1.8639).
+* The assembled and the exact Jacobian, the reverse mode and the unsteady residual on moving meshes pass the checks of air, and partitioned equals serial.
+* The linearized frequency domain agrees with time-accurate runs on the turbulent plate, and the generalized forces at zero frequency with differences of
+  converged flows on moved meshes.
+
+The commands ``run``, ``gaf`` and ``flutter`` were run on a coarse inviscid grid (10,961 nodes) of the AGARD 445.6 wing with the same structure and density in every gas
+(own runs on a CPU, 2027-01-02). They are a check of the trend and not a comparison with a test. Flutter dynamic pressure in lbf/in² and frequency:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`M`
+     - Air
+     - R-12
+     - R-134a
+     - Change of the generalized forces, R-134a against air
+   * - 0.678
+     - 0.81808, 20.006 Hz
+     - 0.81813, 20.010 Hz
+     - 0.81813, 20.010 Hz
+     - 0.05 %
+   * - 0.954
+     - 0.41029, 13.705 Hz
+     - not run
+     - 0.41817, 13.799 Hz
+     - 1.5 to 1.7 %
+
+In subsonic flow over a thin wing the gas has almost no effect at equal density, as linear theory says. In transonic flow it changes the flutter point by 1.9 % here. The
+density of the gas itself is a separate effect, which these runs leave out.

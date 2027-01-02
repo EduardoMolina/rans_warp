@@ -381,6 +381,16 @@ SA-neg RANS and wall distance (M6)
   (:class:`~rans_warp.physics.viscous.ViscousParams`) built on the host, so the
   same kernels serve laminar and RANS runs; ``wp.func`` code branches on
   ``vp.turb`` at run time.
+* **Ratio of specific heats: a constant of the compiled code.** :math:`\gamma` appears in almost every ``wp.func`` of the flow, so passing it as an
+  argument would touch them all. Warp puts the values of module-level constants that a kernel uses into the hash of the module, and keeps one compiled
+  version per hash in the kernel cache. :func:`~rans_warp.physics.gas.use_gamma` therefore replaces the constants ``GAMMA`` and ``GAMMA1`` in every module that
+  holds them and calls ``Module.mark_modified()``; the next launch builds or loads the version for that gas. With air nothing changes: the hashes are those from
+  before the option existed. Rules for new code:
+
+  * import ``GAMMA``/``GAMMA1`` from :mod:`rans_warp.physics.inviscid` under these names, in kernels only; do not compute other module-level constants from them;
+  * host code takes ``disc.freestream.gamma``;
+  * a method that launches kernels of the flow calls ``use_gamma(self.freestream.gamma)`` first, because another discretization of the same process may have
+    another gas. ``tests/discretization/test_heavy_gas.py`` runs every operation with the kernels of the wrong gas loaded before it: add new ones there.
 * **Forward mode by hand, again.** The SA source returns its value and its
   directional derivative as a ``wp.vec2d`` from one function
   (:func:`~rans_warp.physics.sa_neg.sa_source_tangent`), so the residual and

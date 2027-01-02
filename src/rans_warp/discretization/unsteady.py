@@ -48,6 +48,7 @@ from rans_warp.discretization.euler import (
 from rans_warp.discretization.navier_stokes import _strong_bc_residual_kernel
 from rans_warp.linalg.distributed import DistributedMatrix, DistributedVector
 from rans_warp.mesh.geometry import cell_jacobian, device_face_reference, device_reference, face_area_vector
+from rans_warp.physics.gas import use_gamma
 from rans_warp.physics.inviscid import abs_jacobian_apply, flux_jacobian, pressure
 from rans_warp.physics.variables import state_conservative, state_jacobian
 from rans_warp.physics.viscous import ViscousParams
@@ -326,6 +327,7 @@ def moving_coefficients(disc: EulerDiscretization, U: wp.array, rate: wp.array, 
         :math:`\\tau_e` and :math:`\\nu_e` of the steady scheme in the frame of each cell. The extra source of the strong residual holds
         :math:`-(\\dot U - \\mathbf w\\cdot\\nabla U)`. There is no time-step scale.
     """
+    use_gamma(disc.freestream.gamma)
     st, dev = disc.settings, disc.device
     center, points = _strong_points(disc, U)
     tau, nu, source = {}, {}, {}
