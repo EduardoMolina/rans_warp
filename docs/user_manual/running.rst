@@ -35,7 +35,9 @@ step), the GMRES iterations and final linear residual, the seconds since the
 line before, and, when the case has walls, the force coefficients (see
 ``force_interval`` below). At the end one line tells where the time of the steps went
 (matrix, linear solves, line search, forces, restart files) and the time per Krylov
-vector:
+vector. With the environment variable ``RANS_WARP_TIMING=1`` a partitioned run also
+prints, after its third step, the time of the main operations on one partition alone
+and on all of them; about equal times mean that the GPUs work at the same time:
 
 .. code-block:: text
 

@@ -75,11 +75,19 @@ def initialize(quiet: bool = True) -> None:
 
     Notes
     -----
+    The memory pools of the GPUs keep what is freed. By default CUDA returns it to the
+    driver whenever the program waits for a GPU, and every step would map tens of
+    gigabytes again. ``RANS_WARP_KEEP_MEMORY=0`` leaves the default.
+
     Warp 1.19 controls its messages with ``warp.config.log_level``; the
     older ``warp.config.quiet`` flag no longer has any effect.
     """
     wp.config.log_level = wp.LOG_WARNING if quiet else wp.LOG_INFO
     wp.init()
+    if os.environ.get("RANS_WARP_KEEP_MEMORY", "").strip() != "0":
+        for d in wp.get_cuda_devices():
+            if d.is_mempool_enabled:
+                wp.set_mempool_release_threshold(d, 1.0)
 
 
 @dataclass(frozen=True)

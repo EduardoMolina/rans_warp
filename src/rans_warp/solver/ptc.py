@@ -123,6 +123,7 @@ from rans_warp.linalg.precond import check_ilu_precision
 from rans_warp.linalg.precond.staged import block_overloads, get_block, set_block
 from rans_warp.physics.inviscid import GAMMA1
 from rans_warp.solver.backend import make_backend
+from rans_warp.solver.timing import StepTiming, timing_requested
 from rans_warp.types import mat66d, vec6d
 
 __all__ = ["CONTROLLERS", "REJECTION_REASONS", "PTCAttempt", "PTCRestart", "PTCResult", "PTCSettings", "PTCStep",
@@ -946,6 +947,10 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             result.converged = True
             break
         t0 = time.perf_counter()
+        # the third step: kernels loaded, graphs captured
+        timing = StepTiming(disc) if it == first + 3 and bk.distributed and timing_requested() else None
+        if timing is not None:
+            timing.assembly(U, coeffs, A)
         dts = disc.nodal_time_scale(coeffs)
         Tm = disc.time_matrix(U) if vs else None
         disc.jacobian(U, coeffs, out=A)
@@ -969,7 +974,11 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
         if scaling.active:
             scaling.apply(rhs, scaling.w, rhs)
         bk.fill(dU, 0.0)
-        M = precond.update(A, P)
+        if timing is None:
+            M = precond.update(A, P)
+        else:
+            M = timing.factorization(lambda P=P: precond.update(A, P))
+            timing.solve(A, M, rhs, st.linear_restart)
         bnorm = bk.norm(rhs)
         phases = {"matrix": time.perf_counter() - t0, "solve": 0.0}  # a norm waits for the devices
         use_jfnk = st.jfnk and r <= st.jfnk_below * result.initial_residual
@@ -1056,6 +1065,8 @@ def solve_ptc(disc, U0: wp.array, settings: PTCSettings | None = None, callback=
             if any(not a.accepted for a in attempts):
                 for a in attempts:
                     print(_attempt_line(a, disc.mesh.coords), flush=True)
+        if timing is not None:
+            print(timing.table(phases), flush=True)
         stop = not accepted and cfl <= st.cfl_min
         cfl = new_cfl
         result.U, result.cfl = U, cfl

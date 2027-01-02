@@ -17,6 +17,7 @@ handed to the factory: the RANS wall distance is the example
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from itertools import chain
 from types import SimpleNamespace
 
 import numpy as np
@@ -25,7 +26,7 @@ import warp as wp
 from rans_warp.discretization.euler import BCKind, EulerDiscretization
 from rans_warp.linalg.distributed import DistributedLayout, DistributedMatrix, DistributedVector, PerPart
 from rans_warp.mesh.partition import Partition, PartitionedMesh
-from rans_warp.types import vec6d
+from rans_warp.types import mat66d, vec6d
 
 __all__ = ["DistributedDiscretization", "global_wall_distance", "rans_factory", "required_overlap"]
 
@@ -363,7 +364,13 @@ class DistributedDiscretization:
         DistributedMatrix
             The local Jacobians.
         """
-        coeffs = coeffs or [None] * len(self.parts)
-        mats = [d.jacobian(x, c, None if out is None else o)
-                for d, x, c, o in zip(self.parts, X.parts, coeffs, out.mats if out is not None else coeffs)]
-        return DistributedMatrix(mats, self.layout) if out is None else out
+        if out is None:
+            out = DistributedMatrix([d.pattern.make_matrix(mat66d) for d in self.parts], self.layout)
+        by_device: dict[str, list] = {}
+        for d, x, c, A in zip(self.parts, X.parts, coeffs or [None] * len(self.parts), out.mats):
+            by_device.setdefault(d.device.alias, []).append(d.jacobian_batches(x, c or d.coefficients(x), A))
+        # one batch per GPU in turn: all launches of one GPU first would fill its queue and leave the others idle
+        work = [chain.from_iterable(batches) for batches in by_device.values()]
+        while work:
+            work = [w for w in work if next(w, work) is not work]
+        return out

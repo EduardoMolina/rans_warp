@@ -83,3 +83,26 @@ def test_no_cells(device):
     """A partition may hold no cell of a type."""
     conn = wp.empty((0, 4), dtype=wp.int32, device=device)
     em.assemble_element_matrices(None, [], conn, wp.zeros((4, 4), dtype=wp.float64, device=device), None, None, False)
+
+
+def test_gpus_are_supplied_in_turn():
+    """One batch per device in turn; partitions on the same device follow each other."""
+    from types import SimpleNamespace
+
+    from rans_warp.discretization.distributed import DistributedDiscretization
+
+    log = []
+
+    def part(name, device, n):
+        def batches(x, c, A):
+            for k in range(n):
+                log.append((name, k))
+                yield
+            log.append((name, "end"))
+
+        return SimpleNamespace(device=SimpleNamespace(alias=device), jacobian_batches=batches)
+
+    parts = [part("a", "cuda:0", 3), part("b", "cuda:1", 1), part("c", "cuda:0", 1)]
+    disc, out = SimpleNamespace(parts=parts), SimpleNamespace(mats=[None] * 3)
+    assert DistributedDiscretization.jacobian(disc, SimpleNamespace(parts=[0] * 3), [1] * 3, out) is out
+    assert log == [("a", 0), ("b", 0), ("a", 1), ("b", "end"), ("a", 2), ("a", "end"), ("c", 0), ("c", "end")]

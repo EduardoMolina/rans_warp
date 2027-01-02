@@ -53,7 +53,7 @@ layers.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 import numpy as np
 import warp as wp
@@ -956,25 +956,24 @@ class NavierStokesDiscretization(EulerDiscretization):
                       outputs=[R], device=self.device)
         return R
 
-    def jacobian(self, U: wp.array, coeffs: CellCoefficients | None = None, out: wps.BsrMatrix | None = None
-                 ) -> wps.BsrMatrix:
-        """Jacobian :math:`\\partial R/\\partial U` (viscous terms exact, :math:`\\tau_e` and :math:`\\nu_e` frozen).
+    def jacobian_batches(self, U: wp.array, coeffs: CellCoefficients, A: wps.BsrMatrix) -> Iterator[None]:
+        """The launches of :meth:`jacobian` in portions (viscous terms exact, :math:`\\tau_e` and :math:`\\nu_e` frozen).
 
         Parameters
         ----------
         U : warp.array
             Nodal state (``vec6d``).
-        coeffs : CellCoefficients, optional
-            Frozen coefficients (default: evaluated at ``U``).
-        out : warp.sparse.BsrMatrix, optional
-            Matrix on :attr:`pattern` to overwrite.
+        coeffs : CellCoefficients
+            Frozen coefficients.
+        A : warp.sparse.BsrMatrix
+            Matrix on :attr:`pattern`, overwritten; complete when the iterator ends.
 
-        Returns
-        -------
-        warp.sparse.BsrMatrix
-            ``mat66d`` block matrix.
+        Yields
+        ------
+        None
+            After every batch of cells.
         """
-        A = super().jacobian(U, coeffs, out)
+        yield from super().jacobian_batches(U, coeffs, A)
         deg, law = self.settings.degree, self._law_args()
         for ft, faces in self.dmesh.faces.items():
             ref = device_face_reference(ft, deg, self.device)
@@ -987,7 +986,6 @@ class NavierStokesDiscretization(EulerDiscretization):
             wp.launch(_strong_bc_jacobian_kernel, dim=len(self.strong_nodes),
                       inputs=[*self._strong_dev, self.pattern.offsets, self.pattern.columns], outputs=[A.values],
                       device=self.device)
-        return A
 
     def wall_reaction(self, U: wp.array) -> np.ndarray:
         """Viscous force on the wall at the nodes :attr:`wall_nodes` (the second result of :meth:`wall_forces`).

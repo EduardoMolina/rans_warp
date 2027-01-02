@@ -72,7 +72,7 @@ and the Jacobian is taken with respect to :math:`Q`.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import IntEnum
@@ -81,7 +81,7 @@ import numpy as np
 import warp as wp
 import warp.sparse as wps
 
-from rans_warp.discretization.element_matrix import assemble_element_matrices, mat34d
+from rans_warp.discretization.element_matrix import element_matrix_batches, mat34d
 from rans_warp.linalg.bsr_tools import block_entries
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity, find_block
 from rans_warp.mesh.elements import CellType, FaceType
@@ -1429,8 +1429,28 @@ class EulerDiscretization:
         warp.sparse.BsrMatrix
             ``mat66d`` block matrix.
         """
-        coeffs = coeffs or self.coefficients(U)
         A = out if out is not None else self.pattern.make_matrix(mat66d)
+        for _ in self.jacobian_batches(U, coeffs or self.coefficients(U), A):
+            pass
+        return A
+
+    def jacobian_batches(self, U: wp.array, coeffs: CellCoefficients, A: wps.BsrMatrix) -> Iterator[None]:
+        """The launches of :meth:`jacobian` in portions, so that several GPUs can be supplied in turn.
+
+        Parameters
+        ----------
+        U : warp.array
+            Nodal state (``vec6d``).
+        coeffs : CellCoefficients
+            Frozen coefficients.
+        A : warp.sparse.BsrMatrix
+            Matrix on :attr:`pattern`, overwritten; complete when the iterator ends.
+
+        Yields
+        ------
+        None
+            After every batch of cells.
+        """
         A.values.zero_()
         deg = self.settings.degree
         for ft, faces in self.dmesh.faces.items():
@@ -1448,10 +1468,9 @@ class EulerDiscretization:
         extra = self._physics_args(U, coeffs)
         for ct, conn in self.dmesh.cells.items():
             ref = device_reference(ct, deg, self.device)
-            assemble_element_matrices(self._volume_linearization_kernel, self._volume_args(ct, U, coeffs) + extra, conn, ref.N,
-                                      self.pattern.element_blocks[ct], block_entries(A.values), self.turbulent,
-                                      self._diffusive_mask)
-        return A
+            yield from element_matrix_batches(
+                self._volume_linearization_kernel, self._volume_args(ct, U, coeffs) + extra, conn, ref.N,
+                self.pattern.element_blocks[ct], block_entries(A.values), self.turbulent, self._diffusive_mask)
 
     def nodal_time_scale(self, coeffs: CellCoefficients) -> wp.array:
         """Local time-step scale of each node: the minimum cell scale around it.

@@ -307,8 +307,17 @@ Survey of Warp 1.19 before writing the block ILU:
   :func:`rans_warp.linalg.graph.launch_together` the graphs are collected and launched
   at the end by one thread per device, each with the CUDA context of its device. Additive
   Schwarz uses it for the factorizations and the triangular solves.
-  ``RANS_WARP_LAUNCH_THREADS=0`` launches one after the other. Tested with imitated
-  graphs, not yet timed on GPUs.
+  ``RANS_WARP_LAUNCH_THREADS=0`` launches one after the other.
+  The Jacobian has the same problem without a graph: 1,900 launches for 7.4 million
+  nodes. Its batches are launched in turn for all GPUs
+  (``jacobian_batches``), which needs no threads.
+  ``RANS_WARP_TIMING=1`` shows whether the GPUs work at the same time
+  (:mod:`rans_warp.solver.timing`).
+* **Memory pools**: CUDA returns freed pool memory to the driver whenever the program
+  waits for the device, unless the release threshold of the pool is raised.
+  :func:`rans_warp.runtime.initialize` raises it to the whole memory, since every step
+  frees and allocates the Krylov vectors and coefficients
+  (``RANS_WARP_KEEP_MEMORY=0``: not).
 * **Thread blocks**: ``wp.launch`` uses 256 threads per block by default, so
   a launch of fewer than 256 threads runs on one multiprocessor. The
   level-scheduled kernels pass ``block_dim=32``.
