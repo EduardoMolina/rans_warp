@@ -239,8 +239,8 @@ moment_center = [0.25, 0.0, 0.0]
 """
 
 
-def test_rans_case(tmp_path):
-    """A few RANS steps on a flat plate: discretization, outputs, forces in the history and summary."""
+def test_rans_case(tmp_path, capsys):
+    """A few RANS steps on a flat plate: discretization, outputs and log, forces in the history and summary."""
     import json
 
     from rans_warp.discretization.rans import RANSDiscretization
@@ -252,7 +252,9 @@ def test_rans_case(tmp_path):
     assert case.flow.equations == "rans" and case.turbulence.ft2 is False and case.turbulence.chi_inf == 3.0
     assert case.flow.gas().sutherland_temperature == 110.33
     assert case.reference.moment_center == (0.25, 0.0, 0.0) and case.discretization.viscous_strong_residual
-    result = run_case(case, verbose=False)
+    result = run_case(case)
+    log = capsys.readouterr().out
+    assert "NOT converged in 4 steps" in log and str(result.files["walls"]) in log and "wall function y+" not in log
     disc = result.discretization
     assert isinstance(disc, RANSDiscretization) and disc.viscous_strong_residual
     assert len(result.solution.history) == 4

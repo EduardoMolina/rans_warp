@@ -441,7 +441,7 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         print(f"{state} in {len(result.history)} steps, residual {result.residual:.3e}, {seconds:.1f} s")
         if forces:
             print("  " + "  ".join(f"{k} {v:.6f}" for k, v in forces.as_dict().items()))
-        if "y_plus" in fields:
+        if "y_plus" in fields and len(disc.wall_function_nodes):
             y = fields["y_plus"][disc.wall_function_nodes]
             print(f"  wall function y+: min {y.min():.3g}  median {np.median(y):.3g}  max {y.max():.3g}")
         for k, v in files.items():
