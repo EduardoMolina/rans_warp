@@ -34,8 +34,9 @@
 # Second run (user, 8x H200, 2027-01-02), "ilu0_colored" with clusters of 128, cfl_cap = 50, cfl_max = 1000, 200 vectors: 8.0 s per
 # step plus 0.17 s per vector (read from photos of steps 1-8 and 101-121). Full steps from CFL 132 to 667 with 11 to 71 vectors; at
 # 1000 the temperature limiter stopped the steps at single nodes 0.2 to 0.7 mm off the wing leading edge behind the slat, and 5 of
-# the next 6 steps were rejected, back to CFL 2.3. CL 1.449, CD 0.168 at step 121, not converged. Hence cfl_max = 300 below, not
-# run yet. The 8 s: the GPUs probably worked in turn in the Jacobian, changed since, not timed yet.
+# the next 6 steps were rejected, back to CFL 2.3. CL 1.449, CD 0.168 at step 121, not converged. Hence cfl_max = 300 below.
+# Third run (same day, photo of steps 0-12): the Jacobian for all GPUs in turn, memory pools kept, clusters of 32: 3.4 s per step plus
+# 0.155 s per vector. Clusters of 32 need about 20 % more vectors (11 instead of 9 at CFL 17), so they do not pay: back to 128.
 # cfl_cap = 50 takes no more vectors than 100 up to CFL 300 on that piece, about 10 % more at CFL 1000.
 # If the linear solves still stop at linear_maxiter, lower cfl_cap first (25 costs 30 % more vectors there), then cfl_max.
 # The column "sec" of the log is the time per step; nvidia-smi should show all 8 GPUs busy.
@@ -97,7 +98,7 @@ linear_tol = 1e-3
 linear_restart = 50                    # memory: 0.4 GB per vector and GPU; 50 more do not fit at 35 deg
 linear_maxiter = 200                   # three restarts
 preconditioner = "ilu0_colored"        # ILU(0) with few levels: about 850 launches per solve instead of 22,500
-ilu_cluster_size = 32                  # half the launches of 128 (the default), about 20 % more vectors
+ilu_cluster_size = 128                 # the default; 32 measured slower, see Status
 ilu_precision = "single"               # memory: 30 GB less per GPU than "double"
 cfl_cap = 50.0                         # the preconditioner; with 300 ILU(0) fails at the wing trailing edge, 100 see Status
 jfnk = true
