@@ -80,8 +80,11 @@ yet; the milestone that adds them is given in brackets.
      design/run.py         rans-warp design: optimization of a case, output files
      solver/driver.py      run_case: mesh -> discretization -> PTC -> output files
      post/fields.py        derived fields (pressure, Mach, Cp, entropy)
-     post/sections.py      sectional cuts of surface solutions (Cp at span stations)
-     post/                 forces, monitors                             (planned, M9)
+     post/forces.py        force and moment coefficients, skin friction
+     post/sections.py      sectional cuts of surface solutions (Cp at span stations; slat, main wing, flap)
+     post/wall.py          y+ of the first node above the walls
+     post/history.py       reading convergence histories
+     post/raster.py        views of a surface from above and below as arrays (used by scripts/report.py)
 
 Data flow
 ---------

@@ -26,6 +26,7 @@ from rans_warp.mesh.partition import partition_mesh
 from rans_warp.physics.variables import to_conservative
 from rans_warp.post.fields import flow_fields
 from rans_warp.post.forces import ForceCoefficients, force_coefficients
+from rans_warp.post.wall import wall_y_plus
 from rans_warp.runtime import enable_peer_access, initialize, select_devices, warn_shared_gpus
 from rans_warp.solver.ptc import PTCRestart, PTCResult, solve_ptc
 from rans_warp.types import vec6d
@@ -312,7 +313,8 @@ def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
     -------
     dict of str to numpy.ndarray
         Flow fields (:func:`rans_warp.post.fields.flow_fields`); eddy viscosity and wall distance for RANS, the
-        skin friction of viscous walls and, with wall functions, ``y_plus`` of the first nodes off the wall.
+        skin friction of viscous walls and, for RANS, ``y_plus`` of the first nodes above them (the one of the
+        law of the wall where there are wall functions).
     """
     fs = disc.freestream
     Uc = disc.conservative(U)
@@ -327,9 +329,11 @@ def solution_fields(case: CaseConfig, disc, U) -> dict[str, np.ndarray]:
         cf = np.zeros((disc.mesh.n_nodes, 3))
         cf[disc.wall_nodes] = viscous / area[:, None] / q  # viscous traction on the wall / q_inf
         fields["skin_friction"] = cf
-        if len(disc.wall_function_nodes):
-            fields["y_plus"] = np.zeros(disc.mesh.n_nodes)
-            fields["y_plus"][disc.wall_function_nodes] = disc.wall_y_plus(U)
+        if getattr(disc, "turbulent", False):
+            fields["y_plus"] = wall_y_plus(disc.mesh.cells.values(), disc.wall_distance, fields["density"],
+                                           fields["pressure"], cf, case.flow.gas(), fs.gamma)
+            if len(disc.wall_function_nodes):
+                fields["y_plus"][disc.wall_function_nodes] = disc.wall_y_plus(U)
     return fields
 
 
@@ -422,7 +426,8 @@ def run_case(case: CaseConfig, mesh: UnstructuredMesh | None = None, verbose: bo
         "converged": bool(result.converged), "steps": len(result.history), "iteration": result.iteration,
         "restarted_from": str(case.restart.file) if case.restart is not None else None,
         "initial_residual": result.initial_residual, "residual": result.residual, "seconds": seconds,
-        "nodes": mesh.n_nodes, "equations": case.flow.equations,
+        "nodes": mesh.n_nodes, "cells": mesh.n_cells, "equations": case.flow.equations,
+        "mach": case.flow.mach, "alpha": case.flow.alpha, "beta": case.flow.beta, "reynolds": case.flow.reynolds,
         "turbulence_model": case.turbulence.name if case.turbulence is not None else None,
         "viscous_strong_residual": bool(getattr(disc, "viscous_strong_residual", False)),
         "variables": disc.variables,

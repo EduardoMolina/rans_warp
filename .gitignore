@@ -19,6 +19,9 @@ cases/**/*.ugrid
 cases/**/*.mapbc
 cases/**/output/
 cases/**/*.zip
+# case files written by scripts/alpha_sweep.py, e.g. case_a15.toml, case_am2p5.toml
+cases/**/*_a[0-9]*.toml
+cases/**/*_am[0-9]*.toml
 
 # copyrighted reference papers (kept locally, cited in docs/references.bib)
 docs/*.pdf

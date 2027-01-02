@@ -71,7 +71,81 @@ R.1.TC1.02 (UGRID, 1.1 million nodes):
    rans-warp run cases/HLPW6-TC1/case.toml      # 4 partitions, on all GPUs
 
 The file is set to :math:`\alpha = 10^\circ`; the workshop also asks for 15, 20,
-25, 30 and 35 degrees (change ``alpha`` and ``[output] name``).
+25, 30 and 35 degrees. `Angle-of-attack sweeps`_ and `Reports`_ do the rest:
+
+.. code-block:: bash
+
+   python scripts/alpha_sweep.py cases/HLPW6-TC1/case.toml --alphas 10:35:5
+   python scripts/report.py cases/HLPW6-TC1/case_a*.toml --y 10 20 32 45 60
+
+Angle-of-attack sweeps
+----------------------
+
+``scripts/alpha_sweep.py`` runs a case at several angles of attack, one after the
+other. ``--alphas`` takes angles (``10 15 20``) and ranges with both ends
+(``10:35:5``); write ``--alphas=-4:10:2`` if the first one is negative.
+
+.. code-block:: bash
+
+   python scripts/alpha_sweep.py case.toml --alphas 0:12:2 --dry-run    # what would run, and from where
+   python scripts/alpha_sweep.py case.toml --alphas 0:12:2
+
+* Each angle gets a case file next to the given one, ``case_a2.toml``, and the
+  output name ``<name>_a2`` (``a2p5`` for 2.5 and ``am4`` for -4 degrees; an angle
+  that already ends the name of the case is replaced).
+* Every angle starts from the final state of the angle before, at the CFL number
+  ``cfl_initial`` (``--restart-cfl`` changes it), with a history of its own. The
+  residual target stays relative to the first residual of the first angle. With
+  ``--from-freestream`` every angle starts from the free stream.
+* An angle that does not reach ``rel_tol`` is marked ``NOT CONVERGED`` and the
+  sweep goes on. It stops only if a run fails (error, invalid numbers); the message
+  names the log file.
+* Started again with the same command, it keeps the finished angles and continues an
+  interrupted one from its last restart file (set ``restart_interval``). ``--redo``
+  runs all angles again.
+
+After every angle it prints CL, CD and CM of all angles, how much each still moved
+over the last 50 steps (at most the last quarter of the run), and the fall of the
+residual. The same numbers are in ``<name>_sweep.csv``; each angle has a log file
+``<name>_a2.log``. The exit status is 0 if all angles ran, converged or not.
+
+Reports
+-------
+
+``scripts/report.py`` writes one HTML file per finished run, ``<name>_report.html``
+in the output directory. It holds everything it needs, so it can be copied, sent or
+printed to PDF from the browser.
+
+.. code-block:: bash
+
+   python scripts/report.py case.toml                                # one run
+   python scripts/report.py case.toml --y 10 20 32                   # with Cp against x at three span stations
+   python scripts/report.py case_a*.toml --y 10 20 32                # a sweep: one report per angle and a summary
+
+A report has the conditions, settings and boundaries of the case; residuals, Krylov
+vectors and CFL number over the steps; CL, CD and CM over the steps and their last
+values with pressure and viscous parts; and :math:`C_p`, :math:`C_f` (magnitude) and
+:math:`y^+` of the first node on the viscous walls (no-slip and wall functions), seen from above and below.
+Symmetry planes, slip walls and the far field are left out. Pointing at a plot shows
+its values, dragging over it zooms, and "Data" below it gives the numbers as a table
+or a CSV file.
+
+``--y`` cuts these walls at span stations, in grid units, and plots
+:math:`C_p` against x as lines that follow the surface from the trailing edge around
+each element (:func:`~rans_warp.post.sections.element_sections`). Slat, main wing and
+flap get their own lines, told apart by the marker names (``SLAT_UPPER``,
+``FLAP_COVE``, ...; a cove belongs to the element in front of it) or, if the names say
+nothing, by their position from front to back. ``--element MARKER=slat`` (``main``,
+``flap``, ``other``) sets the element of a marker by hand. Brackets are gray and hidden
+at first.
+
+Several cases at different angles also give ``<name>_sweep_report.html``: CL, CD and
+CM against :math:`\alpha`, the drag polar, a table that links to the reports, and
+:math:`C_p` of all angles together at every station. Points that did not reach the
+residual target are hollow.
+
+Only output files are read, no GPU or display is needed. Runs from before ``y_plus``
+was written need their volume file ``<name>.vtu`` for it.
 
 Output files
 ------------
@@ -84,7 +158,8 @@ Output files
    :math:`C_p = (p - p_\infty)/q_\infty` and entropy :math:`p/\rho^\gamma`
    (:func:`rans_warp.post.fields.flow_fields`).
 ``<name>_walls.vtp``
-   The slip-wall surfaces with the same fields, for surface :math:`C_p` plots.
+   All wall boundaries (slip and no slip) and symmetry planes with the same fields, for
+   surface plots; the cell field ``marker`` and ``marker_names`` tell them apart.
 ``<name>_history.csv``
    Convergence history (one row per step: residual, CFL, relaxation,
    linear iterations and residual, wall time, Krylov operator of the last
@@ -99,13 +174,15 @@ Output files
    Final state: convergence flag, steps of this run, total steps
    (``iteration``), the restart file it started from (``restarted_from``),
    initial and final residual norms,
-   wall time, node count, equations, whether the reconstructed viscous flux
+   wall time, node and cell counts, Mach number, angles and Reynolds number, equations, whether the reconstructed viscous flux
    was used, and the force coefficients (total, pressure and viscous parts;
    :class:`~rans_warp.post.forces.ForceCoefficients`).
 
 RANS runs add the volume fields ``nut`` (:math:`\tilde\nu` in units of
-:math:`\nu_\infty`), ``eddy_viscosity`` (:math:`\mu_t/\mu_\infty`) and
-``wall_distance``.
+:math:`\nu_\infty`), ``eddy_viscosity`` (:math:`\mu_t/\mu_\infty`),
+``wall_distance`` and ``y_plus``, the wall distance of the first node above each
+node of a no-slip wall or wall function in wall units (zero away from the walls;
+:func:`rans_warp.post.wall.wall_y_plus`, with wall functions the :math:`y^+` of the law of the wall).
 
 Case file
 ---------
