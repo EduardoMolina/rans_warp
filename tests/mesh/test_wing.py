@@ -163,6 +163,12 @@ def test_round_tip(sizes):
     assert abs(total[1]) == pytest.approx(2.0 * np.trapezoid(*_upper(root)), rel=1e-9)
 
 
+def test_round_tip_without_cells_beyond():
+    """``beyond`` is not used with a round tip, so 0 is as good as any number."""
+    a, b = (viscous_wing_mesh(PLAN, X, Z, DATA["nose_radius"], 1e-3, 16, 3, 8, 3, beyond=n, interior=3, tip_step=0.01, tip="round") for n in (0, 6))
+    np.testing.assert_array_equal(a.coords, b.coords)
+
+
 def _side(tip):
     """Upper side of the section at the tip."""
     up = tip[(np.abs(tip[:, 1] - PLAN.semispan) < 1e-12) & (tip[:, 2] >= 0.0)]
@@ -183,6 +189,8 @@ def test_errors():
         wing_mesh(PLAN, X, Z, 0.001, interior=0)
     with pytest.raises(ValueError, match="across the tip"):
         viscous_wing_mesh(PLAN, X, Z, 0.001, interior=0)
+    with pytest.raises(ValueError, match="beyond it"):
+        viscous_wing_mesh(PLAN, X, Z, 0.001, beyond=0)
     with pytest.raises(ValueError, match="around it"):
         viscous_wing_mesh(PLAN, X, Z, 0.001, interior=1, tip="round")
     with pytest.raises(ValueError, match="'flat' or 'round'"):

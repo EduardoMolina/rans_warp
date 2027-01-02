@@ -343,14 +343,16 @@ def viscous_wing_mesh(planform: WingPlanform, x: np.ndarray, z: np.ndarray, nose
     """
     if tip not in ("flat", "round"):
         raise ValueError(f"the tip must be 'flat' or 'round', not {tip!r}")
-    if span < 1 or beyond < 1 or interior < 1:
-        raise ValueError("the grid needs cells along the span, beyond the tip and across the tip")
+    if span < 1 or interior < 1:
+        raise ValueError("the grid needs cells along the span and across the tip")
+    if tip == "flat" and beyond < 1:
+        raise ValueError("a flat tip needs cells beyond it")
     if tip == "round" and interior < 2:
         raise ValueError("a round tip needs at least 2 cells around it")
     c0, half = planform.root_chord, around // 2
     unit = viscous_section_grid(x, z, nose_radius, around, wake, layers, far, wall_spacing, nose_step, trailing_step,
                                 wake_spread)
-    on, off = _stations(planform.semispan, span, tip_step * c0, beyond, planform.semispan + far * c0, wall_spacing * c0)
+    on, off = _stations(planform.semispan, span, tip_step * c0, max(beyond, 1), planform.semispan + far * c0, wall_spacing * c0)
     # numbers: both sides of the wake and the trailing edge are the same nodes
     n = 2 * wake + around + 1
     number = np.arange((layers + 1) * n).reshape(layers + 1, n) - (wake + 1)
