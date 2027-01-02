@@ -109,3 +109,13 @@ def test_forces_from_the_surface_nodes(variables, n_parts, device):
     assert np.abs(Fv).sum() > 1e-4
     np.testing.assert_allclose(c.force, F.sum(axis=0), rtol=1e-11, atol=1e-14)
     np.testing.assert_allclose(c.moment, np.cross(x - np.array([0.2, 0.1, 0.3]), F).sum(axis=0), rtol=1e-11, atol=1e-14)
+
+
+def test_nodal_sampler(device):
+    """Only the asked rows come to the host, in the order they were asked for."""
+    from types import SimpleNamespace
+
+    X = np.random.default_rng(0).normal(size=(50, 6))
+    nodes = np.array([3, 49, 0, 17])
+    sample = EulerDiscretization.nodal_sampler(SimpleNamespace(device=device), nodes)
+    np.testing.assert_array_equal(sample(wp.array(X, dtype=vec6d, device=device)), X[nodes])

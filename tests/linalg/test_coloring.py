@@ -9,12 +9,13 @@ import scipy.sparse as sps
 import warp as wp
 
 from rans_warp.linalg import graph
-from rans_warp.linalg.distributed import prefix_pattern
+from rans_warp.linalg.distributed import AdditiveSchwarz, DistributedLayout, DistributedMatrix, prefix_pattern
 from rans_warp.linalg.precond import BlockILU0, Preconditioner, cluster_ordering, level_schedule
 from rans_warp.linalg.precond.coloring import compact_clusters
 from rans_warp.mesh.connectivity import SparsityPattern, build_sparsity
 from rans_warp.mesh.generators import box_mesh
 from rans_warp.mesh.ordering import node_graph, rcm_order, renumber_nodes
+from rans_warp.mesh.partition import partition_mesh
 from rans_warp.types import mat66d, vec6d
 
 
@@ -172,3 +173,33 @@ def test_launch_together_errors(monkeypatch):
         _runner(_fake_graph("cuda:0", []))()
         raise KeyError
     assert graph._waiting is None
+
+
+@pytest.mark.parametrize("devices", ["cpu", pytest.param("cuda", marks=pytest.mark.multigpu)])
+@pytest.mark.parametrize("kind", ["ilu0", "ilu0_colored"])
+def test_schwarz_launched_together(devices, kind, monkeypatch):
+    """Additive Schwarz on all GPUs: launched together, one after the other and on the CPU alike, over several matrices."""
+    gpus = [d.alias for d in wp.get_cuda_devices()] if devices == "cuda" else ["cpu"]
+    pmesh = partition_mesh(_mesh(), max(3, len(gpus)), overlap=2)
+    b = np.random.default_rng(3).normal(size=(pmesh.mesh.n_nodes, 6))
+
+    def run(devs, capture, threads):
+        monkeypatch.setenv("RANS_WARP_CAPTURE", capture)
+        monkeypatch.setenv("RANS_WARP_LAUNCH_THREADS", threads)
+        layout = DistributedLayout(pmesh, devs)
+        patterns = [build_sparsity(part.mesh.to_device(dev)) for part, dev in zip(pmesh.parts, layout.devices)]
+        schwarz = AdditiveSchwarz(kind, patterns, layout, overlap=1, ilu_precision="single")
+        rhs, out = layout.from_global(b), []
+        for step in range(4):  # eager, captured, replayed twice
+            mats = [_matrix(pat, seed=10 * step + p)[0] for p, pat in enumerate(patterns)]
+            M = schwarz.update(DistributedMatrix(mats, layout))
+            z = layout.zeros()
+            for _ in range(2):
+                M.matvec(rhs, z, z, 1.0, 0.0)
+            out.append(layout.to_global(z))
+        return np.array(out)
+
+    together = run(gpus, "1", "1")
+    np.testing.assert_array_equal(run(gpus, "1", "0"), together)
+    np.testing.assert_allclose(run(["cpu"], "0", "0"), together, rtol=0.0, atol=1e-6 * np.abs(together).max())
+    assert not np.allclose(together[2], together[3])  # every matrix has its own factors
